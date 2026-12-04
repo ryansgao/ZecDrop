@@ -8,6 +8,7 @@
 // /api/attestor/oauth/start with network t, a 144-byte CKD app key and the card's salts. Prints one JSON line per check
 // and the attestor's answer to that redirect (302 to x.com once the site's X app is configured; 501 before). Fails on
 // any CSP violation, page error or request that leaves the site's origin (x.com is allowed only as the redirect target).
+// Ends with {"result":{sealed,address}}: fund the address (face value + 0.0001 fee reserve) to make it a real drop.
 // Moves no money. Needs web/node_modules (npm install in web/) and Chromium (CHROMIUM_PATH, default /usr/bin/chromium).
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -23,7 +24,7 @@ const arg = (name, def) => {
 };
 const base = arg('--base');
 const to = arg('--to', '1234');
-const from = arg('--from', '5678');
+const from = arg('--from', '5678'); // --from '' : no reclaim copy
 // --resolve <ip>: send the site's hostname to this address (a machine whose DNS still caches a fresh name as missing).
 const resolveIp = arg('--resolve');
 let failed = false;
@@ -53,16 +54,19 @@ async function main() {
     page.on('console', (m) => /Content Security Policy|Refused to/i.test(m.text()) && problems.push(`console: ${m.text()}`));
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
 
-    await page.goto(`${base}/s#to=${to}&a=0.01&from=${from}`);
-    await page.locator('#height:not([value=""])').waitFor({ timeout: 30_000 }).catch(() => {});
-    await page.locator('#from-confirm').check();
+    await page.goto(`${base}/s#to=${to}&a=${arg('--amount', '0.01')}${from ? `&from=${from}` : ''}`);
+    // The page first fills a clock estimate, then the live tip from the light-wallet server; wait for the tip.
+    await page.waitForFunction(() => /From the latest block/.test(document.getElementById('height-note')?.textContent || ''), null, { timeout: 20_000 })
+      .catch(() => {});
+    if (from) await page.locator('#from-confirm').check();
     await page.locator('#make').click();
     await page.locator('#sealed').waitFor({ state: 'visible', timeout: 60_000 });
     const sealed = await page.locator('#sealed').inputValue();
     const sealedTo = (await page.locator('#sealed-to').textContent().catch(() => '')).trim();
+    const address = (await page.locator('#address').textContent().catch(() => '')).trim();
     report('send page seals a testnet card offline with the pinned NEAR constants (no key-service call)',
-      /^https:\/\/[^/]+\/c#v=1&n=t&h=\d+&r=[A-Za-z0-9_-]{247}&s=[A-Za-z0-9_-]{247}/.test(sealed) && !api.some((p) => p.startsWith('/api/keyservice')),
-      { sealedTo, linkLength: sealed.length, api: [...new Set(api)] });
+      new RegExp(`^https://[^/]+/c#v=1&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}${from ? '&s=[A-Za-z0-9_-]{247}' : ''}`).test(sealed) && !api.some((p) => p.startsWith('/api/keyservice')),
+      { sealedTo, linkLength: sealed.length, birthday: Number(sealed.split('&h=')[1]?.split('&')[0]), api: [...new Set(api)] });
 
     const claim = await context.newPage();
     claim.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
@@ -78,7 +82,7 @@ async function main() {
     const q = new URL(startUrl).searchParams;
     const salts = (q.get('salts') || '').split(',');
     report('Sign in with X goes to the attestor with network t, a 144-byte CKD app key and both envelopes\' salts',
-      q.get('network') === 't' && /^[0-9a-f]{288}$/.test(q.get('app_pk') || '') && salts.length === 2 && salts.every((s) => /^[0-9a-f]{32}$/.test(s)) &&
+      q.get('network') === 't' && /^[0-9a-f]{288}$/.test(q.get('app_pk') || '') && salts.length === (from ? 2 : 1) && salts.every((s) => /^[0-9a-f]{32}$/.test(s)) &&
         q.get('return_to') === `${origin}/c`,
       { network: q.get('network'), appPkHex: (q.get('app_pk') || '').length, salts: salts.length, returnTo: q.get('return_to') });
     const status = answer.status();
@@ -86,6 +90,8 @@ async function main() {
     report('attestor answers the sign-in start', status === 302 ? /^https:\/\/x\.com\/i\/oauth2\/authorize\?/.test(location) : status === 501,
       { status, location: location && location.split('?')[0], note: status === 501 ? 'no X app configured on the server yet' : undefined });
     report('no CSP violation, page error or off-origin request', problems.length === 0, { problems });
+    // The sealed link and its card address, so a caller can fund the card and hand the link to the real recipient.
+    console.log(JSON.stringify({ result: { sealed, address } }));
   } finally {
     await browser.close();
   }

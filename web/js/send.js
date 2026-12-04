@@ -8,7 +8,7 @@
 import { buildSealedLink, sealCard } from '/lib/seal.browser.js';
 import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, setText, show } from './common.js';
 import {
-  accountName, aboveDust, safeBirthdayHeight, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
+  accountName, aboveDust, safeBirthdayHeight, latestBlockHeight, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
   normHandle, normXId, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor,
 } from './util.js';
 
@@ -63,6 +63,30 @@ if (config.devTip) {
   } else {
     setText('height-note', 'Enter a block height at or before funding.');
   }
+  // The site's light-wallet server knows the real tip: a birthday a few blocks back makes claiming scan seconds, not
+  // the days the clock estimate leaves. Only for the network that server serves, and only if nobody typed a height.
+  if (config.lightwalletd && $('network').value === (config.network || 't')) {
+    const shown = $('height').value;
+    latestTip()
+      .then((tip) => {
+        if (!tip || $('height').value !== shown || $('network').value !== (config.network || 't')) return;
+        $('height').value = String(tip - TIP_BIRTHDAY_MARGIN);
+        setText('height-note', `From the latest block (${tip}), ${TIP_BIRTHDAY_MARGIN} blocks back.`);
+      })
+      .catch(() => {});
+  }
+}
+
+/** Chain tip from the site's light-wallet server (gRPC-web GetLatestBlock), or null. */
+async function latestTip() {
+  const r = await fetch('/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock', {
+    method: 'POST',
+    headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' },
+    body: new Uint8Array(5),
+    cache: 'no-store',
+  });
+  if (!r.ok) return null;
+  return latestBlockHeight(new Uint8Array(await r.arrayBuffer()));
 }
 
 // ---- X accounts (Post mode only) ----

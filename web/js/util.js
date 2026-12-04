@@ -309,6 +309,39 @@ export function progressStep(stage) {
   return null;
 }
 
+/** The block height in a gRPC-web GetLatestBlock answer (lightwalletd BlockID: field 1 = height, varint), or null.
+ *  Reads the first data frame (flag 0x00, 4-byte big-endian length); trailer frames (flag 0x80) are ignored. */
+export function latestBlockHeight(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (b.length < 5 || b[0] !== 0x00) return null;
+  const len = ((b[1] << 24) >>> 0) + (b[2] << 16) + (b[3] << 8) + b[4];
+  const msg = b.subarray(5, 5 + len);
+  if (msg.length !== len) return null;
+  for (let i = 0; i < msg.length; ) {
+    const tag = msg[i++];
+    if (tag === 0x08) {
+      let v = 0, mul = 1;
+      for (let k = 0; k < 8 && i < msg.length; k++) {
+        const c = msg[i++];
+        v += (c & 0x7f) * mul;
+        if (!(c & 0x80)) return Number.isSafeInteger(v) && v > 0 ? v : null;
+        mul *= 128;
+      }
+      return null;
+    }
+    if ((tag & 7) === 2) {
+      // length-delimited field (the block hash): skip it
+      let l = 0, mul = 1, c;
+      do { c = msg[i++]; l += (c & 0x7f) * mul; mul *= 128; } while (c & 0x80 && i < msg.length);
+      i += l;
+    } else return null;
+  }
+  return null;
+}
+
+/** Card birthday from the chain tip: a few blocks back, so a reorg or a slow page cannot put it after the funding. */
+export const TIP_BIRTHDAY_MARGIN = 5;
+
 /** A card birthday height that is safely at or before the chain tip, estimated from the clock: NU7 activation
  *  (ZIP 259) as the anchor with a deliberately late anchor date, 25 s blocks after it (ZIP 218), minus ~3.5 days.
  *  Too early only makes scanning slower; too late would make wallets miss the funding note. Null if unknown. */

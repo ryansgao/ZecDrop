@@ -388,3 +388,18 @@ test('dev server: /api/near/* goes to the relayer, its mock gate + MPK reach /ap
     bare.close();
   }
 });
+
+test('latestBlockHeight reads the height from a gRPC-web GetLatestBlock answer', async () => {
+  const { latestBlockHeight } = await import('../js/util.js');
+  // Shaped like the public testnet server's answer: data frame with BlockID { height: 4693605, hash: 32 B }, then a trailer frame
+  const hash = new Uint8Array(32).fill(0xab);
+  const msg = new Uint8Array([0x08, 0xe5, 0xbc, 0x9e, 0x02, 0x12, 0x20, ...hash]);
+  const frame = new Uint8Array([0x00, 0, 0, 0, msg.length, ...msg, 0x80, 0, 0, 0, 15, ...new TextEncoder().encode('grpc-status:0\r\n')]);
+  assert.equal(latestBlockHeight(frame), 4693605);
+  // hash first, height second
+  assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, msg.length, 0x12, 0x20, ...hash, 0x08, 0xe5, 0xbc, 0x9e, 0x02])), 4693605);
+  assert.equal(latestBlockHeight(new Uint8Array([0x80, 0, 0, 0, 0])), null, 'trailer only');
+  assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, 9, 0x08])), null, 'truncated');
+  assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, 0])), null, 'empty message');
+  assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, 1, 0x08])), null, 'unterminated varint');
+});
