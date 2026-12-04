@@ -281,6 +281,35 @@ test('CORS: no origin allowed by default (same-origin /api/near); configured ori
   }
 });
 
+test('the gate refusing a signature our stale copy accepted makes the relayer re-read the gate key', async () => {
+  const newSk = ed25519.utils.randomSecretKey();
+  const b = fakeBackend(() => {
+    throw new HttpError(401, 'bad_attestation', { tx: 'RefusedTx' });
+  });
+  b.configReadAt = clock;
+  b.reads = 0;
+  b.onChainKey = bytesToHex(ed25519.getPublicKey(newSk));
+  b.refresh = async () => {
+    b.reads++;
+    b.configReadAt = clock;
+    b.config = { ...b.config, attestor_public_key: b.onChainKey };
+    return true;
+  };
+  const t = await start({ perIp: { limit: 1000, windowMs: 60_000 } }, b);
+  try {
+    const r = await post(claimBody(), t.base);
+    assert.equal(r.status, 401);
+    assert.deepEqual(r.json, { error: 'bad_attestation', tx: 'RefusedTx' });
+    await new Promise((ok) => setImmediate(ok));
+    assert.equal(b.reads, 1, 're-read after the chain refused');
+    assert.equal(b.calls.length, 1);
+    assert.equal((await post(claimBody(), t.base)).json.error, 'bad_attestation', 'old key now refused before any gas');
+    assert.equal(b.calls.length, 1, 'no second transaction');
+  } finally {
+    t.srv.close();
+  }
+});
+
 test('a rotated attestor key is picked up: a failed check re-reads the gate, at most once per minute', async () => {
   const newSk = ed25519.utils.randomSecretKey();
   const b = fakeBackend();

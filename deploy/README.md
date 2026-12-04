@@ -1,7 +1,7 @@
 # deploy/ — the Passnote API host (testnet)
 
 Three containers behind one loopback port. The static pages (`web/`, `npm run build`) are served elsewhere at
-`PUBLIC_ORIGIN`; that host forwards `/api/*` and `/health` to `127.0.0.1:8820` here, so the pages stay same-origin
+`PUBLIC_ORIGIN`; that host forwards `/api/*` to `127.0.0.1:8820` here (a tunnel publishes the port; `/health` is reached on the tunnel's own hostname), so the pages stay same-origin
 (`connect-src 'self'`).
 
 | Service | Image | Serves | State |
@@ -63,4 +63,7 @@ attestor and relayer are in memory and reset on restart.
 
 2026-12-04: `docker compose config` with a sample `.env`; the attestor (real mode) and the relayer (NEAR backend,
 function-call key, live testnet gate) started in containers with the same lock-down settings, answered
-`/health` and `/config`, and stopped on SIGTERM in under a second. Not yet run as a whole stack on the server.
+`/health` and `/config`, and stopped on SIGTERM in under a second. Same day, the whole stack on the test server behind
+https://passnote.ships.sh: every route answers through the site; a live claim through `/api/near/claim` opened a card
+(`docs/NEAR.md`); the gate was then given the deployed attestor's key; in-browser claims through
+`/api/lightwalletd/*` ran on public testnet (STATUS.md).

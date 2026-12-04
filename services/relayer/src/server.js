@@ -125,6 +125,11 @@ export function createRelayer({
       // repeat gets the same error and no second transaction. A failure before any transaction was sent (RPC down,
       // relayer unfunded, node refused it) is forgotten, so the claimant can simply try again.
       if (!e?.extra?.tx && sent.get(key)?.outcome === outcome) sent.delete(key);
+      // The gate refused a signature our copy of its key accepted: the key was rotated since we read it. Re-read now,
+      // so the next forged-or-stale attestation is refused here, before it costs gas.
+      if (e?.code === 'bad_attestation' && backend.refresh) {
+        backend.refresh().catch((err) => log({ event: 'refresh_failed', message: String(err?.message || err) }));
+      }
       throw e;
     }
   }
