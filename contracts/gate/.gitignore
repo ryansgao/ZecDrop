@@ -1,0 +1,4 @@
+target/
+.near-credentials/
+testnet-keys/
+*.key

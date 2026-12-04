@@ -1,0 +1,14 @@
+{
+  "name": "@zcash-sealed-cards/engine",
+  "private": true,
+  "type": "module",
+  "description": "Claim a ZIP 324 card without a wallet app: scan over gRPC-web, build and prove a fully shielded sweep (WASM).",
+  "main": "pkg/zcard_engine.js",
+  "types": "pkg/zcard_engine.d.ts",
+  "bin": { "zcard-engine": "bin/zcard-engine.mjs" },
+  "scripts": {
+    "build": "scripts/build-wasm.sh",
+    "test": "scripts/dock.sh cargo test --release && node --test tests/wasm.test.mjs",
+    "test:wasm": "node --test tests/wasm.test.mjs"
+  }
+}

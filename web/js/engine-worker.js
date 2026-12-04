@@ -1,0 +1,44 @@
+// Web Worker that runs the claim engine (packages/engine, WASM): scan the card over gRPC-web, then build, prove and
+// broadcast the sweep. Proving takes tens of seconds of CPU, so it runs here, off the page's main thread.
+// Messages in:  { id, op: 'checkAddress' | 'scan' | 'passOnCard' | 'sweep' | 'status' | 'forget', ...args }
+// Messages out: { id, progress } (any number), then { id, result } or { id, error }.
+import init, { broadcast, checkAddress, scanCard, txStatus } from '/lib/engine/zcard_engine.js';
+
+const ready = init({ module_or_path: '/lib/engine/zcard_engine_bg.wasm' });
+let wallet = null; // the scanned card (holds its spending key) until 'forget'
+
+self.onmessage = async ({ data: m }) => {
+  const reply = (o) => self.postMessage({ id: m.id, ...o });
+  const progress = (p) => self.postMessage({ id: m.id, progress: p });
+  try {
+    await ready;
+    if (m.op === 'scan') {
+      wallet?.free();
+      wallet = null;
+      wallet = await scanCard(m.link, m.endpoint, progress);
+      return reply({ result: wallet.summary(m.minConf) });
+    }
+    if (m.op === 'checkAddress') return reply({ result: checkAddress(m.network, m.address) ?? true });
+    if (m.op === 'status') return reply({ result: await txStatus(m.endpoint, m.txid) });
+    if (m.op === 'forget') {
+      wallet?.free();
+      wallet = null;
+      return reply({ result: true });
+    }
+    if (!wallet) throw new Error('scan the card first');
+    if (m.op === 'passOnCard') return reply({ result: wallet.passOnCard(m.minConf) });
+    if (m.op === 'sweep') {
+      const sweep = wallet.buildSweep(m.to, m.minConf, progress);
+      progress({ stage: 'broadcasting' });
+      await broadcast(m.endpoint, sweep.rawHex);
+      progress({ stage: 'broadcast', txid: sweep.txid });
+      const { rawHex, ...rest } = sweep;
+      // WASM linear memory never shrinks, so this is the high-water mark of scanning + proving.
+      const wasmMemoryMb = Math.round((await ready).memory.buffer.byteLength / 2 ** 20);
+      return reply({ result: { ...rest, wasmMemoryMb } });
+    }
+    throw new Error(`unknown op ${m.op}`);
+  } catch (e) {
+    reply({ error: String(e?.message ?? e) });
+  }
+};

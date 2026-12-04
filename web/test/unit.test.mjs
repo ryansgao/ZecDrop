@@ -7,6 +7,7 @@ import {
   accountName, bearerShareText, composeIntent, fromClaimText, fundingAmount, inXViewer, isGiftLink, isNewAccount,
   normAmount, normHandle, normXId, oauthErrorText, oauthReturn, parseFragment, parseSendFragment, reclaimNeedsConfirm,
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
+  bearerLinkFromFragment, claimHereLink, progressLine, progressStep,
 } from '../js/util.js';
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
@@ -181,4 +182,84 @@ test('dust floor: 5,000 zats or less is refused, 5,001 and up allowed', async ()
   const { aboveDust } = await import('../js/util.js');
   for (const a of ['0.00005', '0.00001', '0.00000001', '0']) assert.equal(aboveDust(a), false, a);
   for (const a of ['0.00005001', '0.0001', '1', '12.5']) assert.equal(aboveDust(a), true, a);
+});
+
+test('claim page: a plain card fragment is a bearer link; sealed links and sign-in returns are not', () => {
+  const frag = '#v=1&key=zgiftregtest1d9a6wfl4pj8zaz3y4h8cc6qm46zn9wfl6tas4r4dk6fzyw4etaqqkq9sxe&height=179&amount=0.4999';
+  assert.equal(bearerLinkFromFragment(frag), `https://gift.zodl.com/${frag}`);
+  assert.equal(bearerLinkFromFragment(frag.replace('&amount=0.4999', '')), `https://gift.zodl.com/${frag.replace('&amount=0.4999', '')}`);
+  assert.equal(bearerLinkFromFragment(frag + '&desc=hi%20there'), `https://gift.zodl.com/${frag}&desc=hi%20there`);
+  for (const bad of [
+    '#v=1&n=t&h=5&r=abc', // sealed
+    '#x_id=1&expiry=2&i0=a&a0=b', // sign-in return
+    '#error=x_denied',
+    frag.replace('v=1', 'v=2'),
+    frag + '&r=abc', // unknown key
+    frag + '&key=zgift1abc', // duplicate key
+    '#v=1&key=zgift1&height=5', // key too short
+    frag.replace('height=179', 'height=abc'),
+    '',
+  ]) assert.equal(bearerLinkFromFragment(bad), null, bad);
+  assert.equal(claimHereLink('https://cards.example', `https://gift.zodl.com/${frag}`), `https://cards.example/c${frag}`);
+});
+
+test('claim engine progress: one line per stage, grouped into scan / prove / send steps', () => {
+  assert.match(progressLine({ stage: 'scanning', height: 150, start: 136, tip: 160 }), /136–160: at 150/);
+  assert.match(progressLine({ stage: 'proving', spends: 1 }), /proof/);
+  assert.equal(progressLine({ stage: 'nope' }), '');
+  assert.deepEqual(['connecting', 'scanning', 'scanned', 'proving', 'proved', 'broadcasting', 'broadcast', 'x'].map(progressStep),
+    ['scan', 'scan', 'scan', 'prove', 'prove', 'send', 'send', null]);
+});
+
+test('dev server streams /api/lightwalletd/* to the gRPC-web server with gRPC-web headers both ways', async () => {
+  const { createDevServer } = await import('../dev-server.mjs');
+  const http = await import('node:http');
+  const seen = {};
+  const up = http.createServer((req, res) => {
+    seen.path = req.url;
+    seen.headers = req.headers;
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      seen.body = Buffer.concat(chunks).toString('hex');
+      res.writeHead(200, { 'content-type': 'application/grpc-web+proto', 'grpc-status': '0', 'x-other': 'dropped' });
+      res.write(Buffer.from([0, 0, 0, 0, 1, 0x2a]));
+      setTimeout(() => res.end(Buffer.from([0x80, 0, 0, 0, 0])), 20); // streamed in two pieces
+    });
+  });
+  await new Promise((r) => up.listen(0, '127.0.0.1', r));
+  const dev = createDevServer({ attestorUrl: 'http://127.0.0.1:9', keyserviceUrl: 'http://127.0.0.1:9', lightwalletdUrl: `http://127.0.0.1:${up.address().port}` });
+  await new Promise((r) => dev.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${dev.address().port}`;
+    assert.equal((await (await fetch(`${base}/api/config`)).json()).lightwalletd, true);
+    const res = await fetch(`${base}/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1', cookie: 'secret=1' },
+      body: Buffer.from([0, 0, 0, 0, 0]),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/grpc-web+proto');
+    assert.equal(res.headers.get('grpc-status'), '0');
+    assert.equal(res.headers.get('x-other'), null);
+    assert.match(res.headers.get('content-security-policy'), /default-src 'none'/);
+    assert.equal(Buffer.from(await res.arrayBuffer()).toString('hex'), '00000000012a8000000000');
+    assert.equal(seen.path, '/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock');
+    assert.equal(seen.headers['x-grpc-web'], '1');
+    assert.equal(seen.headers.cookie, undefined); // nothing but gRPC-web headers goes upstream
+    assert.equal(seen.body, '0000000000');
+  } finally {
+    dev.close();
+    up.close();
+  }
+  // Without a configured server, the route is off and the page says so.
+  const off = createDevServer({ attestorUrl: 'http://127.0.0.1:9', keyserviceUrl: 'http://127.0.0.1:9', lightwalletdUrl: '' });
+  await new Promise((r) => off.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${off.address().port}`;
+    assert.equal((await (await fetch(`${base}/api/config`)).json()).lightwalletd, false);
+    assert.equal((await fetch(`${base}/api/lightwalletd/x`, { method: 'POST' })).status, 404);
+  } finally {
+    off.close();
+  }
 });

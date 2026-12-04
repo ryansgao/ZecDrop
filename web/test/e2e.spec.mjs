@@ -464,3 +464,71 @@ test('Send by message: native share sheet gets the link; switching modes hides t
   await expect(waitMade(page)).rejects.toThrow('send form error: Enter who gets it');
   expect(problems).toEqual([]);
 });
+
+// ---- plain card links on /c and claiming in the browser (packages/engine) ----
+
+/** A plain card link for 32 known bytes, built with @scure/base (independently of packages/card). */
+function bearerFragment(network, byte = 7, amount = '0.25') {
+  const key = bech32m.encode(HRP[network], bech32m.toWords(new Uint8Array(32).fill(byte)), 1000);
+  return `v=1&key=${key}&height=3700000&amount=${amount}`;
+}
+
+test('plain card link on /c opens with no sign-in; claiming here is off without a light-wallet server', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const frag = bearerFragment('t');
+  await page.goto(`/c#${frag}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#card')).toBeHidden(); // no sealed-card sign-in
+  await expect(page.locator('#bearer-note')).toBeVisible();
+  await expect(page.locator('#opened-as')).toContainText('The link says 0.25 ZEC');
+  await page.locator('#copy-gift').click();
+  const gift = await clipboard(page);
+  expect(gift).toBe(`https://gift.zodl.com/#${frag.replace('&amount=0.25', '')}&amount=0.25`);
+  expect(giftSecret(gift).hex).toBe('07'.repeat(32));
+  await expect(page.locator('#card-address')).toHaveText(/^utest1/);
+  // The e2e dev server has no LIGHTWALLETD_URL: the section says why and offers no buttons.
+  await expect(page.locator('#here')).toBeVisible();
+  await expect(page.locator('#here-off')).toContainText('no Zcash network connection');
+  await expect(page.locator('#here-actions')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+test('plain card links: a mainnet card is not claimable here (testnet only); a damaged one is refused', async ({ page, request }) => {
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  await page.goto(`/c#${bearerFragment('m')}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#here-off')).toContainText('testnet-only');
+  await expect(page.locator('#here-actions')).toBeHidden();
+
+  // Testnet with a (claimed) light-wallet server: the buttons are offered.
+  await page.goto('/');
+  await page.goto(`/c#${bearerFragment('t', 9)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#here-actions')).toBeVisible();
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  // A bad address is refused by the engine before anything touches the network.
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill('tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd');
+  const grpc = [];
+  page.context().on('request', (r) => r.url().includes('/api/lightwalletd/') && grpc.push(r.url()));
+  await page.locator('#send-go').click();
+  await expect(page.locator('#here-error')).toContainText('Unified Address');
+  expect(grpc).toEqual([]);
+
+  // Damaged key (checksum): refused, nothing shown.
+  const bad = bearerFragment('t').replace(/key=(z[a-z0-9]+)/, (_, k) => `key=${k.slice(0, -1)}${k.endsWith('q') ? 'p' : 'q'}`);
+  await page.goto('/');
+  await page.goto(`/c#${bad}`);
+  await expect(page.locator('#bad-link')).toContainText('damaged or incomplete');
+  await expect(page.locator('#opened')).toBeHidden();
+
+  for (const p of ['/js/engine-worker.js', '/js/engine.js', '/lib/engine/zcard_engine.js', '/lib/engine/zcard_engine_bg.wasm']) {
+    const r = await request.get(p);
+    expect(r.status(), p).toBe(200);
+    expect(r.headers()['content-security-policy']).toContain("script-src 'self' 'wasm-unsafe-eval'");
+  }
+  expect((await request.get('/lib/engine/zcard_engine_bg.wasm')).headers()['content-type']).toBe('application/wasm');
+});

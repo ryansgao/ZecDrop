@@ -6,9 +6,12 @@
 //   node web/dev-server.mjs --no-services       proxy to already-running services (ATTESTOR_URL, KEYSERVICE_URL)
 //
 // Env: WEB_PORT (8790; 0 = free port), WEB_HOST (127.0.0.1), ATTESTOR_URL / KEYSERVICE_URL (with --no-services),
-// ZCARD_TIP_HEIGHT (mocked birthday height, default 3900000), ZCARD_CLI (default packages/card/target/release/zcard).
+// ZCARD_TIP_HEIGHT (mocked birthday height, default 3900000), ZCARD_CLI (default packages/card/target/release/zcard),
+// LIGHTWALLETD_URL (a gRPC-web CompactTxStreamer, e.g. Envoy in front of Zebra; unset = claiming in the browser is off),
+// CONFIRM_POLL_MS (how often the claim page polls for confirmations, default 5000).
 // Routes: /s -> send.html, /c -> claim.html, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
-// /lib/card/* -> packages/card/pkg, /api/attestor/* and /api/keyservice/* -> the services, /api/config, /api/dev/*.
+// /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /api/attestor/* and /api/keyservice/* -> the
+// services, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config, /api/dev/*.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -23,6 +26,7 @@ const HOST = env.WEB_HOST || '127.0.0.1';
 const PORT = Number(env.WEB_PORT ?? 8790);
 const CLI = env.ZCARD_CLI || path.join(ROOT, 'packages/card/target/release/zcard');
 const TIP = Number(env.ZCARD_TIP_HEIGHT || 3_900_000);
+const LIGHTWALLETD = (env.LIGHTWALLETD_URL || '').replace(/\/+$/, '');
 
 // Same policy as the pages' <meta> tag, plus what only a header can carry. 'wasm-unsafe-eval' lets the card module's
 // WASM compile; it does not allow eval() of JavaScript or any script from another origin.
@@ -47,6 +51,8 @@ const STATIC = new Map([
   ['/lib/seal.browser.js', path.join(ROOT, 'packages/seal/dist/seal.browser.js')],
   ['/lib/card/zcard.js', path.join(ROOT, 'packages/card/pkg/zcard.js')],
   ['/lib/card/zcard_bg.wasm', path.join(ROOT, 'packages/card/pkg/zcard_bg.wasm')],
+  ['/lib/engine/zcard_engine.js', path.join(ROOT, 'packages/engine/pkg/zcard_engine.js')],
+  ['/lib/engine/zcard_engine_bg.wasm', path.join(ROOT, 'packages/engine/pkg/zcard_engine_bg.wasm')],
 ]);
 
 /** Mocked X user lookup. A real deployment calls X's users lookup (one API read) from a server. */
@@ -119,14 +125,43 @@ async function proxy(req, res, base, rest) {
   send(res, r.status, Buffer.from(await r.arrayBuffer()), headers);
 }
 
-export function createDevServer({ attestorUrl, keyserviceUrl, mode = 'mock', network = 't' }) {
-  const config = { mode, network, devCardCli: existsSync(CLI), devResolver: true, devTip: true };
+/**
+ * /api/lightwalletd/* -> the gRPC-web server, streamed both ways (GetBlockRange is a server stream). gRPC-web needs
+ * its own headers (content-type, x-grpc-web, grpc-timeout) passed up and grpc-status / grpc-message passed down.
+ */
+function proxyLightwalletd(req, res, base, rest) {
+  const target = new URL(base + rest);
+  const headers = {};
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (/^(content-type|content-length|accept|x-grpc-web|x-user-agent|grpc-timeout|te)$/.test(k)) headers[k] = v;
+  }
+  const up = http.request(target, { method: req.method, headers }, (r) => {
+    const out = { ...SECURITY_HEADERS };
+    for (const [k, v] of Object.entries(r.headers)) {
+      if (/^(content-type|grpc-status|grpc-message|grpc-encoding|content-length)$/.test(k)) out[k] = v;
+    }
+    res.writeHead(r.statusCode, out);
+    r.pipe(res);
+  });
+  up.on('error', () => {
+    if (!res.headersSent) json(res, 502, { error: 'lightwalletd_unavailable' });
+    else res.destroy();
+  });
+  req.pipe(up);
+}
+
+export function createDevServer({ attestorUrl, keyserviceUrl, mode = 'mock', network = 't', lightwalletdUrl = LIGHTWALLETD }) {
+  const config = {
+    mode, network, devCardCli: existsSync(CLI), devResolver: true, devTip: true,
+    lightwalletd: !!lightwalletdUrl, confirmPollMs: Number(env.CONFIRM_POLL_MS || 5000),
+  };
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://x');
       const p = url.pathname;
       if (p.startsWith('/api/attestor/')) return await proxy(req, res, attestorUrl, p.slice('/api/attestor'.length) + url.search);
       if (p.startsWith('/api/keyservice/')) return await proxy(req, res, keyserviceUrl, p.slice('/api/keyservice'.length) + url.search);
+      if (p.startsWith('/api/lightwalletd/') && lightwalletdUrl) return proxyLightwalletd(req, res, lightwalletdUrl, p.slice('/api/lightwalletd'.length));
       if (p === '/api/config') return json(res, 200, config);
       if (p === '/api/dev/tip') return json(res, 200, { height: TIP, source: 'mocked placeholder, not read from a node' });
       if (p === '/api/dev/x-user') {
@@ -194,6 +229,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`web dev server  ${base}   send ${base}/s   claim ${base}/c#…`);
     console.log(`  services: attestor ${attestorUrl}  keyservice ${keyserviceUrl}  (mock)`);
     console.log(`  card CLI fallback: ${existsSync(CLI) ? CLI : 'not built'}`);
+    console.log(`  light-wallet server (gRPC-web): ${LIGHTWALLETD || 'not set (LIGHTWALLETD_URL): claiming in the browser is off'}`);
   });
   const stop = () => {
     child?.kill();

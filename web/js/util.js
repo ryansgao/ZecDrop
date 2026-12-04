@@ -203,3 +203,58 @@ export function errorLine(e) {
   if (e && e.code) return `${e.message} (${e.code})`;
   return e && e.message ? e.message : String(e);
 }
+
+const BEARER_KEYS = new Set(['v', 'key', 'height', 'amount', 'desc']);
+
+/**
+ * A plain card link opened on our claim page: /c#v=1&key=<zgift…>&height=<n>[&amount=][&desc=] (FORMAT-v1 §1 and §7,
+ * the same fragment as the gift.zodl.com link). Returns the canonical gift.zodl.com link to hand to the card module,
+ * or null when the fragment is not a plain card (a sealed link, a sign-in return, anything else). Unknown keys are
+ * refused, so a sealed link (v, n, h, r, s…) never matches.
+ */
+export function bearerLinkFromFragment(hash) {
+  let m;
+  try {
+    m = parseFragment(hash);
+  } catch {
+    return null;
+  }
+  if (m.get('v') !== '1' || !/^z[a-z0-9]{10,200}$/.test(m.get('key') || '') || !/^[0-9]{1,10}$/.test(m.get('height') || '')) return null;
+  if ([...m.keys()].some((k) => !BEARER_KEYS.has(k))) return null;
+  return `https://gift.zodl.com/#${String(hash).replace(/^#/, '')}`;
+}
+
+/** The same card as a link to our own claim page (claimable in a browser, no app): <origin>/c#<gift fragment>. */
+export function claimHereLink(origin, giftLink) {
+  return `${origin}/c#${String(giftLink).split('#')[1] ?? ''}`;
+}
+
+/** One line for an engine progress event (packages/engine `Progress`). */
+export function progressLine(p) {
+  switch (p?.stage) {
+    case 'connecting':
+      return 'Connecting to the Zcash network…';
+    case 'scanning':
+      return `Checking blocks ${p.start}–${p.tip}: at ${p.height}`;
+    case 'scanned':
+      return `Checked up to block ${p.tip}.`;
+    case 'proving':
+      return 'Building the private transaction (the proof can take a minute)…';
+    case 'proved':
+      return 'Transaction built.';
+    case 'broadcasting':
+      return 'Sending it to the network…';
+    case 'broadcast':
+      return 'Sent.';
+    default:
+      return '';
+  }
+}
+
+/** Which progress step an engine stage belongs to: scan, prove, send. */
+export function progressStep(stage) {
+  if (['connecting', 'scanning', 'scanned'].includes(stage)) return 'scan';
+  if (['proving', 'proved'].includes(stage)) return 'prove';
+  if (['broadcasting', 'broadcast'].includes(stage)) return 'send';
+  return null;
+}

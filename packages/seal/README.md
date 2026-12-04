@@ -13,13 +13,14 @@ The envelope library for sealed cards: FORMAT-v1 sections 2 (sealed link), 3 (en
 | Sealed link build / parse | works, tested (strict parser) |
 | `sealToAppKey` / `openWithAppKey` (X25519 + HKDF-SHA256 + XChaCha20-Poly1305) | works, tested; blob layout now pinned in FORMAT-v1 section 4 |
 | Browser bundle `dist/seal.browser.js` | built by esbuild, no external imports; tested in headless Chromium under `script-src 'self'` |
-| Master key | **mocked**: `mockMasterKey` / `mockExtract` hold `msk` in one process. NEAR CKD mapping pinned (FORMAT-v1 section 3.1, below) but not wired: no `nearHashToG1`, no gate contract |
+| NEAR CKD mapping (`src/near.ts`: `nearHashToG1`, `ckdAppKey`, `ckdUnmask`, `ckdCheckKey`, `ckdCheckResponse`) | works, tested: reproduces all 4 near/mpc CKD vectors, the 16-entry `app_id` snapshot and the contract's hash-point snapshot; replays a real testnet response (`test/vectors/near-testnet-e2e.json`, 2026-12-04, `docs/NEAR.md`) |
+| Master key | mock (`mockMasterKey` / `mockExtract`) for regtest and the mock key service; real NEAR testnet CKD through `contracts/gate` (one live run, `docs/NEAR.md`) |
 
 ## Run
 
 ```bash
 npm install          # local only
-npm test             # tsc build + esbuild bundle + node --test (30 tests, ~3 s)
+npm test             # tsc build + esbuild bundle + node --test (46 tests, ~4 s)
 npm run typecheck    # src + tests + scripts
 npm run vectors      # regenerate the known-answer vectors (only when the format changes on purpose)
 ```
@@ -45,6 +46,18 @@ mockExtract(msk | mskHex, identity, hashToG1?)       // -> dHex = msk·Q
 buildSealedLink({ origin, network, height, recipient, sender?, amount?, from? }) // -> https://host/c#v=1&...
 parseSealedLink(urlOrFragment)                       // -> same object (envelopes as Uint8Array)
 appKeypair() / sealToAppKey(dBytesOrHex, appPkHex) / openWithAppKey(encryptedDHex, appSk)
+
+// NEAR CKD (FORMAT-v1 section 3.1, src/near.ts)
+NEAR_CKD.testnet.signer / NEAR_CKD.testnet.domains[2|6]   // signer account, pinned MPK hex (mainnet too)
+nearHashToG1(mpkG2, gateAccountId)                   // -> HashToG1 for sealCard / identityPoint / openEnvelope
+nearAppId(predecessor, derivationPath) / nearHashPoint(mpkG2, appId)   // the two steps, exposed for tests
+ckdAppKey()                                          // -> { a, aHex, pk1Hex, pk2Hex, appPkHex (144 B), nearAppPublicKey }
+ckdAppKeyFromScalar(aHex | a)                        // same, from a stored scalar
+ckdUnmask({ big_y, big_c }, a)                       // -> dHex = C − a·Y (accepts bls12381g1:<base58> or hex)
+ckdCheckKey(d, Q, mpk)                               // e(d, G2) == e(Q, MPK); never throws
+ckdCheckResponse(resp, pk2, Q, mpk)                  // e(C, G2) == e(Y, A2)·e(Q, MPK), the signer's own check
+nearAttestationMessage(identity, appPk144, expiry, mode?)  // FORMAT-v1 section 4 bytes, NEAR version
+parseNearPoint(s, 'g1'|'g2') / nearPointString(bytes, 'g1'|'g2')
 ```
 
 - `xId` is the numeric X id (string, bigint or safe integer). Handles and leading zeros are rejected.
@@ -75,6 +88,12 @@ this package's to change without a `v` bump.
    exactly 32 bytes, so rev 2 dropped that line and states that `h`, `a` and `from` are unauthenticated advisory fields.
 
 ## How to plug NEAR CKD
+
+**Steps 1, 2 and 5 are done** (2026-12-04): `src/near.ts`, tests in `test/near.test.ts`, and one real testnet run
+through the gate contract in `contracts/gate` (accounts, transactions and results in `docs/NEAR.md`). Step 3 is done
+for testnet only with a provisional domain (2) and an unlocked test gate; step 4 works in the end-to-end script
+(`scripts/near-testnet-e2e.ts`) but not yet in the claim page; step 6 is still open. The text below is the original
+plan, kept for its sources.
 
 Facts read from `near/mpc` `main@40479822b889` (2026-12-03) on 2026-12-04, with file paths and line numbers, are in
 FORMAT-v1 section 3.1. The deployed contracts (`v1.signer`, `v1.signer-prod.testnet`) run version 3.19.0, the same in
@@ -140,5 +159,9 @@ Steps, in order:
 - `src/envelope.ts`: identity, seal, open, mock key service. `src/link.ts`: sealed link.
   `src/appkey.ts`: section 4 blob. `src/network.ts`, `src/bytes.ts`, `src/errors.ts`: helpers.
 - `test/*.test.ts`: node:test suites (fast-check for property tests). `test/browser/`: Chromium smoke page.
+- `src/near.ts`: NEAR CKD mapping, app key, unmask, pairing checks. `test/near.test.ts` with
+  `test/vectors/near-ckd-upstream.json` (near/mpc's own vectors, copied with their commit) and
+  `test/vectors/near-testnet-e2e.json` (a real testnet round trip; test data only).
+- `scripts/near-testnet-e2e.ts`: the live testnet run (`prepare` / `finish`), driven by `contracts/gate/scripts/e2e-testnet.sh`.
 - `scripts/make-vectors.ts`: regenerates `test/vectors/envelope-v1.json` from deterministic randomness.
 - `dist/seal.browser.js`: browser bundle (committed). `dist/node/`: tsc output (gitignored, built by `npm test`).

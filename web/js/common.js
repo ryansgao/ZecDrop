@@ -13,7 +13,8 @@ export function setText(id, text) {
 
 /** Page config from /api/config. A static host without it gets the defaults (real mode, no dev helpers). */
 export async function loadConfig() {
-  const def = { mode: 'real', network: 't', devCardCli: false, devResolver: false, devTip: false };
+  // lightwalletd: a deployment routes /api/lightwalletd to a gRPC-web light-wallet server (claim in the browser).
+  const def = { mode: 'real', network: 't', devCardCli: false, devResolver: false, devTip: false, lightwalletd: true };
   try {
     const r = await fetch('/api/config', { cache: 'no-store' });
     if (!r.ok) return def;

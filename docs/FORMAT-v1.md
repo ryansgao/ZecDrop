@@ -173,11 +173,11 @@ All binary values in JSON are lowercase hex.
   blob   = 0x01 || eph_pk[32] || nonce[24] || XChaCha20-Poly1305(k, nonce, d, aad = 0x01 || eph_pk || app_pk)
   ```
   The claim page opens it with `app_sk`, then runs the pairing check of section 3.
-- **NEAR version** (proposed, not built): the gate contract replaces `/release`. The claim page makes a fresh scalar
+- **NEAR version** (built; live on NEAR testnet, see `docs/NEAR.md`): the gate contract replaces `/release`. The claim page makes a fresh scalar
   `a` and sends `A = (a·G1, a·G2)` instead of the X25519 `app_pk`; the attestation signs those 144 bytes in the
   `app_pk` slot. The gate checks the attestation and `expiry` against block time, then calls
-  `v1.signer.request_app_private_key({ derivation_path: identity, app_public_key: { AppPublicKeyPV: { pk1, pk2 } },
-  domain_id })` with 1 yoctoNEAR and at least 15 Tgas, and returns `{ big_y, big_c }`. The page computes
+  `request_app_private_key({ request: { derivation_path: identity, app_public_key: { AppPublicKeyPV: { pk1, pk2 } },
+  domain_id } })` on `v1.signer` (mainnet) or `v1.signer-prod.testnet` with 1 yoctoNEAR and at least 15 Tgas, and returns `{ big_y, big_c }`. The page computes
   `d = C − a·Y` and continues as above (section 3.1). The release blob is not used on that path.
 
 ## 5. Attestor interface

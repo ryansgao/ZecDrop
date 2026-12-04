@@ -17,6 +17,14 @@
 //!   prepare                         wallets + mine and mature funder coinbase
 //!   fund  --address <UA> --zats <n> funder pays the card; checks the note lands in Ironwood
 //!   claim  (card link on stdin)     card wallet restored from the link sweeps to the claimant
+//!   passed-on --txid <id>           (old link, new link on stdin, one per line) checks a "pass it
+//!                                   on" sweep made by packages/engine: old card empty, new card
+//!                                   holds old value minus fee, tx fully shielded, OVK discarded
+//!   swept --txid <id>               (card link on stdin) checks a "send to my address" sweep made
+//!                                   by packages/engine to the claimant: card empty, claimant's
+//!                                   IVK sees value minus fee, tx fully shielded, OVK discarded
+//!   address --wallet <name>         prints a wallet's Orchard-only UA (`claimant`, `funder`)
+//!   mine --blocks <n>               mines n blocks (to an address no wallet here holds)
 //!   tip                             prints the chain tip height
 //!
 //! Environment: ZEBRA_RPC (default http://zebra:18232), ZEBRA_GRPC (default http://zebra:9067),
@@ -752,6 +760,130 @@ async fn claim(link: &str) -> Result<()> {
     Ok(())
 }
 
+/// Restores a card wallet from its link alone into `<name>.sqlite` (recreated) and syncs it.
+async fn restore_card(
+    client: &mut Client,
+    link: &str,
+    name: &str,
+) -> Result<(zcard::LiberatedPayment, Db, UnifiedSpendingKey)> {
+    let payment = zcard::LiberatedPayment::parse(link.trim()).map_err(|e| anyhow!("parse link: {e}"))?;
+    let seed = payment.seed().map_err(|e| anyhow!("{e}"))?;
+    let _ = std::fs::remove_file(data_dir().join(format!("{name}.sqlite")));
+    let mut db = open_db(name)?;
+    let bday = birthday(client, u32::from(payment.birthday_height())).await?;
+    let (_, usk) = db
+        .import_account_hd(name, &SecretVec::new(seed.to_vec()), zip32::AccountId::ZERO, &bday, None)
+        .map_err(|e| anyhow!("import_account_hd {name}: {e}"))?;
+    sync(client, &mut db).await?;
+    Ok((payment, db, usk))
+}
+
+/// A one-note sweep made by packages/engine: mined, v5/v6, Ironwood only (no transparent, Sapling
+/// or Orchard parts), fee = the ZIP 317 minimum for 2 actions (= the 10,000 reserve). Returns the fee.
+fn check_engine_sweep_shape(what: &str, txid: &str) -> Result<i64> {
+    let shape = tx_shape(txid)?;
+    let fee = shape["ironwood_value_balance_zat"].as_i64().unwrap_or(i64::MIN);
+    let version = shape["version"].as_u64().unwrap_or(0);
+    check(
+        &format!("{what} tx is mined, fully shielded (Ironwood only, no transparent, v5/v6), fee = ZIP 317 minimum"),
+        shape["height"].as_u64().is_some()
+            && (version == 5 || version == 6)
+            && shape["transparent_in"].as_u64() == Some(0)
+            && shape["transparent_out"].as_u64() == Some(0)
+            && shape["orchard_actions"].as_u64() == Some(0)
+            && shape["sapling_spends"].as_u64() == Some(0)
+            && shape["sapling_outputs"].as_u64() == Some(0)
+            && fee == FEE_RESERVE as i64,
+        shape,
+    )?;
+    Ok(fee)
+}
+
+/// Checks a "send to my address" sweep built and broadcast by packages/engine (in the browser
+/// or Node) from the card on stdin to the claimant wallet's Orchard-only UA.
+async fn swept(txid: &str, link: &str) -> Result<()> {
+    let mut client = client().await?;
+    let fee = check_engine_sweep_shape("send-to-address", txid)?;
+    let (card, card_db, card_usk) = restore_card(&mut client, link, "swept-card").await?;
+    let cb = balance(&card_db)?;
+    check(
+        "swept card is empty",
+        cb.ironwood_total == 0 && cb.ironwood_uneconomic == 0 && cb.orchard_total == 0 && cb.sapling_total == 0,
+        json!({"balance": bal_json(cb)}),
+    )?;
+    let claimant_ufvk = usk_for(&read_seed("claimant")?)?.to_unified_full_viewing_key();
+    let (card_out, _, _) = decrypt_view(txid, &card_usk.to_unified_full_viewing_key())?;
+    let (_, claimant_in, claimant_in_value) = decrypt_view(txid, &claimant_ufvk)?;
+    let expected = card.amount().map(|a| a.into_u64() + FEE_RESERVE - fee as u64);
+    check(
+        "card key recovers nothing (OVK discarded); claimant's IVK sees one note of the card's value minus the fee (= its face value)",
+        card_out == 0 && claimant_in == 1 && expected.is_none_or(|e| e == claimant_in_value)
+            && card.amount().is_none_or(|a| a.into_u64() == claimant_in_value),
+        json!({"card_outgoing_recovered": card_out, "claimant_incoming": claimant_in,
+               "claimant_incoming_zat": claimant_in_value, "expected_zat": expected}),
+    )?;
+    let mut claimant = open_db("claimant")?;
+    sync(&mut client, &mut claimant).await?;
+    let txid_parsed: zcash_primitives::transaction::TxId = {
+        let mut b = hex::decode(txid)?;
+        b.reverse();
+        zcash_primitives::transaction::TxId::from_bytes(b.try_into().map_err(|_| anyhow!("txid length"))?)
+    };
+    // Scanning compact blocks records the transaction's mined height (the full tx is not fetched).
+    let mined_at = claimant.get_tx_height(txid_parsed).map_err(|e| anyhow!("{e}"))?;
+    let b = balance(&claimant)?;
+    check(
+        "claimant wallet (zcash_client_sqlite) found the sweep and counts it as spendable balance",
+        mined_at.is_some() && b.ironwood_spendable >= claimant_in_value,
+        json!({"claimant": bal_json(b), "mined_at": mined_at.map(u32::from)}),
+    )?;
+    Ok(())
+}
+
+/// Checks a "pass it on" sweep built and broadcast by packages/engine (in the browser or Node):
+/// the old card (first stdin line) swept everything into the new card (second line).
+async fn passed_on(txid: &str, links: &str) -> Result<()> {
+    let mut lines = links.lines().map(str::trim).filter(|l| !l.is_empty());
+    let (old_link, new_link) = match (lines.next(), lines.next()) {
+        (Some(a), Some(b)) => (a.to_owned(), b.to_owned()),
+        _ => bail!("expected two links on stdin: old card, new card"),
+    };
+    let mut client = client().await?;
+    let fee = check_engine_sweep_shape("pass-it-on", txid)?;
+
+    let (old, old_db, old_usk) = restore_card(&mut client, &old_link, "old-card").await?;
+    let ob = balance(&old_db)?;
+    check(
+        "old card is empty after passing it on",
+        ob.ironwood_total == 0 && ob.ironwood_uneconomic == 0 && ob.orchard_total == 0 && ob.sapling_total == 0,
+        json!({"balance": bal_json(ob), "old_link_amount_zat": old.amount().map(|a| a.into_u64())}),
+    )?;
+
+    let (new, new_db, new_usk) = restore_card(&mut client, &new_link, "new-card").await?;
+    let nb = balance(&new_db)?;
+    let expected = old.amount().map(|a| a.into_u64() + FEE_RESERVE - fee as u64);
+    check(
+        "new card holds the old card's value minus the fee, in Ironwood, and its link's face value + 10,000 reserve",
+        nb.ironwood_total > 0
+            && nb.orchard_total == 0
+            && nb.sapling_total == 0
+            && expected.is_none_or(|e| e == nb.ironwood_total)
+            && new.amount().is_some_and(|a| a.into_u64() + FEE_RESERVE == nb.ironwood_total),
+        json!({"balance": bal_json(nb), "expected_ironwood": expected,
+               "new_link_amount_zat": new.amount().map(|a| a.into_u64()),
+               "new_link_birthday": u32::from(new.birthday_height())}),
+    )?;
+
+    let (old_out, _, _) = decrypt_view(txid, &old_usk.to_unified_full_viewing_key())?;
+    let (_, new_in, new_in_value) = decrypt_view(txid, &new_usk.to_unified_full_viewing_key())?;
+    check(
+        "old card key recovers nothing from the pass-it-on tx (OVK discarded); new card's IVK sees its note",
+        old_out == 0 && new_in == 1 && new_in_value == nb.ironwood_total,
+        json!({"old_outgoing_recovered": old_out, "new_incoming": new_in, "new_incoming_zat": new_in_value}),
+    )?;
+    Ok(())
+}
+
 fn arg(args: &[String], name: &str) -> Result<String> {
     args.windows(2)
         .find(|w| w[0] == name)
@@ -778,8 +910,37 @@ async fn main() {
                 Err(e) => Err(e.into()),
             }
         }
+        Some("passed-on") => match arg(&args, "--txid") {
+            Ok(txid) => {
+                let mut links = String::new();
+                match std::io::stdin().read_to_string(&mut links) {
+                    Ok(_) => passed_on(&txid, &links).await,
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        Some("swept") => match arg(&args, "--txid") {
+            Ok(txid) => {
+                let mut link = String::new();
+                match std::io::stdin().read_to_string(&mut link) {
+                    Ok(_) => swept(&txid, &link).await,
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        Some("address") => arg(&args, "--wallet")
+            .and_then(|w| usk_for(&read_seed(&w)?).and_then(|u| orchard_ua(&u)))
+            .map(|ua| println!("{}", json!({"address": ua}))),
+        Some("mine") => match arg(&args, "--blocks").and_then(|n| n.parse::<u32>().map_err(|e| anyhow!("--blocks: {e}"))) {
+            Ok(n) => mine(n, SINK).and_then(|_| tip()).map(|t| println!("{}", json!({"tip": t}))),
+            Err(e) => Err(e),
+        },
         Some("tip") => tip().map(|t| println!("{}", json!({"tip": t}))),
-        _ => Err(anyhow!("usage: zcard-regtest prepare | fund --address <UA> --zats <n> | claim < link | tip")),
+        _ => Err(anyhow!(
+            "usage: zcard-regtest prepare | fund --address <UA> --zats <n> | claim < link | passed-on --txid <id> < links | swept --txid <id> < link | address --wallet <name> | mine --blocks <n> | tip"
+        )),
     };
     if let Err(e) = result {
         println!("{}", json!({"step": "error", "ok": false, "detail": format!("{e:#}")}));

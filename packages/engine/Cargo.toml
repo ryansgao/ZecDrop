@@ -1,0 +1,68 @@
+[package]
+name = "zcard-engine"
+version = "0.1.0"
+edition = "2024"
+description = "Claim a ZIP 324 card in the browser: scan it over gRPC-web, build and prove a fully shielded sweep"
+license = "AGPL-3.0-only" # links zcard, which vendors AGPL-3.0-only code
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Browser / Node bindings: wasm-bindgen API + gRPC-web transport over fetch.
+wasm = [
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:serde-wasm-bindgen",
+    "dep:js-sys",
+    "dep:tonic-web-wasm-client",
+    "dep:console_error_panic_hook",
+    "getrandom02/js",
+    "getrandom04/wasm_js",
+]
+
+[dependencies]
+# The card module: link parsing, key derivation (vendored ZODL liberated_payment.rs), new cards.
+zcard = { path = "../card", default-features = false }
+
+# Upstream librustzcash, exact pins: the same set tests/regtest/harness uses against Zebra 7.2.0
+# (latest stable on crates.io, 2026-12-04; zcash_client_backend 0.25.0 knows the Ironwood pool).
+# No sqlite wallet: scanning uses zcash_client_backend's own `scan_block`, witnesses come from
+# an in-memory `shardtree`, and the transaction is built with zcash_primitives' `Builder`.
+zcash_client_backend = { version = "=0.25.0", default-features = false, features = ["orchard", "lightwalletd-tonic"] }
+zcash_primitives = { version = "=0.31.1", default-features = false, features = ["std", "circuits"] }
+zcash_keys = { version = "=0.17.0", default-features = false, features = ["std", "orchard", "sapling"] }
+zcash_protocol = { version = "=0.11.0", features = ["local-consensus"] }
+zcash_address = "=0.14.0"
+zcash_transparent = { version = "=0.11.1", default-features = false }
+zip32 = "=0.3.0"
+orchard = { version = "=0.16.0", default-features = false, features = ["circuit", "std"] }
+sapling = { package = "sapling-crypto", version = "=0.9.0", default-features = false }
+jubjub = "=0.11.1"
+bls12_381 = "=0.9.2"
+shardtree = "=0.8.1"
+incrementalmerkletree = "=0.9.1"
+tonic = { version = "=0.14.9", default-features = false, features = ["codegen"] }
+rand_core = { version = "0.10", default-features = false }
+rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+serde = { version = "1", features = ["derive"] }
+hex = "0.4"
+
+# Randomness in the browser: both getrandom majors in the tree (0.2 via zcash_client_backend -> flume,
+# 0.4 via rand 0.10) must use crypto.getRandomValues; listed here only to switch that on (`wasm` feature).
+getrandom02 = { package = "getrandom", version = "0.2" }
+getrandom04 = { package = "getrandom", version = "0.4" }
+
+wasm-bindgen = { version = "=0.2.130", optional = true }
+wasm-bindgen-futures = { version = "=0.4.80", optional = true }
+serde-wasm-bindgen = { version = "=0.6.5", optional = true }
+js-sys = { version = "0.3", optional = true }
+tonic-web-wasm-client = { version = "=0.9.2", optional = true }
+console_error_panic_hook = { version = "0.1.7", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

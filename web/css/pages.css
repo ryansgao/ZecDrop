@@ -36,3 +36,11 @@ label.mode b, label.mode .small { display: block; }
 label.mode input, label.check input { width: auto; margin: 0.3rem 0 0; flex: none; }
 label.check { margin: 0.5rem 0 0; }
 .warn-text { color: var(--err); }
+ol.steps { padding-left: 1.4rem; }
+ol.steps li { color: var(--muted); margin: 0.2rem 0; }
+ol.steps li[data-state="active"] { color: var(--fg); font-weight: 600; }
+ol.steps li[data-state="done"] { color: var(--ok); }
+ol.steps li[data-state="done"]::after { content: " ✓"; }
+ol.steps li[data-state="failed"] { color: var(--err); }
+#new-link { font: 12px/1.4 ui-monospace, monospace; margin-top: 0.5rem; }
+h3 { font-size: 1rem; margin: 1.25rem 0 0.5rem; }

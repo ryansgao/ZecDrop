@@ -26,3 +26,22 @@ export {
 } from './envelope.ts';
 export { buildSealedLink, parseSealedLink, type SealedLink, type SealedLinkInput } from './link.ts';
 export { APP_BLOB_VERSION, appKeypair, sealToAppKey, openWithAppKey, type AppKeypair } from './appkey.ts';
+export {
+  NEAR_CKD_DST,
+  NEAR_APP_ID_PREFIX,
+  NEAR_CKD,
+  parseNearPoint,
+  nearPointString,
+  nearAppId,
+  nearHashPoint,
+  nearHashToG1,
+  ckdAppKey,
+  ckdAppKeyFromScalar,
+  ckdUnmask,
+  ckdCheckKey,
+  ckdCheckResponse,
+  nearAttestationMessage,
+  type CkdAppKey,
+  type CkdResponse,
+  type AttestMode,
+} from './near.ts';

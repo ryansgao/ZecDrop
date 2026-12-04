@@ -4,12 +4,16 @@
 #   tests/regtest/run.sh            # whole run, fresh chain, tears the node down after
 #   KEEP=1 tests/regtest/run.sh     # leave the node and wallets up for poking
 #   AMOUNT=0.25 tests/regtest/run.sh
+#   BROWSER=0 tests/regtest/run.sh  # skip step 7 (claiming in headless Chromium)
 #
 # Steps (see README.md): start Zebra regtest (NU5..NU6.3 Ironwood, NU7 at heights 2..7) ->
 # build the harness and the zcard CLI in Docker -> funder mines shielded coinbase ->
 # zcard mints a regtest card -> funder pays the card address with a librustzcash-built
 # transaction -> checks it landed in Ironwood -> card wallet restored from the link alone
-# sweeps to a second wallet (ZODL's send-max sweep, OVK discarded) -> checks the balance.
+# sweeps to a second wallet (ZODL's send-max sweep, OVK discarded) -> checks the balance ->
+# step 7: claiming in the browser (packages/engine WASM in headless Chromium, gRPC-web through Envoy):
+# a second card is passed on into a new card, the new card is sent to the claimant's address, and the
+# old link is refused; every transaction is checked from the node and the reference wallet.
 # Every check prints one JSON line; the run log goes to tests/regtest/out/.
 set -uo pipefail
 
@@ -18,6 +22,10 @@ ZEBRA_IMAGE="${ZEBRA_IMAGE:-zfnd/zebra:7.2.0}"
 AMOUNT="${AMOUNT:-1.5}"
 NET=zcard-regtest
 NODE=zcard-zebra
+ENVOY=zcard-envoy
+ENVOY_IMAGE="${ENVOY_IMAGE:-envoyproxy/envoy:v1.40.2}"
+repo="$(cd "$here/../.." && pwd)"
+web_pid=""
 mkdir -p "$here/out"
 log="$here/out/run-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
 : >"$log"
@@ -53,10 +61,11 @@ sys.exit(1 if bad else 0)
 h() { "$here/dock.sh" /target/release/zcard-regtest "$@"; }
 
 cleanup() {
+  [ -n "$web_pid" ] && kill "$web_pid" >/dev/null 2>&1
   if [ "${KEEP:-0}" != 1 ]; then
-    docker rm -f "$NODE" >/dev/null 2>&1
+    docker rm -f "$NODE" "$ENVOY" >/dev/null 2>&1
   else
-    say "KEEP=1: node $NODE and volume zcard-regtest-data left running"
+    say "KEEP=1: node $NODE, proxy $ENVOY and volume zcard-regtest-data left running"
   fi
 }
 trap cleanup EXIT
@@ -116,6 +125,91 @@ h fund --address "$addr" --zats "$zats" | show || { fails=$((fails + 1)); say "s
 # 6. Claim -------------------------------------------------------------------------------------
 say "== 6. restore the card wallet from the link and sweep it to the claimant"
 printf '%s' "$link" | h claim | show || fails=$((fails + 1))
+
+# 7. Claim in the browser ---------------------------------------------------------------------
+if [ "${BROWSER:-1}" = 1 ]; then
+  say "== 7. claim in headless Chromium: pass a card on, send the new card to an address (gRPC-web via Envoy)"
+  browser_stage() {
+    # Engine WASM (committed in packages/engine/pkg; rebuilt only if missing) and the page's npm deps.
+    [ -f "$repo/packages/engine/pkg/zcard_engine_bg.wasm" ] || "$repo/packages/engine/scripts/build-wasm.sh" >/dev/null \
+      || { say "FAIL engine WASM build"; return 1; }
+    [ -d "$repo/web/node_modules/@playwright/test" ] || (cd "$repo/web" && npm ci --no-audit --no-fund >/dev/null) \
+      || { say "FAIL npm ci in web/"; return 1; }
+    # gRPC-web proxy in front of Zebra's CompactTxStreamer, published on a free loopback port.
+    docker image inspect "$ENVOY_IMAGE" >/dev/null 2>&1 || docker pull -q "$ENVOY_IMAGE" >/dev/null
+    docker rm -f "$ENVOY" >/dev/null 2>&1
+    docker run -d --name "$ENVOY" --network "$NET" -p 127.0.0.1::8080 \
+      -v "$here/envoy.yaml":/etc/envoy/envoy.yaml:ro "$ENVOY_IMAGE" -c /etc/envoy/envoy.yaml --log-level warn >/dev/null
+    local lwd="" port
+    for _ in $(seq 30); do lwd="$(docker port "$ENVOY" 8080 2>/dev/null | head -1)"; [ -n "$lwd" ] && break; sleep 0.5; done
+    [ -n "$lwd" ] || { say "FAIL Envoy did not start"; docker logs --tail 20 "$ENVOY"; return 1; }
+    # The pages, with the light-wallet route pointed at Envoy. No attestor or key service: bearer links need none.
+    port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    WEB_PORT="$port" LIGHTWALLETD_URL="http://$lwd" CONFIRM_POLL_MS=1000 \
+      ATTESTOR_URL=http://127.0.0.1:9 KEYSERVICE_URL=http://127.0.0.1:9 \
+      node "$repo/web/dev-server.mjs" --no-services >"$here/out/web-dev-server.log" 2>&1 &
+    web_pid=$!
+    local base="http://127.0.0.1:$port" ok=0
+    for _ in $(seq 60); do curl -fsS "$base/api/config" >/dev/null 2>&1 && { ok=1; break; }; sleep 0.5; done
+    [ "$ok" = 1 ] || { say "FAIL web dev server did not start"; tail -20 "$here/out/web-dev-server.log"; return 1; }
+    note "{\"envoy\": \"$ENVOY_IMAGE\", \"grpc_web\": \"$lwd\"}"
+
+    local t c2 addr2 zats2 link2 res link3 txid ua
+    t="$(h tip | python3 -c 'import json,sys; print(json.load(sys.stdin)["tip"])')"
+    c2="$("$here/dock.sh" /target/release/zcard new --network regtest --height "$t" --amount "${AMOUNT2:-0.5}")"
+    addr2="$(printf '%s' "$c2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["address"])')"
+    zats2="$(printf '%s' "$c2" | python3 -c 'import json,sys; c=json.load(sys.stdin); print(c["amountZats"] + c["feeReserveZats"])')"
+    link2="$(printf '%s' "$c2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["link"])')"
+    say "   card B: $zats2 zats, birthday $t"
+    h fund --address "$addr2" --zats "$zats2" | show || return 1
+
+    say "   B -> 'Pass it on' in the browser -> new card C"
+    res="$(printf '%s' "$link2" | node "$here/browser/claim.mjs" --base "$base" --action pass)"
+    printf '%s\n' "$res" | grep -v '^{"result"' | show || return 1
+    link3="$(printf '%s\n' "$res" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if l.startswith("{\"result\"")][-1]["result"]["newLink"])')"
+    txid="$(printf '%s\n' "$res" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if l.startswith("{\"result\"")][-1]["result"]["txid"])')"
+    printf '%s\n%s\n' "$link2" "$link3" | h passed-on --txid "$txid" | show || return 1
+
+    ua="$(h address --wallet claimant | python3 -c 'import json,sys; print(json.load(sys.stdin)["address"])')"
+    say "   C -> 'Send to my Zcash address' in the browser: a transparent address is refused, then the claimant's UA"
+    printf '%s' "$link3" | node "$here/browser/claim.mjs" --base "$base" --action send --to "$SINK_T" \
+      --expect-error "Unified Address" | grep -v '^{"result"' | show || return 1
+    res="$(printf '%s' "$link3" | node "$here/browser/claim.mjs" --base "$base" --action send --to "$ua")"
+    printf '%s\n' "$res" | grep -v '^{"result"' | show || return 1
+    txid="$(printf '%s\n' "$res" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if l.startswith("{\"result\"")][-1]["result"]["txid"])')"
+    printf '%s' "$link3" | h swept --txid "$txid" | show || return 1
+
+    say "   B again in the browser: refused, nothing left"
+    printf '%s' "$link2" | node "$here/browser/claim.mjs" --base "$base" --action pass --expect-error "This card is empty" \
+      | grep -v '^{"result"' | show || return 1
+
+    # The same engine build from Node (packages/engine/bin/zcard-engine.mjs): card D passed on to E.
+    local c4 addr4 zats4 link4 out4 ok4
+    t="$(h tip | python3 -c 'import json,sys; print(json.load(sys.stdin)["tip"])')"
+    c4="$("$here/dock.sh" /target/release/zcard new --network regtest --height "$t" --amount 0.3)"
+    addr4="$(printf '%s' "$c4" | python3 -c 'import json,sys; print(json.load(sys.stdin)["address"])')"
+    zats4="$(printf '%s' "$c4" | python3 -c 'import json,sys; c=json.load(sys.stdin); print(c["amountZats"] + c["feeReserveZats"])')"
+    link4="$(printf '%s' "$c4" | python3 -c 'import json,sys; print(json.load(sys.stdin)["link"])')"
+    say "   card D -> pass it on from Node (same WASM build, no browser)"
+    h fund --address "$addr4" --zats "$zats4" | show || return 1
+    out4="$(printf '%s' "$link4" | node "$repo/packages/engine/bin/zcard-engine.mjs" pass-on --endpoint "http://$lwd")"; ok4=$?
+    printf '%s\n' "$out4" | python3 -c '
+import json, sys
+rows = [json.loads(l) for l in sys.stdin if l.strip()]
+get = lambda k: next((r[k] for r in rows if k in r), None)
+s, m, e = get("sweep"), next((r for r in rows if "provedMs" in r), {}), get("error")
+print(json.dumps({"step": "Node: engine scans, proves and broadcasts a pass-it-on sweep", "ok": bool(s) and not e,
+                  "detail": {"error": e, "sweep": s, "newCard_amount": (get("newCard") or {}).get("amount"), **m}}))
+' | show || return 1
+    [ "$ok4" = 0 ] || return 1
+    h mine --blocks 10 >/dev/null
+    printf '%s\n%s\n' "$link4" "$(printf '%s\n' "$out4" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if "newCard" in l][0]["newCard"]["link"])')" \
+      | h passed-on --txid "$(printf '%s\n' "$out4" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if "\"sweep\"" in l][0]["sweep"]["txid"])')" \
+      | show || return 1
+  }
+  SINK_T=tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd  # regtest P2PKH address no wallet here holds (harness SINK)
+  browser_stage || fails=$((fails + 1))
+fi
 
 say ""
 if [ "$fails" = 0 ]; then

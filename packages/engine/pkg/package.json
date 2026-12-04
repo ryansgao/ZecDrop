@@ -1,0 +1,17 @@
+{
+  "name": "zcard-engine",
+  "type": "module",
+  "description": "Claim a ZIP 324 card in the browser: scan it over gRPC-web, build and prove a fully shielded sweep",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "files": [
+    "zcard_engine_bg.wasm",
+    "zcard_engine.js",
+    "zcard_engine.d.ts"
+  ],
+  "main": "zcard_engine.js",
+  "types": "zcard_engine.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

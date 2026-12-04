@@ -46,6 +46,7 @@
 
   <section id="opened" hidden>
     <p class="ok" id="opened-as"></p>
+    <p id="bearer-note" class="banner hint" hidden>This link is the money: anyone who has it can take it. Claim it soon, and don't share this page's link.</p>
     <h2>Put it in Zodl</h2>
     <ol>
       <li>Tap <b>Copy link for Zodl</b> (you stay on this page).</li>
@@ -56,6 +57,46 @@
     <button type="button" disabled>Keep it in this browser (not built yet)</button>
     <p class="small">Card address: <code id="card-address" class="wrap"></code></p>
     <input id="clip-fallback" readonly hidden>
+
+    <section id="here" hidden>
+      <h2>Or claim it right here, no app</h2>
+      <p class="small">This page checks the card on the Zcash network and moves the money in one private (fully shielded) transaction. The card's key never leaves this browser.</p>
+      <p id="here-off" class="small" hidden></p>
+      <div id="here-actions">
+        <button id="send-start" type="button">Send to my Zcash address</button>
+        <button id="pass-start" type="button">Pass it on</button>
+      </div>
+      <div id="send-form" hidden>
+        <label for="send-to">Your Zcash address (a unified address, u1…)</label>
+        <input id="send-to" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="u1…">
+        <button id="send-go" class="primary" type="button">Send the money there</button>
+      </div>
+      <ol id="steps" class="steps" hidden>
+        <li id="step-scan">Check the card on the network</li>
+        <li id="step-prove">Build the private transaction (the proof can take a minute)</li>
+        <li id="step-send">Send it</li>
+        <li id="step-confirm">Confirmations</li>
+      </ol>
+      <p id="here-progress" class="small" aria-live="polite" hidden></p>
+      <p id="here-balance" hidden></p>
+      <div id="here-error" class="error" role="alert" hidden></div>
+
+      <div id="new-card" hidden>
+        <h3>The new card</h3>
+        <p class="banner warn">Anyone who has this link can take the money. Send it privately (a DM, Signal, in person), never in a public post. Keep a copy until they have claimed it.</p>
+        <input id="new-link" readonly>
+        <button id="copy-new" class="primary" type="button">Copy link</button>
+        <button id="share-new" type="button" hidden>Share…</button>
+        <p class="small">Holds <b id="new-amount"></b> ZEC once the transaction confirms. They paste the link into Zodl (Redeem Gift Card), or open it on this site to claim it in the browser:</p>
+        <code id="new-here-link" class="wrap"></code>
+      </div>
+
+      <div id="tx" hidden>
+        <p id="tx-line" class="ok"></p>
+        <p class="small">Transaction id: <code id="txid" class="wrap"></code></p>
+        <p id="confirmations" class="small" aria-live="polite"></p>
+      </div>
+    </section>
   </section>
 </main>
 </body>

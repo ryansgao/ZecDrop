@@ -2,16 +2,21 @@
 
 **Result (2026-12-04): every step passes.** A card minted by `packages/card` is funded on a Zebra 7.2.0 regtest
 chain with NU7 active, the note lands in the Ironwood pool, and a wallet restored from the card link alone sweeps
-it to a second wallet, which receives exactly the face value. One product finding: cards of 5,000 zats or less
-arrive as dust (section "Findings").
+it to a second wallet, which receives exactly the face value. **Step 7: the same works in a browser with no wallet
+app** — headless Chromium opens a card link on the claim page, presses "Pass it on" (the card is swept into a new
+card made in the browser), then "Send to my Zcash address" on the new card; scanning, the Halo 2 proof and the
+broadcast all run in the page (`packages/engine`, WASM, gRPC-web through Envoy). One product finding: cards of
+5,000 zats or less arrive as dust (section "Findings").
 
 ```bash
 tests/regtest/run.sh                 # fresh chain, ~20 s after the first build (first build ~1-3 min)
 AMOUNT=0.25 tests/regtest/run.sh     # another face value (default 1.5 ZEC)
-KEEP=1 tests/regtest/run.sh          # leave the node (container zcard-zebra) and wallets up
+KEEP=1 tests/regtest/run.sh          # leave the node (container zcard-zebra), proxy (zcard-envoy) and wallets up
+BROWSER=0 tests/regtest/run.sh       # skip step 7
 ```
 
-Needs only Docker and host `python3`. Exit code = number of failed stages. Every check prints `PASS`/`FAIL` and
+Needs Docker and host `python3`; step 7 also needs Node 18+, Chromium (`/usr/bin/chromium`, or `CHROMIUM_PATH`) and
+`web/node_modules` (`npm ci` runs in `web/` if missing). A full run takes about 2 minutes after the first build. Exit code = number of failed stages. Every check prints `PASS`/`FAIL` and
 appends a JSON line with its evidence (txids, pool values, balances) to `out/run-<UTC time>.jsonl` (gitignored).
 
 ## What runs
@@ -23,10 +28,12 @@ appends a JSON line with its evidence (txids, pool values, balances) to `out/run
 | c | Mint + fund a card | `zcard new --network regtest --height <tip> --amount 1.5` (the package's own CLI, built in Docker). Checks: Orchard-only UA, `https://gift.zodl.com/#v=1&key=zgiftregtest1…` link, 10,000 reserve. Funder pays face value + 10,000 with upstream `zcash_client_backend` 0.25.0 `propose_transfer` → `create_proposed_transactions` (ZIP 317, change to Ironwood), broadcast through Zebra's built-in lightwalletd-compatible gRPC | **pass** |
 | d | Note lands in Ironwood | From the node: funding tx is **v6**, 2 Ironwood actions, 0 Orchard actions, no transparent parts; `getblockchaininfo` Ironwood pool changes by exactly −fee (10,000) in that block and Orchard stays 0. From the card wallet: Ironwood balance = 150,010,000 (face + reserve), Orchard 0, Sapling 0 | **pass** |
 | e | Claim to a second wallet | Card wallet restored from the link only (`zcard::LiberatedPayment::parse` → BIP 39 seed → ZIP 32 account 0, imported with `import_account_hd`), synced from the link's `height`. Sweep = ZODL's gift-card path (`zodl-swift-wallet-sdk` `rust/src/send_max.rs`): `propose_send_max_transfer` over Sapling + Orchard + Ironwood, `StandardFeeRule::Zip317`, `MaxSpendMode::Everything`, `LockedInputPolicy::Exclude`, `check_transaction_size`, built with **`OvkPolicy::Discard`**. Checks: v6, Ironwood-only, fee 10,000 (= the reserve); claimant receives exactly 150,000,000; card wallet empty; card key recovers **no** output of the claim tx (OVK discarded; positive control: the funder's OVK does recover its own funding output); a second claim of the same link fails "Insufficient balance (have 0 …)" | **pass** |
+| 7 | Claim in the browser | Envoy (`envoyproxy/envoy:v1.40.2`, `envoy.yaml`) puts gRPC-web in front of Zebra's gRPC; `web/dev-server.mjs` serves the pages with `/api/lightwalletd` streamed to it. Card B (0.5 ZEC) is minted by the CLI and funded as in step 5. `browser/claim.mjs` (Playwright, headless Chromium) opens `/c#<B's fragment>`: **Pass it on** → the new card C's link is on screen before proving → txid → 1 confirmation after one mined block → 10. Harness `passed-on`: tx v6, Ironwood only, fee 10,000; B empty; C holds 50,000,000 = its link's face value + 10,000; B's key recovers nothing (OVK discarded), C's key sees one note. Then on C: a transparent address is refused with no network call; **Send to my Zcash address** with the claimant's UA → harness `swept`: C empty, claimant's IVK sees 49,990,000 (= C's face value), the claimant's sqlite wallet counts it as spendable. B opened again: "This card is empty". Finally card D is passed on from **Node** with the same WASM (`packages/engine/bin/zcard-engine.mjs`) and checked with `passed-on`. No CSP violation, page error or off-origin request in any browser run | **pass** |
 | – | Offline guard | `cargo test`: the wallet's activation heights equal `zebrad.toml` (mutation-checked: changing NU7 to 8 fails it) | **pass** |
 
-Last full run: `out/run-20261204T010841Z.jsonl`, 18 chain checks + the unit test, 0 failed (also all pass at
-0.00005001 ZEC; see finding 1 for 0.00005 and below).
+Last full run: `out/run-20261204T030128Z.jsonl`, 58 checks + the unit test, 0 failed (steps 1-6 also all pass at
+0.00005001 ZEC; see finding 1 for 0.00005 and below). In-browser claim: 21-22 s from opening the page to broadcast,
+WASM memory 100 MB; Node: 19.6 s to build and prove, peak RSS 234 MB.
 
 ## Findings
 
@@ -48,7 +55,10 @@ Last full run: `out/run-20261204T010841Z.jsonl`, 18 chain checks + the unit test
 ## Not covered (and why)
 
 - **Zaino / lightwalletd**: not needed. Zebra 7.2.0 serves the lightwalletd `CompactTxStreamer` gRPC itself
-  (`[rpc] lightwalletd_listen_addr`, experimental). A real deployment's light-wallet server is not exercised.
+  (`[rpc] lightwalletd_listen_addr`, experimental); Envoy translates gRPC-web for the browser. A real deployment's
+  light-wallet server is not exercised.
+- **The browser claim of a sealed card**: step 7 uses plain (bearer) links. A sealed card reaches the same code after
+  the X sign-in unseals it, but that path needs the key service and attestor, which run only as mocks.
 - **The Zodl app's paste flow**: the claim is the same upstream calls ZODL's SDK makes, run by this harness, not
   ZODL's binary. ZODL's `send_max.rs` is not vendored (only `liberated_payment.rs` is, in `packages/card`).
 - **Orchard → Ironwood turnstile, ZIP 218 per-pool action limits, sealed links, NEAR, X**: out of scope; no Orchard
@@ -62,12 +72,15 @@ Last full run: `out/run-20261204T010841Z.jsonl`, 18 chain checks + the unit test
 | `run.sh` | the whole test, one command |
 | `zebrad.toml` | node config (regtest, activation heights, RPC on 18232, gRPC on 9067, no cookie auth) |
 | `dock.sh` | runs cargo / the harness in the `zcard-card-builder:3` image on docker network `zcard-regtest`; `packages/card` mounted read-only; target, registry and wallet data in volumes `zcard-regtest-*` |
-| `harness/` | Rust harness `zcard-regtest` (`prepare`, `fund`, `claim`, `tip`): three `zcash_client_sqlite` wallets (funder, card, claimant) |
+| `harness/` | Rust harness `zcard-regtest` (`prepare`, `fund`, `claim`, `passed-on`, `swept`, `address`, `mine`, `tip`): `zcash_client_sqlite` wallets (funder, claimant, and card wallets restored from links) |
+| `envoy.yaml` | gRPC-web → gRPC proxy config for Zebra's `CompactTxStreamer` (step 7) |
+| `browser/claim.mjs` | headless Chromium on the claim page: `--action pass` or `--action send --to <UA>`, `--expect-error <text>` |
 
 Pinned crates (exact, 2026-12-04 latest stable, same set Zebra 7.2.0 and ZODL's SDK resolve): `zcash_client_backend
 =0.25.0`, `zcash_client_sqlite =0.23.0`, `zcash_primitives =0.31.1`, `zcash_proofs =0.31.0` (bundled Sapling params),
 `zcash_keys =0.17.0`, `zcash_protocol =0.11.0`, `zcash_address =0.14.0`, `zip321 =0.10.0`, `zip32 =0.3.0`.
 
-Docker leftovers after a run: network `zcard-regtest`, volumes `zcard-regtest-{target,cargo-registry,cargo-git,data}`.
+Docker leftovers after a run: network `zcard-regtest`, volumes `zcard-regtest-{target,cargo-registry,cargo-git,data}`
+(and the `envoyproxy/envoy` image).
 Remove with `docker network rm zcard-regtest; docker volume rm zcard-regtest-target zcard-regtest-cargo-registry
 zcard-regtest-cargo-git zcard-regtest-data`.
