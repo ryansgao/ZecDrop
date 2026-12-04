@@ -69,7 +69,16 @@ if (config.devTip) {
 /** Mocked X lookup: handle or id -> { id, handle, name, created_at, followers }. Without the dev resolver, ids only. */
 async function resolveAccount(input) {
   const id = normXId(input);
-  if (!config.devResolver) return id ? { id, handle: null } : null;
+  if (!config.devResolver) {
+    if (id) return { id, handle: null };
+    const h = normHandle(input);
+    if (!h || !config.lookup) return null;
+    try {
+      return await getJSON(`/api/attestor/lookup?handle=${encodeURIComponent(h)}`);
+    } catch {
+      return null;
+    }
+  }
   const q = id ? `id=${id}` : normHandle(input) ? `handle=${normHandle(input)}` : null;
   if (!q) return null;
   try {
@@ -90,7 +99,7 @@ function describe(u) {
   return s;
 }
 
-const unknownText = () => (config.devResolver ? 'Unknown account. Enter a numeric X id or a known @handle.' : 'Enter the numeric X id (not the handle).');
+const unknownText = () => (config.devResolver || config.lookup ? 'Unknown account. Check the @handle, or enter the numeric X id.' : 'Enter the numeric X id (not the handle).');
 
 let lookupSeq = 0;
 async function lookup() {

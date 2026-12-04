@@ -57,6 +57,7 @@ export const DEFAULTS = Object.freeze({
  */
 export function createAttestor({
   mode,
+  lookup = null,
   signingKey,
   oauth = null,
   fetch = globalThis.fetch,
@@ -207,6 +208,11 @@ export function createAttestor({
       }
       if (req.method === 'GET' && url.pathname === '/pubkey') return sendJson(res, 200, { pubkey, mode }, cors);
       if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true }, cors);
+      if (req.method === 'GET' && url.pathname === '/lookup') {
+        if (!lookup) throw new HttpError(503, 'lookup_not_configured');
+        if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+        return sendJson(res, 200, await lookup.byHandle(url.searchParams.get('handle')), cors);
+      }
       if (req.method === 'POST' && url.pathname === '/attest') return sendJson(res, 200, await attest(req), cors);
       if (req.method === 'GET' && url.pathname === '/oauth/start') {
         const { location, cookie } = oauthStart(url, req);

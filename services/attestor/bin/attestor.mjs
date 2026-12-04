@@ -3,12 +3,14 @@
 //      ATTESTOR_PORT (8787), ATTESTOR_HOST (127.0.0.1), ATTESTOR_KEY_PATH (./.dev-data/attestor-key.json),
 //      ALLOWED_ORIGINS (comma list, default *), TRUSTED_PROXY (comma list of proxy IPs; X-Forwarded-For is read only
 //      from these peers, default none)
+//      Handle lookup (enables GET /lookup?handle=): X_BEARER_TOKEN (the product's own X app, app-only), X_LOOKUP_CAP_USD (default 2/month)
 //      OAuth (enables /oauth/*; the only way to attest in real mode): X_CLIENT_ID, X_CLIENT_SECRET (confidential
 //      clients only), OAUTH_REDIRECT_URI (must match the X app's registered callback), OAUTH_RETURN_ORIGINS (comma list)
 import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress, parseTrustedProxies } from '../src/http.js';
 import { loadOrCreateSigningKey } from '../src/keystore.js';
 import { createAttestor } from '../src/server.js';
+import { createLookup } from '../src/lookup.js';
 
 const env = process.env;
 const fail = (msg) => {
@@ -37,7 +39,11 @@ const oauth = env.X_CLIENT_ID
   : null;
 if (oauth && !oauth.redirectUri) fail('OAUTH_REDIRECT_URI is required when X_CLIENT_ID is set');
 if (mode === 'real' && !oauth) console.error('warning: real mode without X_CLIENT_ID cannot attest anyone (POST /attest is mock-only)');
+const lookup = env.X_BEARER_TOKEN
+  ? createLookup({ bearer: env.X_BEARER_TOKEN, capUsdPerMonth: Number(env.X_LOOKUP_CAP_USD ?? 2) })
+  : null;
 const a = createAttestor({
+  lookup,
   mode,
   signingKey: loadOrCreateSigningKey(keyPath),
   oauth,
