@@ -258,3 +258,17 @@ export function progressStep(stage) {
   if (['broadcasting', 'broadcast'].includes(stage)) return 'send';
   return null;
 }
+
+/** A card birthday height that is safely at or before the chain tip, estimated from the clock: NU7 activation
+ *  (ZIP 259) as the anchor with a deliberately late anchor date, 25 s blocks after it (ZIP 218), minus ~3.5 days.
+ *  Too early only makes scanning slower; too late would make wallets miss the funding note. Null if unknown. */
+const HEIGHT_ANCHORS = {
+  t: { height: 4465026, at: Date.parse('2026-10-08T00:00:00Z') },
+  m: { height: 3543405, at: Date.parse('2026-11-07T00:00:00Z') },
+};
+export function safeBirthdayHeight(network, nowMs) {
+  const a = HEIGHT_ANCHORS[network];
+  if (!a || !(nowMs > a.at)) return a ? a.height : null;
+  const est = a.height + Math.floor((nowMs - a.at) / 25000) - 12000;
+  return Math.max(a.height, est);
+}

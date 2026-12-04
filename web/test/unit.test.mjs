@@ -263,3 +263,11 @@ test('dev server streams /api/lightwalletd/* to the gRPC-web server with gRPC-we
     off.close();
   }
 });
+
+test('safeBirthdayHeight: never above the anchor-based estimate, never below the anchor', async () => {
+  const { safeBirthdayHeight } = await import('../js/util.js');
+  assert.equal(safeBirthdayHeight('t', Date.parse('2026-10-01T00:00:00Z')), 4465026);
+  const h = safeBirthdayHeight('t', Date.parse('2026-12-04T00:00:00Z'));
+  assert.ok(h > 4465026 && h < 4465026 + (57 * 86400) / 25, String(h));
+  assert.equal(safeBirthdayHeight('r', Date.now()), null);
+});

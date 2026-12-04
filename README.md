@@ -1,4 +1,8 @@
-# zcash-sealed-cards
+# zcard
+
+**Send Zcash to anyone on X — by handle, or by link.**
+
+Live testnet demo: https://zcard.ships.sh
 
 Pay ZEC to an X handle. A ZIP 324 payment link (the format Zodl redeems) is sealed with identity-based encryption so
 only one X account can open it. Blockchain at Berkeley open-source project, started 2026-12-04.

@@ -21,6 +21,7 @@ cpSync(path.join(WEB, 'css'), path.join(OUT, 'css'), { recursive: true });
 cpSync(path.join(ROOT, 'packages/seal/dist/seal.browser.js'), path.join(OUT, 'lib/seal.browser.js'));
 for (const f of ['zcard.js', 'zcard_bg.wasm']) cpSync(path.join(ROOT, 'packages/card/pkg', f), path.join(OUT, 'lib/card', f));
 for (const f of ['zcard_engine.js', 'zcard_engine_bg.wasm']) cpSync(path.join(ROOT, 'packages/engine/pkg', f), path.join(OUT, 'lib/engine', f));
+cpSync(path.join(WEB, 'probe'), path.join(OUT, 'probe'), { recursive: true });
 writeFileSync(path.join(OUT, '_redirects'), '/s /send.html 200\n/c /claim.html 200\n');
 writeFileSync(
   path.join(OUT, '_headers'),

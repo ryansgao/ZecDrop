@@ -7,7 +7,7 @@
 import { buildSealedLink, sealCard } from '/lib/seal.browser.js';
 import { $, copyText, flash, getJSON, loadCardModule, loadConfig, setText, show } from './common.js';
 import {
-  accountName, aboveDust, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
+  accountName, aboveDust, safeBirthdayHeight, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
   normHandle, normXId, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor,
 } from './util.js';
 
@@ -55,7 +55,13 @@ if (config.devTip) {
     })
     .catch(() => setText('height-note', 'Enter a block height at or before funding.'));
 } else {
-  setText('height-note', 'Enter a block height at or before funding.');
+  const est = safeBirthdayHeight($('network').value, Date.now());
+  if (est && !$('height').value) {
+    $('height').value = String(est);
+    setText('height-note', 'Estimated from the clock, kept a few days early on purpose (an early height only makes scanning slower). Change it if you know the current block.');
+  } else {
+    setText('height-note', 'Enter a block height at or before funding.');
+  }
 }
 
 // ---- X accounts (Post mode only) ----
