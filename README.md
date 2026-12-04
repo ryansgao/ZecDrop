@@ -1,4 +1,4 @@
-# Passnote
+# ZecDrop
 
 **Pass someone private Zcash, like passing a note in class** — by link in any chat, or to an X @handle so only that account can open it.
 
