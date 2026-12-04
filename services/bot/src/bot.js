@@ -1,4 +1,4 @@
-// Summoned @zcard bot (FORMAT-v1 section 6). Holds no money and no card secrets; never acts on free text.
+// Summoned @zecdrop bot (FORMAT-v1 section 6). Holds no money and no card secrets; never acts on free text.
 // One mention -> at most one reply, to the sender's post, with a send link and exclude_reply_user_ids=[recipient].
 import { parseCommand } from './grammar.js';
 import { SpendGuard } from './limits.js';
@@ -13,7 +13,7 @@ export const DEFAULT_BOUNDS = Object.freeze({
  * @param {object} o
  * @param {object} o.client       X client (xclient.js interface)
  * @param {string} o.botUserId    numeric X id of the bot account
- * @param {string} o.botHandle    handle without "@", e.g. "zcard"
+ * @param {string} o.botHandle    handle without "@", e.g. "zecdrop"
  * @param {string} o.host         send page host, e.g. "zec.to"
  */
 export function createBot({

@@ -1,6 +1,6 @@
-# services/bot — summoned @zcard reply bot
+# services/bot — summoned @zecdrop reply bot
 
-FORMAT-v1 §6. A sender replies under someone's post with `@zcard <amount> [@handle]`; the bot replies once to the
+FORMAT-v1 §6. A sender replies under someone's post with `@zecdrop <amount> [@handle]`; the bot replies once to the
 sender's post with `https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>` and
 `exclude_reply_user_ids=[recipient id]`. It holds no money and no card secrets, and never acts on free text. No
 dependencies (Node 24 ESM).
@@ -15,7 +15,7 @@ X_MODE=real X_BOT_USER_ID=<id> X_BOT_USER_TOKEN=<user token> SEND_HOST=zec.to np
 
 Only the visible text counts (X's `display_text_range`, so auto-prefixed reply mentions are not a summons).
 
-1. exactly one `@zcard` mention token — none or two+ → ignore the post;
+1. exactly one `@zecdrop` mention token — none or two+ → ignore the post;
 2. next token = amount: `0|[1-9]\d{0,7}` with optional `.` and 1–8 digits, ASCII only; bounds 0.001–1 ZEC by default;
 3. if the token after that starts with `@`, it must be a whole handle (`[A-Za-z0-9_]{1,15}`) → explicit recipient,
    resolved to a numeric id by user lookup; a malformed `@…` token rejects the post rather than falling back.
@@ -44,4 +44,4 @@ Per sender: 3 replies per hour, 1 ZEC advertised per UTC day. Global: 20 ZEC per
   the live API wants the old name. Unverified live.
 - `reply_settings: "mentionedUsers"` on the bot's reply is unverified live (set `BOT_REPLY_SETTINGS=` to omit).
 - OAuth 2.0 token refresh for the bot account is not implemented (user tokens last 2 h without `offline.access`).
-- Prove-by-posting (`@zcard claim K7Q2`, design.html) is not implemented.
+- Prove-by-posting (`@zecdrop claim K7Q2`, design.html) is not implemented.

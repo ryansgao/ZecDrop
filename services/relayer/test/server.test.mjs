@@ -272,10 +272,10 @@ test('backend errors pass through with their code and tx; unknown errors are 500
 test('CORS: no origin allowed by default (same-origin /api/near); configured origins only', async () => {
   const r = await fetch(`${base}/health`, { headers: { origin: 'https://evil.example' } });
   assert.equal(r.headers.get('access-control-allow-origin'), null);
-  const t = await start({ allowedOrigins: ['https://passnote.example'] });
+  const t = await start({ allowedOrigins: ['https://zecdrop.example'] });
   try {
-    const ok = await fetch(`${t.base}/health`, { headers: { origin: 'https://passnote.example' } });
-    assert.equal(ok.headers.get('access-control-allow-origin'), 'https://passnote.example');
+    const ok = await fetch(`${t.base}/health`, { headers: { origin: 'https://zecdrop.example' } });
+    assert.equal(ok.headers.get('access-control-allow-origin'), 'https://zecdrop.example');
   } finally {
     t.srv.close();
   }

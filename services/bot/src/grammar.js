@@ -1,4 +1,4 @@
-// Strict mention grammar (FORMAT-v1 section 6):   @zcard <amount> [@handle]
+// Strict mention grammar (FORMAT-v1 section 6):   @zecdrop <amount> [@handle]
 //
 // The bot never acts on free text. Exactly three things are read from a post, by position, and nothing else:
 //   1. exactly one "@<bot>" mention token in the visible text (zero or two+ -> ignore the post);
@@ -6,7 +6,7 @@
 //   3. if the token after that starts with "@", it must be a whole valid handle (1-15 [A-Za-z0-9_]) -> explicit
 //      recipient; a malformed "@..." token rejects the post (never silently falls back to another recipient).
 // Everything after that is ignored. "Visible text" = the post's display_text_range when X supplies it, so the
-// auto-prefixed reply mentions (e.g. "@zcard" when someone replies to the bot) never count as a summons.
+// auto-prefixed reply mentions (e.g. "@zecdrop" when someone replies to the bot) never count as a summons.
 import { formatZec, parseZec } from './amount.js';
 
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;

@@ -1,4 +1,4 @@
-# Front proxy for the Passnote API host. The static pages call same-origin /api/*; the page host forwards /api/* here.
+# Front proxy for the ZecDrop API host. The static pages call same-origin /api/*; the page host forwards /api/* here.
 #   /api/config                     -> fixed JSON (what the pages read at start)
 #   /api/lightwalletd/<allowed rpc> -> gRPC-web, translated to gRPC over TLS to a public testnet light-wallet server
 #   /api/attestor/*                 -> attestor (X sign-in -> signed attestation)

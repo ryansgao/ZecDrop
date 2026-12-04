@@ -9,7 +9,7 @@
 // for confirmations as blocks are mined (this script mines them through the regtest harness: one block, then nine
 // more). Fails on any CSP violation, page error or request that leaves the page's origin. Prints one JSON line per
 // check ({"step","ok","detail"}) and a final {"result": {oldLink, newLink, txid}}.
-// With --live (a public chain, e.g. testnet through passnote.ships.sh) nothing is mined: the script waits for real blocks
+// With --live (a public chain, e.g. testnet through zecdrop.ships.sh) nothing is mined: the script waits for real blocks
 // (25 s each) up to --confirm-timeout-ms (default 15 min).
 // With --expect-error <text> the flow must instead stop with a page error containing <text> (e.g. a card that was
 // already claimed), and nothing is broadcast.

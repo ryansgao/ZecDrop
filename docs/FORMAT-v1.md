@@ -216,7 +216,7 @@ All binary values in JSON are lowercase hex.
 
 ## 6. Bot interface
 
-Mention `@zcard <amount> [@handle]` as a reply. Recipient = the explicit handle, otherwise the author of the replied-to
+Mention `@zecdrop <amount> [@handle]` as a reply. Recipient = the explicit handle, otherwise the author of the replied-to
 post. The bot replies once to the sender's post with `https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>`,
 sets `exclude_reply_user_ids=[recipient id]`, never sees card secrets, rate-limits per sender, and caps daily spend.
 

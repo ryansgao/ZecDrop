@@ -135,12 +135,12 @@ test('POST /attest (mock) on t/m: signs a valid 144-byte CKD key; refuses wrong 
   }
 });
 
-const OAUTH = { clientId: 'cid', redirectUri: 'https://passnote.example/api/attestor/oauth/callback', returnOrigins: ['https://passnote.example'] };
+const OAUTH = { clientId: 'cid', redirectUri: 'https://zecdrop.example/api/attestor/oauth/callback', returnOrigins: ['https://zecdrop.example'] };
 
 test('GET /oauth/start on t/m: a valid CKD key starts the sign-in; a bad one is 400 before any state or cookie', async (t) => {
   const s = await start({ mode: 'real', oauth: OAUTH, fetch: async () => new Response('{}', { status: 500 }) });
   t.after(s.close);
-  const start_ = (params) => fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://passnote.example/c', salts: salt, ...params }), { redirect: 'manual' });
+  const start_ = (params) => fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://zecdrop.example/c', salts: salt, ...params }), { redirect: 'manual' });
   for (const network of ['t', 'm']) {
     const ok = await start_({ network, app_pk: ckdKeyHex(scalar()) });
     assert.equal(ok.status, 302, network);

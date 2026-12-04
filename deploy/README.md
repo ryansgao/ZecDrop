@@ -1,4 +1,4 @@
-# deploy/ — the Passnote API host (testnet)
+# deploy/ — the ZecDrop API host (testnet)
 
 Three containers behind one loopback port. The static pages (`web/`, `npm run build`) are served elsewhere at
 `PUBLIC_ORIGIN`; that host forwards `/api/*` to `127.0.0.1:8820` here (a tunnel publishes the port; `/health` is reached on the tunnel's own hostname), so the pages stay same-origin
@@ -21,7 +21,7 @@ Envoy has the fixed address `172.30.82.10`, and the services read `X-Forwarded-F
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `PUBLIC_ORIGIN` | yes | where the pages are served, e.g. `https://passnote.ships.sh`. The X app's callback must be `${PUBLIC_ORIGIN}/api/attestor/oauth/callback` |
+| `PUBLIC_ORIGIN` | yes | where the pages are served, e.g. `https://zecdrop.ships.sh`. The X app's callback must be `${PUBLIC_ORIGIN}/api/attestor/oauth/callback` |
 | `X_CLIENT_ID` | for sign-in | the X app's OAuth 2.0 client id. Empty: the stack runs, but `/api/attestor/oauth/*` answers 501, so no sealed card can be opened |
 | `X_CLIENT_SECRET` | no | only for a confidential X client |
 | `X_BEARER_TOKEN` | no | enables `/api/attestor/lookup?handle=` (app-only token) |
@@ -42,7 +42,7 @@ Run from the repo root.
    one else; this form works with rootful and rootless Docker alike:
    `docker run --rm -v "$PWD/deploy/secrets:/s" node:24-slim sh -c 'chown 1000:1000 /s/relayer-key.json && chmod 600 /s/relayer-key.json'`
 2. **`.env`** as above.
-3. **Start.** `docker compose -f deploy/compose.yml -p passnote up -d --build`
+3. **Start.** `docker compose -f deploy/compose.yml -p zecdrop up -d --build`
 4. **Tell the gate the attestor's key.** The live gate still holds the *test* attestor key, so until this step every
    real claim is refused with `401 bad_attestation`. Read the deployed key:
    `curl -s http://127.0.0.1:8820/api/attestor/pubkey` (`{ "pubkey": "<64 hex>" }`). Then, from the machine that
@@ -56,7 +56,7 @@ Run from the repo root.
 
 ## Updating
 
-`docker compose -f deploy/compose.yml -p passnote up -d --build` rebuilds from the working tree. Limits in the
+`docker compose -f deploy/compose.yml -p zecdrop up -d --build` rebuilds from the working tree. Limits in the
 attestor and relayer are in memory and reset on restart.
 
 ## Checked
@@ -64,6 +64,6 @@ attestor and relayer are in memory and reset on restart.
 2026-12-04: `docker compose config` with a sample `.env`; the attestor (real mode) and the relayer (NEAR backend,
 function-call key, live testnet gate) started in containers with the same lock-down settings, answered
 `/health` and `/config`, and stopped on SIGTERM in under a second. Same day, the whole stack on the test server behind
-https://passnote.ships.sh: every route answers through the site; a live claim through `/api/near/claim` opened a card
+https://zecdrop.ships.sh: every route answers through the site; a live claim through `/api/near/claim` opened a card
 (`docs/NEAR.md`); the gate was then given the deployed attestor's key; in-browser claims through
 `/api/lightwalletd/*` ran on public testnet (STATUS.md).

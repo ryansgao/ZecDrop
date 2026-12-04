@@ -1,5 +1,5 @@
-# Passnote API host: an Envoy front (127.0.0.1:8820 on the server; a tunnel publishes it) + attestor + relayer.
-# Run from the repo root: docker compose -f deploy/compose.yml -p passnote up -d --build
+# ZecDrop API host: an Envoy front (127.0.0.1:8820 on the server; a tunnel publishes it) + attestor + relayer.
+# Run from the repo root: docker compose -f deploy/compose.yml -p zecdrop up -d --build
 # Secrets live in deploy/.env and deploy/secrets/ on the server (never committed). See deploy/README.md.
 x-locked: &locked
   restart: unless-stopped
@@ -64,7 +64,9 @@ services:
     networks: { api: { ipv4_address: 172.30.82.12 } }
 
 volumes:
+  # Fixed name: the gate trusts the key inside it, so renaming the compose project must not swap in a fresh volume.
   attestor-data:
+    name: zecdrop-attestor-data
 
 networks:
   api:

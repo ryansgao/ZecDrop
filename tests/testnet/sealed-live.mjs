@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Live check of the sealed (Post to @handle) flow on a deployed site, up to the X sign-in redirect.
 //
-//   node tests/testnet/sealed-live.mjs --base https://passnote.ships.sh [--to 1234] [--from 5678]
+//   node tests/testnet/sealed-live.mjs --base https://zecdrop.ships.sh [--to 1234] [--from 5678]
 //
 // Makes a testnet card on /s from a bot-style link, checks it was sealed with the pinned NEAR testnet constants
 // (no key-service call), opens the sealed link on /c, presses "Sign in with X" and checks the redirect the page makes:
