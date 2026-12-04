@@ -1,8 +1,10 @@
-# zcard
+# Passnote
 
-**Send Zcash to anyone on X — by handle, or by link.**
+**Pass someone private Zcash, like passing a note in class** — by link in any chat, or to an X @handle so only that account can open it.
 
-Live testnet demo: https://zcard.ships.sh
+Live testnet demo: https://passnote.ships.sh
+
+Why the name: in Zcash, private money lives in *notes*. A Passnote is one, passed to one person: addressed, private, can be passed on, and it comes back to you if nobody opens it.
 
 Pay ZEC to an X handle. A ZIP 324 payment link (the format Zodl redeems) is sealed with identity-based encryption so
 only one X account can open it. Blockchain at Berkeley open-source project, started 2026-12-04.
