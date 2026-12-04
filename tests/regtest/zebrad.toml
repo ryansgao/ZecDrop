@@ -1,0 +1,36 @@
+# Zebra 7.2.0 regtest node for the sealed-card chain test (tests/regtest/run.sh).
+# Regtest skips proof of work; blocks are mined on demand with the `generate` /
+# `generatetoaddress` RPCs (getblocktemplate + submitblock inside zebrad).
+# Every upgrade up to NU7 activates at a low height, one per block, so a chain of
+# a few hundred blocks crosses NU5, NU6.x, NU6.3 (Ironwood) and NU7.
+
+[network]
+network = "Regtest"
+listen_addr = "0.0.0.0:18233"
+cache_dir = false
+
+[network.testnet_parameters.activation_heights]
+# Height 0 is Genesis; configured heights must be >= 1.
+Canopy = 1
+NU5 = 2
+NU6 = 3
+"NU6.1" = 4
+"NU6.2" = 5
+"NU6.3" = 6
+NU7 = 7
+
+[state]
+ephemeral = true
+
+[rpc]
+listen_addr = "0.0.0.0:18232"
+enable_cookie_auth = false
+# Zebra's built-in lightwalletd-compatible gRPC server (CompactTxStreamer), used by
+# the light-wallet harness instead of a separate lightwalletd/Zaino.
+lightwalletd_listen_addr = "0.0.0.0:9067"
+
+[mining]
+# Set per call with generatetoaddress; this default only matters for `generate`.
+
+[tracing]
+filter = "info"

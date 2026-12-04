@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Send ZEC</title>
+<link rel="stylesheet" href="/css/pages.css">
+<script type="module" src="/js/send.js"></script>
+</head>
+<body>
+<main>
+  <h1>Send ZEC</h1>
+  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in, X account lookup and the key service are mocked. Testnet only.</p>
+  <p id="cli-banner" class="banner warn" hidden>Dev only: the card module (WASM) did not load, so this card was made by the <code>zcard</code> CLI on the dev server. The dev server saw the card key. Never use this mode with real money.</p>
+
+  <section id="form">
+    <fieldset class="modes">
+      <legend>How will you send it?</legend>
+      <label class="mode"><input type="radio" name="mode" id="mode-bearer" value="bearer"><span><b>Send by message</b><span class="small">Anyone with the link can claim. For DMs, iMessage, Signal.</span></span></label>
+      <label class="mode"><input type="radio" name="mode" id="mode-x" value="x"><span><b>Post to @handle</b><span class="small">Only that X account can claim.</span></span></label>
+    </fieldset>
+
+    <div id="x-fields" hidden>
+      <label for="to">Who gets it: numeric X id<span id="handle-ok"> or @handle</span></label>
+      <input id="to" inputmode="text" autocomplete="off" spellcheck="false" placeholder="1234">
+      <div id="to-info" class="info" hidden></div>
+
+      <label for="from">Reclaim copy goes to: your X account</label>
+      <input id="from" inputmode="text" autocomplete="off" spellcheck="false" placeholder="your numeric X id, or empty for no reclaim via X">
+      <div id="from-info" class="info" hidden></div>
+      <div id="from-note" class="info warn-text" hidden></div>
+      <label id="from-confirm-row" class="check" hidden><input type="checkbox" id="from-confirm"><span>This is my own X account. I want it to be able to take the money back.</span></label>
+      <div class="small">A second sealed copy that only this X account can open, so you can take the money back if it is never claimed. A send link can be made by anyone, so check this is you.</div>
+    </div>
+
+    <label for="amount">Amount (ZEC)</label>
+    <input id="amount" inputmode="decimal" autocomplete="off" placeholder="0.05">
+
+    <details>
+      <summary>Network and scan height</summary>
+      <label for="network">Network</label>
+      <select id="network">
+        <option value="t">Testnet</option>
+        <option value="r">Regtest</option>
+        <option value="m" disabled>Mainnet (not yet: needs per-card caps and review)</option>
+      </select>
+      <label for="height">Birthday height (where wallets start scanning)</label>
+      <input id="height" inputmode="numeric" autocomplete="off">
+      <div id="height-note" class="small"></div>
+    </details>
+
+    <button id="make" class="primary" type="button">Make card</button>
+    <div id="form-error" class="error" role="alert" hidden></div>
+  </section>
+
+  <section id="bearer-result" hidden>
+    <p class="ok">Card made. <span class="made-by"></span></p>
+    <p class="banner warn" id="bearer-warning">Anyone who sees this link can take the money — send it privately, never in a public post.</p>
+
+    <h2>1. Send the link</h2>
+    <p class="small">Copy or share it now, in a private message. Keep your own copy too: until it is redeemed, you can take the money back by redeeming the same link in your Zodl.</p>
+    <button id="copy-link" class="primary" type="button">Copy link</button>
+    <button id="share-link" type="button" hidden>Share…</button>
+    <textarea id="bearer-link" readonly rows="3" spellcheck="false"></textarea>
+    <p class="small">The recipient pastes it into Zodl → Redeem Gift Card. Tapping the link does not redeem it: they copy it, then paste it in Zodl.</p>
+
+    <h2>2. Fund it from Zodl</h2>
+    <p>Send <b class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address: Zodl → Send → Paste.</p>
+    <button id="copy-bearer-address" type="button">Copy card address</button>
+    <code id="bearer-address" class="wrap"></code>
+  </section>
+
+  <section id="result" hidden>
+    <p class="ok">Card made. <span id="made-by" class="made-by"></span></p>
+
+    <h2>1. Post it</h2>
+    <p class="small">Post first, then fund: the public post carries your sealed reclaim copy, so funded money can't be stranded if this page is closed.</p>
+    <a id="post" class="button primary" target="_blank" rel="noopener noreferrer">Post to X</a>
+    <button id="copy-sealed" type="button">Copy sealed link</button>
+    <textarea id="sealed" readonly rows="4" spellcheck="false"></textarea>
+
+    <h2>2. Fund it from Zodl</h2>
+    <p>Send <b id="fund-amount" class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address: Zodl → Send → Paste.</p>
+    <button id="copy-address" type="button">Copy card address</button>
+    <code id="address" class="wrap"></code>
+
+    <h2>3. Optional: save a reclaim backup</h2>
+    <p class="small">The unsealed card. Anyone holding it can take the money, so keep it private (a password manager, not a chat). Anything you copy can be read by other apps until something else is copied.</p>
+    <button id="copy-backup" type="button">Copy reclaim backup</button>
+  </section>
+  <input id="clip-fallback" readonly hidden>
+</main>
+</body>
+</html>

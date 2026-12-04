@@ -1,0 +1,100 @@
+// Browser-side plumbing for both pages: config, service calls, the card module, clipboard, small DOM helpers.
+// Everything is served from our own origin (CSP connect-src 'self'): the services sit behind /api/ on the same host.
+
+export const $ = (id) => document.getElementById(id);
+
+export function show(id, on = true) {
+  $(id).hidden = !on;
+}
+
+export function setText(id, text) {
+  $(id).textContent = text;
+}
+
+/** Page config from /api/config. A static host without it gets the defaults (real mode, no dev helpers). */
+export async function loadConfig() {
+  const def = { mode: 'real', network: 't', devCardCli: false, devResolver: false, devTip: false };
+  try {
+    const r = await fetch('/api/config', { cache: 'no-store' });
+    if (!r.ok) return def;
+    return { ...def, ...(await r.json()) };
+  } catch {
+    return def;
+  }
+}
+
+export async function getJSON(url) {
+  const r = await fetch(url, { cache: 'no-store' });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error ? `${url}: ${body.error}` : `${url}: HTTP ${r.status}`);
+  return body;
+}
+
+export async function postJSON(url, data) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(data),
+    cache: 'no-store',
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(body.error ? `${body.error}` : `HTTP ${r.status}`);
+    err.status = r.status;
+    err.service = url;
+    throw err;
+  }
+  return body;
+}
+
+/**
+ * The card module (packages/card). Preferred: its WASM build, so the secret never leaves the browser.
+ * Fallback (dev server only, labelled on the page): the `zcard` CLI behind /api/dev/card. That sends the
+ * secret to the dev server, which is exactly what production must never do.
+ * Returns async functions with the CardInfo shape from packages/card/pkg/zcard.d.ts.
+ */
+export async function loadCardModule(config) {
+  try {
+    const m = await import('/lib/card/zcard.js');
+    await m.default({ module_or_path: '/lib/card/zcard_bg.wasm' });
+    return {
+      kind: 'wasm',
+      newCard: async (network, height, amount) => m.newCard(network, height, amount ?? null, null),
+      makeCard: async (secretHex, network, height, amount) => m.makeCard(secretHex, network, height, amount ?? null, null),
+      parseLink: async (link) => m.parseLink(link),
+    };
+  } catch (e) {
+    if (!config.devCardCli) throw new Error(`card module failed to load: ${e.message}`);
+    const call = async (body) => postJSON('/api/dev/card', body);
+    return {
+      kind: 'dev-cli',
+      loadError: e.message,
+      newCard: (network, height, amount) => call({ op: 'new', network, height, amount }),
+      makeCard: (secretHex, network, height, amount) => call({ op: 'link', secretHex, network, height, amount }),
+      parseLink: (link) => call({ op: 'parse', link }),
+    };
+  }
+}
+
+/** Copies text. Falls back to a selected read-only field + execCommand where the async clipboard is unavailable. */
+export async function copyText(text, fieldId) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const f = fieldId && $(fieldId);
+    if (!f) return false;
+    f.value = text;
+    f.hidden = false;
+    f.select();
+    return document.execCommand && document.execCommand('copy');
+  }
+}
+
+/** Briefly changes a button label to confirm an action. */
+export function flash(btn, text) {
+  const old = btn.dataset.label || btn.textContent;
+  btn.dataset.label = old;
+  btn.textContent = text;
+  setTimeout(() => (btn.textContent = old), 1800);
+}

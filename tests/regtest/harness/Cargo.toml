@@ -1,0 +1,40 @@
+[package]
+name = "zcard-regtest"
+version = "0.1.0"
+edition = "2024"
+description = "Chain test for sealed cards: fund a ZIP 324 card on a Zebra regtest node and claim it"
+license = "AGPL-3.0-only" # links zcard, which vendors AGPL-3.0-only code
+publish = false
+
+[[bin]]
+name = "zcard-regtest"
+path = "src/main.rs"
+
+[dependencies]
+# The card module under test (key derivation, link parsing, card address). Read only.
+zcard = { path = "../../../packages/card", default-features = false }
+
+# Upstream librustzcash, exact pins. 2026-12-04: latest stable on crates.io, and the same
+# set Zebra 7.2.0's Cargo.lock and ZODL's SDK resolve (zcash_client_backend 0.25.0 was
+# released 2026-10-21 and knows the Ironwood pool).
+zcash_client_backend = { version = "=0.25.0", features = ["lightwalletd-tonic", "lightwalletd-tonic-transport", "orchard", "sync"] }
+zcash_client_sqlite = { version = "=0.23.0", features = ["orchard"] }
+zcash_primitives = { version = "=0.31.1" }
+zcash_proofs = { version = "=0.31.0", features = ["bundled-prover"] }
+zcash_keys = { version = "=0.17.0", features = ["orchard"] }
+zcash_protocol = { version = "=0.11.0", features = ["local-consensus"] }
+zcash_address = "=0.14.0"
+zip321 = "=0.10.0"
+zip32 = "=0.3.0"
+
+tonic = { version = "0.14", features = ["transport"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+async-trait = "0.1"
+rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+secrecy = "0.8"
+ureq = { version = "2", default-features = false, features = ["json"] }
+serde_json = "1"
+hex = "0.4"
+anyhow = "1"
+# Same major as zcash_client_sqlite 0.23.0 (names the WalletDb connection type).
+rusqlite = "0.37"

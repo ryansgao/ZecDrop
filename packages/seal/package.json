@@ -1,0 +1,40 @@
+{
+  "name": "@zcard/seal",
+  "version": "0.1.0",
+  "description": "Sealed card envelopes (FORMAT-v1 sections 2-4): BLS12-381 identity-based seal, sealed links, X25519 release blobs",
+  "main": "./dist/node/index.js",
+  "scripts": {
+    "build": "tsc -p . && esbuild src/index.ts --bundle --format=esm --platform=browser --target=es2022 --outfile=dist/seal.browser.js --legal-comments=inline",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "npm run build && node --test test/*.test.ts",
+    "vectors": "node scripts/make-vectors.ts"
+  },
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@scure/base": "2.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "esbuild": "0.28.2",
+    "fast-check": "4.11.0",
+    "playwright-core": "1.65.2",
+    "typescript": "7.0.2"
+  },
+  "private": true,
+  "exports": {
+    ".": {
+      "types": "./dist/node/index.d.ts",
+      "browser": "./dist/seal.browser.js",
+      "default": "./dist/node/index.js"
+    },
+    "./src": "./src/index.ts"
+  },
+  "types": "./dist/node/index.d.ts",
+  "engines": {
+    "node": ">=24"
+  }
+}

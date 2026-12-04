@@ -1,0 +1,38 @@
+:root { color-scheme: light dark; --fg: #1b1b1f; --bg: #fafafa; --muted: #5f6368; --line: #d6d6db; --accent: #c98a00; --err: #b3261e; --ok: #1e7b34; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e6ea; --bg: #141417; --muted: #a0a3a8; --line: #34343a; --accent: #f2b632; --err: #ff8a80; --ok: #7bd88f; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+main { max-width: 34rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+h1 { font-size: 1.5rem; margin: 0.5rem 0 1rem; }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
+label { display: block; font-weight: 600; margin: 1rem 0 0.25rem; }
+input, select, textarea { width: 100%; font: inherit; padding: 0.6rem 0.7rem; border: 1px solid var(--line); border-radius: 0.5rem; background: transparent; color: inherit; }
+textarea { font: 12px/1.4 ui-monospace, monospace; margin-top: 0.5rem; resize: vertical; }
+button, .button { display: inline-block; font: inherit; font-weight: 600; padding: 0.65rem 1rem; margin: 0.5rem 0.5rem 0 0; border: 1px solid var(--line); border-radius: 0.6rem; background: transparent; color: inherit; text-decoration: none; cursor: pointer; }
+button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: #1b1b1f; }
+button:disabled { opacity: 0.5; cursor: default; }
+details { margin-top: 1rem; }
+summary { cursor: pointer; color: var(--muted); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+code.wrap { display: block; word-break: break-all; font-size: 0.85rem; margin-top: 0.5rem; }
+.small { font-size: 0.85rem; color: var(--muted); }
+.info { margin-top: 0.4rem; font-size: 0.9rem; }
+.error { color: var(--err); margin-top: 0.75rem; }
+.ok { color: var(--ok); font-weight: 600; }
+.banner { border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.6rem 0.8rem; font-size: 0.9rem; }
+.banner.dev { border-style: dashed; }
+.banner.warn { border-color: var(--err); color: var(--err); }
+.banner.hint { border-color: var(--accent); margin: 1rem 0; }
+.banner.hint p { margin: 0 0 0.25rem; }
+[hidden] { display: none !important; }
+fieldset.modes { border: 0; padding: 0; margin: 0.5rem 0 0; }
+fieldset.modes legend { font-weight: 600; padding: 0; margin-bottom: 0.25rem; }
+label.mode, label.check { display: flex; gap: 0.6rem; align-items: flex-start; font-weight: normal; }
+label.mode { border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.6rem 0.8rem; margin: 0.5rem 0 0; cursor: pointer; }
+label.mode:has(input:checked) { border-color: var(--accent); }
+label.mode b, label.mode .small { display: block; }
+label.mode input, label.check input { width: auto; margin: 0.3rem 0 0; flex: none; }
+label.check { margin: 0.5rem 0 0; }
+.warn-text { color: var(--err); }

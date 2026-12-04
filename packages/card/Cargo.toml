@@ -1,0 +1,47 @@
+[package]
+name = "zcard"
+version = "0.1.0"
+edition = "2024"
+description = "ZIP 324 (PR #1460) payment-link cards: secret, zgift key, Orchard-only card address, gift.zodl.com link"
+license = "AGPL-3.0-only" # src/liberated_payment.rs is vendored from zodl-swift-wallet-sdk (AGPL-3.0-only)
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "zcard"
+path = "src/bin/zcard.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+wasm = ["dep:wasm-bindgen", "dep:serde-wasm-bindgen", "getrandom/js"]
+
+[dependencies]
+# Upstream librustzcash crates, exact pins (2026-12-04: latest stable on crates.io, and the
+# same versions ZODL's SDK 8.1.0 resolves in its Cargo.lock).
+zcash_keys = { version = "=0.17.0", default-features = false, features = ["orchard"] }
+zcash_protocol = { version = "=0.11.0", features = ["local-consensus"] }
+zip32 = "=0.3.0"
+zcash_address = "=0.14.0"
+orchard = { version = "=0.16.0", default-features = false }
+# Same crates and majors as ZODL's SDK uses for liberated_payment.rs.
+bech32 = "=0.11.1"
+bip0039 = { version = "=0.14.0", default-features = false, features = ["std"] }
+percent-encoding = "=2.3.2"
+base64 = "=0.22.1"
+secrecy = "=0.8.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4.3"
+getrandom = "0.2"
+
+clap = { version = "4", features = ["derive"], optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+serde-wasm-bindgen = { version = "=0.6.5", optional = true }
+
+[profile.release]
+opt-level = "s"
+lto = true

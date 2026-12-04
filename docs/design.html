@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay ZEC to an X handle: the full design</title>
+<style>
+:root{
+  --bg:#fbfaf8; --panel:#ffffff; --ink:#1a1a1a; --ink-soft:#464646; --ink-faint:#6e6e6e;
+  --line:#e3e0da; --line-soft:#efede8;
+  --accent:#6b3fa0; --accent-soft:#f1ecf8;
+  --good:#2d6a4f; --good-soft:#eaf3ee;
+  --warn:#8a6d1f; --warn-soft:#f8f2e0;
+  --bad:#9b2c2c; --bad-soft:#f9eded;
+  --blue:#2c5d8a; --blue-soft:#e9f0f7;
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100;
+  --code:#f3f1ec; --shadow:0 1px 2px rgba(0,0,0,.05),0 4px 16px rgba(0,0,0,.04);
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#16161a; --panel:#1e1e23; --ink:#e8e6e3; --ink-soft:#b8b5b0; --ink-faint:#8a8781;
+  --line:#33333a; --line-soft:#2a2a30;
+  --accent:#b99be6; --accent-soft:#2a2433;
+  --good:#7fc4a0; --good-soft:#1e2a24;
+  --warn:#d8b957; --warn-soft:#2b2718;
+  --bad:#e69a9a; --bad-soft:#2e1f1f;
+  --blue:#7fb0dd; --blue-soft:#1c242c;
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500;
+  --code:#26262c; --shadow:0 1px 2px rgba(0,0,0,.3),0 4px 16px rgba(0,0,0,.25);
+}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth; scroll-padding-top:4.2rem}
+body{margin:0; background:var(--bg); color:var(--ink);
+ font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif; -webkit-font-smoothing:antialiased}
+.wrap{max-width:960px; margin:0 auto; padding:0 1.25rem 6rem}
+header.top{position:sticky; top:0; z-index:50; background:var(--bg); border-bottom:1px solid var(--line)}
+header.top .inner{max-width:960px; margin:0 auto; padding:.6rem 1.25rem; display:flex; gap:1rem; align-items:baseline; flex-wrap:wrap}
+header.top h1{font-size:.95rem; margin:0; font-weight:650}
+nav.jump{margin-left:auto; display:flex; gap:.8rem; flex-wrap:wrap}
+nav.jump a{font-size:.8rem; color:var(--ink-faint); text-decoration:none}
+nav.jump a:hover{color:var(--accent)}
+.hero{padding:2.2rem 0 1.2rem; border-bottom:1px solid var(--line)}
+.hero h2{font-size:1.7rem; line-height:1.22; margin:0 0 .7rem; letter-spacing:-.02em}
+.hero p{font-size:1.02rem; color:var(--ink-soft); margin:0 0 .7rem; max-width:72ch}
+.chip{display:inline-block; font-size:.74rem; padding:.12rem .55rem; border-radius:99px; background:var(--accent-soft); color:var(--accent); font-weight:650; margin-right:.35rem}
+section{padding:2rem 0 .5rem; border-bottom:1px solid var(--line-soft)}
+section:last-of-type{border-bottom:none}
+h3.sec{font-size:1.26rem; margin:0 0 .2rem; letter-spacing:-.015em}
+h3.sec .num{color:var(--ink-faint); font-weight:500; margin-right:.5rem}
+p.sub{color:var(--ink-faint); margin:.1rem 0 1.1rem; font-size:.92rem}
+h4{font-size:1rem; margin:1.5rem 0 .4rem}
+p{margin:.65rem 0}
+ul,ol{margin:.5rem 0; padding-left:1.3rem}
+li{margin:.35rem 0}
+a{color:var(--accent)}
+code{background:var(--code); padding:.1em .38em; border-radius:4px; font:.86em/1.4 ui-monospace,Menlo,monospace}
+.card{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:1rem 1.2rem; margin:.9rem 0; box-shadow:var(--shadow)}
+.card.accent{border-left:3px solid var(--accent)}
+.card.good{border-left:3px solid var(--good)}
+.card.warn{border-left:3px solid var(--warn)}
+.card.bad{border-left:3px solid var(--bad)}
+.card.blue{border-left:3px solid var(--blue)}
+.card h4:first-child{margin-top:0}
+.grid2{display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:.9rem}
+.grid3{display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:.8rem}
+.grid2 .card,.grid3 .card{margin:0}
+table{width:100%; border-collapse:collapse; margin:.8rem 0; font-size:.86rem; display:block; overflow-x:auto}
+th,td{text-align:left; padding:.45rem .6rem; border-bottom:1px solid var(--line-soft); vertical-align:top}
+th{font-weight:650; font-size:.72rem; text-transform:uppercase; letter-spacing:.04em; color:var(--ink-faint); white-space:nowrap}
+tbody tr:last-child td{border-bottom:none}
+tr.band td{background:var(--line-soft); font-weight:650; font-size:.76rem; text-transform:uppercase; letter-spacing:.05em; color:var(--ink-faint)}
+.y{color:var(--good); font-weight:650} .n{color:var(--bad); font-weight:650} .m{color:var(--warn); font-weight:650}
+details{border:1px solid var(--line); border-radius:10px; margin:.8rem 0; background:var(--panel); overflow:hidden}
+details[open]{box-shadow:var(--shadow)}
+summary{cursor:pointer; padding:.75rem 1.15rem; font-weight:600; list-style:none; display:flex; align-items:center; gap:.55rem}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"▸"; color:var(--ink-faint); font-size:.85rem; transition:transform .15s}
+details[open] summary::before{transform:rotate(90deg)}
+summary:hover{background:var(--line-soft)}
+details .body{padding:.3rem 1.25rem 1rem; border-top:1px solid var(--line-soft)}
+.steps{counter-reset:s; margin:1rem 0; padding:0; list-style:none}
+.steps li{counter-increment:s; position:relative; padding-left:2.1rem; margin:.8rem 0}
+.steps li::before{content:counter(s); position:absolute; left:0; top:.08rem; width:1.45rem; height:1.45rem; border-radius:50%;
+ background:var(--accent-soft); color:var(--accent); font-size:.76rem; font-weight:700; display:flex; align-items:center; justify-content:center}
+blockquote{margin:.8rem 0; padding:.5rem 1rem; border-left:3px solid var(--line); color:var(--ink-soft); font-size:.95rem}
+blockquote cite{display:block; font-size:.8rem; color:var(--ink-faint); font-style:normal; margin-top:.3rem}
+.tiles{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:.7rem; margin:1rem 0}
+.tile{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:.7rem .9rem}
+.tile .lab{font-size:.76rem; color:var(--ink-faint)}
+.tile .val{font-size:1.45rem; font-weight:650; letter-spacing:-.01em; line-height:1.25}
+.tile .ctx{font-size:.74rem; color:var(--ink-faint)}
+.formbox{background:var(--panel); border:1px dashed var(--accent); border-radius:10px; padding:1rem 1.2rem; font-size:.95rem; white-space:pre-wrap}
+.foot{margin-top:2.2rem; padding-top:1.2rem; border-top:1px solid var(--line); font-size:.84rem; color:var(--ink-faint)}
+.foot li{margin:.25rem 0}
+figure{margin:1rem 0}
+figcaption{font-size:.8rem; color:var(--ink-faint); margin-top:.35rem; line-height:1.45}
+.svgc{width:100%; height:auto; display:block; margin:.4rem 0}
+.svgc text{font-family:inherit}
+.svgc .ink{fill:var(--ink)} .svgc .faint{fill:var(--ink-faint)} .svgc .soft{fill:var(--ink-soft)}
+.svgc .box{fill:var(--panel); stroke:var(--line); stroke-width:1}
+.svgc .boxa{fill:var(--accent-soft); stroke:var(--accent); stroke-width:1}
+.svgc .boxb{fill:var(--blue-soft); stroke:var(--blue); stroke-width:1}
+.svgc .boxg{fill:var(--good-soft); stroke:var(--good); stroke-width:1}
+.svgc .boxw{fill:var(--warn-soft); stroke:var(--warn); stroke-width:1}
+.svgc .arrow{stroke:var(--ink-faint); stroke-width:1.4; fill:none}
+.svgc .acc{fill:var(--accent)} .svgc .wire{fill:var(--line-soft); stroke:var(--line); stroke-width:1}
+.svgc .wireln{stroke:var(--ink-faint); stroke-width:1.5; fill:none}
+.small{font-size:.86rem; color:var(--ink-soft)}
+.pill{display:inline-block; font-size:.72rem; padding:.05rem .45rem; border-radius:6px; border:1px solid var(--line); color:var(--ink-faint); margin:.1rem .15rem .1rem 0; white-space:nowrap}
+@media (max-width:640px){ .hero h2{font-size:1.4rem} nav.jump{display:none} figure{overflow-x:auto} figure>.svgc{min-width:640px} .grid3 figure>.svgc{min-width:0} }
+
+.phones{display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:1rem; margin:1rem 0}
+.phone{border:2px solid var(--line); border-radius:22px; background:var(--panel); padding:.9rem .9rem 1rem; box-shadow:var(--shadow); font-size:.85rem}
+.phone .bar{font-size:.7rem; color:var(--ink-faint); text-align:center; margin-bottom:.5rem; letter-spacing:.04em; text-transform:uppercase}
+.phone .t{font-weight:650; margin:.2rem 0 .4rem}
+.phone .btn{display:block; text-align:center; background:var(--accent); color:#fff; border-radius:10px; padding:.45rem; margin:.4rem 0; font-weight:600}
+.phone .btn.alt{background:var(--accent-soft); color:var(--accent)}
+.phone .muted{color:var(--ink-faint); font-size:.78rem}
+.phone .row{display:flex; justify-content:space-between; border-bottom:1px solid var(--line-soft); padding:.25rem 0}
+.tweet{border:1px solid var(--line); border-radius:12px; padding:.6rem .7rem; margin:.3rem 0}
+.verdict{font-size:1.05rem}
+</style>
+</head>
+<body>
+<header class="top"><div class="inner">
+<h1>Pay ZEC to an X handle</h1><span class="chip">design · checked 1 Dec 2026</span>
+<nav class="jump"><a href="#short">Short version</a><a href="#exists">Already exists</a><a href="#see">What people see</a><a href="#phone">On a phone</a><a href="#access">How much easier</a><a href="#journeys">Every journey</a><a href="#how">How it works</a><a href="#x">X</a><a href="#trust">Trust &amp; privacy</a><a href="#edge">Edge cases</a><a href="#plan">Build plan</a><a href="#risks">Risks</a><a href="#alts">Alternatives</a></nav>
+</div></header>
+<div class="wrap">
+<div class="hero">
+<h2>The design: a "sealed card". It is a Zcash payment link that only one X account can open. The sender posts it as a reply on X. The recipient taps it, signs in with X, and the money lands in Zodl or in a wallet the page makes for them.</h2>
+<p class="verdict">Most of the plumbing already exists. Zodl has redeemed Zcash payment links since October, and ZODL is rewriting the spec for them right now. The new part is the <b>seal</b>: the link is encrypted so that only X account #1234 can open it. That is what makes it safe to post publicly, and it is where Harsh's "NEAR" and "ZK proof" fit.</p>
+<div class="card bad"><b>Updated 1 Dec, after a phone check:</b> most X users are on phones (an estimated 70–80% of daily use), and three claims below were wrong for phones. Zodl ignores incoming payment links on iPhone. Tapping a gift link doesn't redeem it: iPhone discards the link and asks for a scan, and on Android the link doesn't open Zodl at all. Passkeys can't be created inside X's own link viewer. Section 2b is the phone design; the corrected lines are marked "corrected".</div>
+<div class="card accent"><b>How this page was made.</b> A research agent read the code of Zodl, Vizor, Celari, WebZjs and NEAR's key network. Three agents then designed the system independently, from three angles: simplest for users, no trusted operator, and best fit with the Zcash ecosystem. A judge scored the three designs. This page is the winning design, with the judge's grafts and flaws folded in. Tap counts are estimates from the screens, not measured on a phone; measuring them is milestone 3.</div>
+</div>
+
+<section id="short">
+<h3 class="sec"><span class="num">0</span>Short version</h3>
+<table><tbody>
+<tr><td><b>Sender</b></td><td>Clicks "Send ZEC" on @alice's X profile (a browser extension) or opens <code>zec.to/@alice</code>. Picks an amount, taps "Post to @alice", then pays from Zodl. About 7 taps on desktop (it shows a QR code that Zodl scans). <b>Corrected: on a phone</b>, the sender replies "@zcard 0.05" under Alice's post and pays by pasting into Zodl: about 17–19 taps (section 2b).</td></tr>
+<tr><td><b>What appears on X</b></td><td>A reply from the sender's own account: "@alice I sent you some ZEC (private Zcash). Only your X account can claim it: zec.to/c#…". The amount is hidden by default.</td></tr>
+<tr><td><b>Recipient with no wallet</b></td><td>Taps the link, signs in with X, picks "Keep it in this browser" and creates a passkey with Face ID. About 6 taps, 1.5 minutes, then about 4 minutes of confirmations. No app install and no 24 words at claim time.</td></tr>
+<tr><td><b>Recipient with Zodl</b></td><td>Taps the link and signs in with X, then "Copy link", then in Zodl: Redeem Gift Card → Paste. About 9–11 taps. <b>Corrected:</b> a one-tap "Open in Zodl" does not work today.</td></tr>
+<tr><td><b>Never claimed</b></td><td>The money never left Zcash. After the reclaim date the sender takes it back.</td></tr>
+<tr><td><b>Who holds the money</b></td><td>Nobody but Zcash: the money sits at the card's own address until someone claims it. In v1 our sign-in checker <i>could</i> open a public card, so amounts are capped. v2 replaces it with a zkTLS proof.</td></tr>
+<tr><td><b>Easier by</b></td><td>About 30 taps across two people, hours of waiting for a reply, and an app install, down to about 13 taps on desktop, or about 26–33 across two phones. Either way it takes minutes, with no back-and-forth (sections 2b and 3).</td></tr>
+<tr><td><b>Semester scope</b></td><td>Milestones 0–3 (about 8 weeks): testnet core, then a capped mainnet beta tested with 10 B@B members. The zkTLS gate is the stretch goal.</td></tr>
+</tbody></table>
+</section>
+
+<section id="exists">
+<h3 class="sec"><span class="num">1</span>What already exists (and changed since 24 Nov)</h3>
+<table>
+<thead><tr><th>Piece</th><th>Status, 1 Dec 2026</th><th>For us</th></tr></thead>
+<tbody>
+<tr><td><b>ZIP 324 payment links</b> (a link that holds the money's key)</td><td>ZODL's pacu opened <a href="https://github.com/zcash/zips/pull/1460">PR #1460</a> on 13 Nov, rewriting the spec to match shipped code. Unmerged. Links look like <code>https://host/#v=1&amp;key=zgift1…&amp;height=…</code>; the key sits after the <code>#</code>, so the host's server never receives it (but X's link shortener does see and store it: the <i>seal</i> is what protects a card, not the <code>#</code>)</td><td>We use this format unchanged. Every card we unseal is a normal link Zodl can redeem</td></tr>
+<tr><td><b>Zodl redeems them</b></td><td>Since Zodl 3.16.0 (7–8 Oct): More → Redeem Gift Card, or Paste link. <b>Corrected:</b> tapping a <code>gift.zodl.com</code> link opens Zodl's scanner on iPhone and discards the link. On Android it does not open Zodl at all (Zodl's app-link file returns 404). Zodl accepts pasted links only from <code>gift.zodl.com</code> and <code>link.vizor.cash</code>. Zodl cannot <i>create</i> them in its UI, though its code library can</td><td>Recipients with Zodl need zero changes to Zodl</td></tr>
+<tr><td><b>Vizor creates them</b></td><td>The Vizor wallet (Keplr's team) mints "gift card" links, in batches too (v0.0.66, 27 Nov)</td><td>Proof that the format works end to end</td></tr>
+<tr><td><b>Paying a link is risky in public</b></td><td>Anyone who sees an unsealed link can take the money. The spec says to send it over a private channel</td><td class="y">The gap we fill: the seal makes a public link safe</td></tr>
+<tr><td><b>Pay a handle on other chains</b></td><td>Bankr (a bot gives each X account a wallet; drained by prompt injection in May 2026), TipX, PayX, KasTip, BitBit</td><td>UX patterns. Their weakness: a company or bot holds the money</td></tr>
+<tr><td><b>Browser Zcash wallets</b></td><td>Celari (patched WebZjs; supports Ironwood and NU7; unaudited; its audit grant was declined 23 Nov), zcash.js ("not yet qualified"), WebZjs upstream (stuck before Ironwood)</td><td>Needed only for "keep it in this browser". Zodl hand-off is the safe default</td></tr>
+<tr><td><b>NEAR's key network</b></td><td>NEAR's MPC network (11-of-n nodes) now offers "confidential key derivation": a contract can obtain a secret key unique to it and to a label, without any single node knowing it. Live on mainnet</td><td>The core of the seal (section 5)</td></tr>
+</tbody></table>
+</section>
+
+<section id="see">
+<h3 class="sec"><span class="num">2</span>What people see</h3>
+<p class="sub">Six surfaces. Mock-ups of the main ones, in order of use.</p>
+<div class="phones">
+<div class="phone"><div class="bar">x.com · @alice's profile</div>
+<div class="t">Alice ✓ <span class="muted">@alice</span></div>
+<div class="row"><span>Follow</span><span style="color:var(--accent);font-weight:650">ⓩ Send ZEC</span></div>
+<p class="muted">The extension adds the ZEC button next to Follow and under each post. It only opens our page; it never acts on x.com.</p></div>
+
+<div class="phone"><div class="bar">zec.to/@alice · send page</div>
+<div class="t">Pay @alice</div>
+<div class="muted">#1234 · joined 2019 · 1.2k followers</div>
+<div class="muted">Not in the directory: she gets a sealed card and claims it with her X account</div>
+<div class="row"><span>Amount</span><b>0.05 ZEC ≈ $43</b></div>
+<div class="row"><span>Fee</span><span>0.0001 ZEC</span></div>
+<div class="row"><span>Reclaim after</span><span>31 Dec</span></div>
+<div class="row"><span>Deliver</span><span>Reply · DM · Copy</span></div>
+<span class="btn">Post to @alice</span><span class="btn">Copy address → pay in Zodl</span><span class="btn alt">Pay with other crypto</span>
+<p class="muted">Your browser made this link; we never saw the key.</p></div>
+
+<div class="phone"><div class="bar">X · the reply</div>
+<div class="tweet"><b>Bob</b> <span class="muted">@bob · 1m</span><br>@alice I sent you some ZEC (private Zcash). Only your X account can claim it: <span style="color:var(--blue)">zec.to/c#…</span>
+<div class="muted" style="margin-top:.4rem;border:1px solid var(--line);border-radius:8px;padding:.4rem">🟡 You've got Zcash</div></div>
+<p class="muted">Posted by Bob's own account through X's normal compose box: no bot, no API post. The preview shows no amount.</p></div>
+
+<div class="phone"><div class="bar">zec.to/c · claim page</div>
+<div class="t">ZEC was sent to X account #1234 (@alice)</div>
+<p class="muted">Only that account can open it. The sender may take it back after 31 Dec.</p>
+<span class="btn">Sign in with X</span>
+<div class="muted">— after sign-in —</div>
+<div class="row"><span>From</span><span>@bob</span></div><div class="row"><span>Amount</span><b>0.05 ZEC</b></div>
+<span class="btn">Copy link for Zodl</span><span class="btn alt">Keep it in this browser</span><span class="btn alt">Send to my Zcash address</span>
+<p class="muted">Proving… Broadcast… 3/10 confirmations</p></div>
+
+<div class="phone"><div class="bar">zec.to/pocket · browser wallet</div>
+<div class="t">0.05 ZEC</div>
+<p class="muted">Unlocked with your passkey (Face ID). Nothing to write down yet.</p>
+<span class="btn">Move to Zodl</span><span class="btn alt">Send to an address or @handle</span><span class="btn alt">Show 24 words</span><span class="btn alt">Get paid directly next time</span>
+<p class="muted">This wallet lives in your passkey. Deleting the passkey loses it. Move to Zodl for long-term holding.</p></div>
+
+<div class="phone"><div class="bar">zec.to/sent · sender's cards</div>
+<div class="row"><span>→ @alice</span><span>0.05 · <b>Claimed</b></span></div>
+<div class="row"><span>→ @carol</span><span>0.02 · Unclaimed</span></div>
+<span class="btn alt">Reclaim (after 31 Dec)</span><span class="btn alt">Export reclaim links</span>
+<p class="muted">Status comes from scanning each card on Zcash with its viewing key.</p></div>
+</div>
+<h4>How people manage their ZEC afterwards</h4>
+<ul>
+<li><b>Holding:</b> the browser "pocket" wallet is a starter wallet. Its seed comes from the passkey (Face ID / Touch ID), so it syncs with iCloud or Google passkeys and survives clearing the browser.</li>
+<li><b>Graduating:</b> "Move to Zodl" makes a payment link to itself and opens <code>gift.zodl.com</code>: one transaction, no copying of 24 words. From then on Zodl is a normal Zcash wallet.</li>
+<li><b>Sending onward:</b> from the pocket or Zodl, to an address, or to another <code>@handle</code> the same way.</li>
+<li><b>Getting paid directly:</b> "Get paid directly next time" puts the user in an opt-in <b>directory</b> that maps their X account to a set of their own shielded addresses. Senders then pay straight into their wallet, with no card and no claim. Each payer gets a different address, so payments can't be linked to each other.</li>
+</ul>
+</section>
+
+
+<section id="phone">
+<h3 class="sec"><span class="num">2b</span>On a phone (most X users)</h3>
+<p class="sub">Checked 1 Dec against Zodl's source code, Apple's and Android's rules, and X's current app. An estimated 70–80% of daily X use is on phones (inferred from app and web traffic data; X publishes no split). This is the main design, not a variant.</p>
+<h4>What the phone changes</h4>
+<table><thead><tr><th>Fact</th><th>Consequence</th></tr></thead><tbody>
+<tr><td>Since Oct 2025, links in X's iPhone app open in X's own viewer, not Safari. Apple allows passkeys there only for X's own sites</td><td>The browser wallet (passkey) cannot be created inside X. A recipient with no wallet must hop to Safari first</td></tr>
+<tr><td>Zodl on iPhone sends incoming <code>zcash:</code> payment links to a warning screen</td><td>No one-tap "Pay with Zodl". The sender copies the card address and pastes it in Zodl</td></tr>
+<tr><td>Tapping a <code>gift.zodl.com</code> link opens Zodl's scanner on iPhone (link content discarded). On Android it doesn't open Zodl (its app-link file returns 404)</td><td>Recipients with Zodl use Copy link → Zodl → Redeem Gift Card → Paste</td></tr>
+<tr><td>Phones have no Chrome extensions, and iPhone web apps can't receive "Share" targets</td><td>The "Send ZEC" button is desktop only. Phones need another way in</td></tr>
+<tr><td>X lets an automated account reply when the post's author @mentions it ($0.01 per reply, $0.001 per mention read)</td><td>A summoned bot can be the phone entry point, as long as it never holds money or keys</td></tr>
+<tr><td>Inside X's viewer, "Sign in with X" may require a full password login (unknown whether it shares the app's sign-in). On Android the X app may hijack the sign-in</td><td>Add <b>Prove by posting</b> as a fallback identity check</td></tr>
+</tbody></table>
+
+<h4>Sender on a phone, ranked</h4>
+<table><thead><tr><th>#</th><th>Entry point</th><th>Steps</th><th>Taps</th><th>Works</th></tr></thead><tbody>
+<tr><td>1</td><td><b>Summoned bot</b> (main phone path)</td><td>Under @alice's post, reply "<code>@zcard 0.05</code>". The bot replies to the sender only, with a send link that holds no key. Tap it; the page shows Alice's id, avatar and join date. <b>Make card</b> (the key is created on the sender's phone, never by the bot), then <b>Post to @alice</b>: X's composer opens, tap Post. Then <b>Copy address</b> → Zodl → Send → Paste → amount → Face ID</td><td>~17–19</td><td>iPhone + Android, once built</td></tr>
+<tr><td>2</td><td><b><code>zec.to/@alice</code> in Safari or Chrome</b></td><td>X profile → Share → Copy link → open zec.to (home-screen icon) → paste → same as above. First time only: type your own handle so you can reclaim</td><td>~18–20, then ~14</td><td>Both</td></tr>
+<tr><td>3</td><td>Android "Share profile" → zec.to app</td><td>Install zec.to as a web app once; it then appears in Android's share sheet</td><td>~14</td><td>Android only</td></tr>
+<tr><td>4</td><td>Inside Zodl (after the semester)</td><td>X profile → Share → Zodl → amount → Face ID → Post. The best possible flow (~8–9 taps), but it needs ZODL to build sharing, X-id lookup, card creation and the NEAR seal into Zodl</td><td>~8–9</td><td>Future</td></tr>
+</tbody></table>
+<p class="small">Order on a phone: make the card → <b>post it</b> → then fund. Leaving X for Zodl can kill the page X opened. Posting first means the public post (which carries the sender's sealed reclaim copy) is the backup, so funded money can never be stranded. The send page shows, and lets the sender correct, whose reclaim copy it seals: the bot's link could be tapped by someone else. The bot sets X's "exclude reply users" option so Alice isn't pinged by the bot's reply. The bot has per-sender rate limits and a spending cap.</p>
+
+<h4>Recipient on a phone</h4>
+<table><thead><tr><th>Who</th><th>Flow</th><th>Taps</th><th>Where it can break</th></tr></thead><tbody>
+<tr><td><b>iPhone, has Zodl</b></td><td>Tap link (X's viewer) → "I have Zodl" → Sign in with X → <b>Copy link</b> (a button that never leaves the page) → Zodl → More → Redeem Gift Card → Paste → Redeem</td><td>~9–11</td><td>Sign-in may need a full password inside X's viewer. Fallback: Prove by posting</td></tr>
+<tr><td><b>iPhone, no wallet</b></td><td>Tap link → page detects X's viewer → <b>"Open in Safari"</b> before signing in (or Copy link → Safari → paste) → Sign in with X (Face ID works if they have an X passkey) → Keep it here (passkey) → claimed</td><td>~11–14</td><td>The Safari hop is the biggest unknown. No one measures drop-off there; milestone 3 does</td></tr>
+<tr><td><b>Android</b></td><td>Links open in a browser tab or an embedded viewer (unconfirmed which in the 2026 app). In a browser tab: passkeys work. In an embedded viewer: "Open in Chrome" first. Zodl path: Copy link, then open Zodl directly (to test)</td><td>~8–12</td><td>X's app may take over "Sign in with X". Fallback: Prove by posting</td></tr>
+<tr><td><b>Fallback: Prove by posting</b></td><td>The claim page shows a one-time code → tap to post "<code>@zcard claim K7Q2</code>" from the X app, where you are always signed in → the bot sees the post came from #1234 → the page unseals</td><td>~4–5</td><td>Phishing: an attacker could trick Alice into posting <i>their</i> code. So the code names the card and its amount in the post, and only releases to a page opened from that card's own link</td></tr>
+</tbody></table>
+<p class="small">The page detects X's viewer by its browser signature ("Twitter for iPhone", "TwitterAndroid", "; wv)"), not by a feature probe: passkey checks report "available" inside X's viewer even though our site can't use them. Every jump to another app is a real button tap; nothing redirects automatically. On phones the unsealed gift link passes through the clipboard, which other apps can read until Zodl's paste screen clears it. The v1 cap covers this, and the page says it on screen.</p>
+
+<h4>Asks to ZODL (post in the PR #1460 thread)</h4>
+<ol>
+<li>Publish the Android app-link file for <code>gift.zodl.com</code>, so a tap opens Zodl.</li>
+<li>When a gift link opens Zodl, offer the link's content after an explicit confirm, or at least a "Paste link" button on that scanner screen.</li>
+<li>Accept ZIP 321 payment links on iPhone with a confirm screen (today they are refused).</li>
+<li>Merge the open Android share-target pull request (<a href="https://github.com/zodl-inc/zodl-android/pull/1992">#1992</a>).</li>
+</ol>
+<p>Each of these cuts the phone flows by several taps. Together with entry 4, a phone-to-phone payment approaches the desktop's ~13 taps.</p>
+
+<h4>Week-0 phone tests (one iPhone, one Android, current X app; about an hour with a probe page)</h4>
+<ul>
+<li>Which viewer opens, what it reports, and whether passkeys with secrets (PRF) work in X's viewer, Safari, Chrome and an Android browser tab.</li>
+<li>Escape routes: "Open in Safari" special link, the viewer's Share menu, Android "Open in Chrome", and an Android link aimed straight at Zodl.</li>
+<li>What happens when a <code>gift.zodl.com</code> link, a <code>zcash:</code> link, or an App Store link is tapped from inside X's viewer.</li>
+<li>Zodl's Send field: does pasting a full payment link prefill the amount (saves typing it twice)?</li>
+<li>"Sign in with X" inside X's viewer (already signed in, or full login?), in Safari, and on Android with the X app installed (does the X app take it over?).</li>
+<li>X's compose link opened from X's viewer and from Safari/Chrome: does the composer open with the text intact, and where does the user land after posting?</li>
+<li>App switch: make a card in X's viewer, switch to Zodl for 60 seconds, return. Is the page still there?</li>
+<li>The bot: reply latency, cost of a reply containing a link, whether its reply pings Alice, whether Alice is notified of a link reply from someone she doesn't follow.</li>
+<li>Does X's link shortener keep a real ZIP 324 link unchanged, with its <code>&amp;</code> and <code>=</code>?</li>
+</ul>
+</section>
+
+<section id="access">
+<h3 class="sec"><span class="num">3</span>How much more accessible</h3>
+<table>
+<thead><tr><th>Flow</th><th>Taps</th><th>Active time</th><th>Waiting</th><th>Needs the other person?</th></tr></thead>
+<tbody>
+<tr><td><b>Today: ask for an address</b>. DM Alice. She installs Zodl, writes down 24 words, copies her address and DMs it back. Bob pastes it and sends</td><td>~30</td><td>10+ min</td><td>Hours to days for her reply</td><td class="n">Yes, twice</td></tr>
+<tr><td><b>Today: gift link</b>. Bob mints in Vizor and DMs the link. Alice installs Zodl, backs up her seed, then redeems</td><td>~25</td><td>~8 min</td><td>Until she opens the DM</td><td class="m">Once; must be a private DM</td></tr>
+<tr><td><b>Sealed card, desktop sender, recipient with no wallet</b></td><td>~13 (7 + 6)</td><td>~2.5 min</td><td>~4 min of confirmations</td><td class="y">No; can be a public reply</td></tr>
+<tr><td><b>Sealed card, both on phones</b> (bot sender; iPhone recipient with no wallet, hops to Safari)</td><td>~17–19 + ~11–14</td><td>~5 min</td><td>~4 min of confirmations</td><td class="y">No</td></tr>
+<tr><td><b>Directory member, repeat payment</b></td><td>~5, sender only</td><td>~30 s</td><td>Normal confirmations</td><td class="y">No</td></tr>
+</tbody></table>
+<p class="small">The roughly 4-minute wait is Zodl's rule of 10 confirmations for card money × 25-second blocks. All tap counts are estimates from the screens; milestone 3 measures them with 10 real users.</p>
+</section>
+
+<section id="journeys">
+<h3 class="sec"><span class="num">4</span>Every journey, step by step</h3>
+<details open><summary>Sender with Zodl → @alice who has no wallet (the main case)</summary><div class="body"><ol class="steps">
+<li>On x.com, click <b>Send ZEC</b> on @alice's profile (extension). Without the extension, open <code>zec.to/@alice</code>; this works on a phone.</li>
+<li>The page looks up @alice's permanent numeric X id (one X API read, $0.01). It shows avatar, join date and follower count, and warns about accounts younger than 30 days.</li>
+<li>Enter the amount. The reclaim date defaults to 30 days. "Show amount in post" is off.</li>
+<li>First time only: <b>Sign in with X</b>, so the page can seal a second copy of the key to the sender. That copy is how the sender reclaims later.</li>
+<li>The browser creates the card: a random secret in the ZIP 324 format, its Ironwood-pool address, and two sealed copies (to #alice and to #bob). Nothing goes to our server.</li>
+<li><b>Pay:</b> on desktop, Zodl scans a QR code. <b>Corrected: on a phone</b>, the button copies the card address, and the sender switches to Zodl → Send → Paste → amount → Face ID. Zodl on iPhone ignores incoming <code>zcash:</code> links. One shielded transaction funds the card.</li>
+<li><b>Post to @alice</b> opens X's normal compose box with the reply prefilled. Bob taps Post. Alternatives: DM, or copy the link.</li>
+<li>Optional: <b>Save reclaim link</b>, a plain backup copy of the card.</li>
+</ol></div></details>
+<details><summary>Sender with no Zcash at all</summary><div class="body"><ul>
+<li><b>Holds ETH, USDC or SOL:</b> "Pay with other crypto" gets a NEAR Intents quote. NEAR Intents delivers ZEC only to <i>transparent</i> addresses, so it pays into the sender's own starter pocket. The pocket then moves it into the shielded pool and funds the card. The card itself never gets transparent money; that rule comes from the spec, and Zodl can't redeem it otherwise. Privacy warning: the deposit on the other chain is public.</li>
+<li><b>Holds nothing:</b> withdraw from an exchange to the pocket's address, or "Install Zodl and swap inside it". We do not build a card-payment on-ramp.</li>
+</ul></div></details>
+<details><summary>@alice with no wallet, on her phone</summary><div class="body"><ol class="steps">
+<li>Taps the link in X. X's in-app browser opens and shows a banner, "Open in Safari/Chrome", because passkeys and app links are unreliable inside X's in-app browser.</li>
+<li>Claim page: "ZEC was sent to X account #1234 (@alice). Only that account can claim it."</li>
+<li><b>Sign in with X</b> → Authorize (X's own screen).</li>
+<li>Behind the scenes, about 10–30 s, unmeasured: our checker confirms she is #1234. NEAR's key network releases the key for #1234, encrypted so only this page can read it. The page opens the card and shows the amount.</li>
+<li><b>Keep it in this browser</b> → create a passkey (Face ID). The page builds the claim transaction in the browser and broadcasts it.</li>
+<li>"Claimed. Spendable in about 4 minutes." Then: Move to Zodl / Show 24 words / Get paid directly next time.</li>
+</ol></div></details>
+<details><summary>@alice who already has Zodl</summary><div class="body"><p><b>Corrected:</b> same up to the unseal, then <b>Copy link</b>. The page turns the card into Zodl's own <code>gift.zodl.com</code> form, which is the only one Zodl accepts. She opens Zodl → More → Redeem Gift Card → Paste link → Redeem. About 9–11 taps in total. A one-tap hand-off needs ZODL to change two things (section 2b, "Asks to ZODL").</p></div></details>
+<details><summary>@alice in the directory (repeat payments)</summary><div class="body"><p>The send page shows "Receives directly: verified X #1234", fetches one unused address from Alice's signed address list, and opens Zodl to pay it. One transaction, no card, no claim; Alice does nothing.</p></div></details>
+<details><summary>Never claimed</summary><div class="body"><p>The ZEC stays at the card's address. Shielded Zcash has no on-chain expiry, so after the reclaim date the extension reminds the sender. "Reclaim" → sign in with X (or use the saved link) → redeem into their own wallet. If both claim at once, the first transaction mined wins. If the sender loses their device, the saved link <i>and</i> their X account, the card stays claimable by Alice and is otherwise stuck. The page warns about this at send time.</p></div></details>
+<details><summary>Handle changes, recycled handles, impostors</summary><div class="body"><ul>
+<li><b>Rename:</b> cards are sealed to the permanent numeric id, so @alice → @alice_new still claims.</li>
+<li><b>Recycled handle</b> (sold on X's handle marketplace): the new owner has a different id and cannot open old cards. New sends show "joined Nov 2026, 3 followers".</li>
+<li><b>Impostor:</b> a public post contains only ciphertext, so opening it needs a login as #1234. Look-alike handles (<code>@aIice</code>) are caught by showing id, avatar and join date.</li>
+<li><b>Drainer replies</b> ("claim your ZEC here"): our page never asks for a seed or a wallet connection, and the extension marks genuine links.</li>
+<li><b>Alice's X account is hacked:</b> the attacker can claim cards. Mitigation: join the directory with "direct payments only".</li>
+</ul></div></details>
+</section>
+
+<section id="how">
+<h3 class="sec"><span class="num">5</span>How it works underneath</h3>
+<h4>5.1 The seal, in plain words</h4>
+<p><b>Identity-based encryption</b> lets you lock something to a <i>name</i> ("X account #1234") instead of to someone's key. A master key, which nobody holds whole, can later produce the matching unlock key for that name. Here, NEAR's MPC network plays the master key. Our small NEAR contract (the "gate") asks the network for #1234's unlock key only after it is convinced the claimant is #1234. The network then hands the key back encrypted, so that only the claimant's browser can read it.</p>
+<ul>
+<li><b>v1, how the gate is convinced:</b> a signed note from our sign-in checker ("this person signed in with X as #1234").</li>
+<li><b>v2:</b> a <b>zkTLS proof</b> (Reclaim Protocol) that x.com showed this browser logged in as #1234. This removes our checker.</li>
+<li>The card format does not change between v1 and v2. The judge flagged one consequence: the gate contract must stay the same NEAR account forever, so it should be locked only once both checks are built in.</li>
+</ul>
+<figure>
+<svg class="svgc" viewBox="0 0 900 300" role="img" aria-label="Sealed card architecture">
+<defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="acc"/></marker></defs>
+<rect x="10" y="20" width="200" height="100" rx="10" class="boxa"/><text x="110" y="46" text-anchor="middle" class="ink" font-size="14" font-weight="650">Sender's browser</text><text x="110" y="68" text-anchor="middle" class="soft" font-size="12">makes card secret</text><text x="110" y="86" text-anchor="middle" class="soft" font-size="12">seals it to #1234</text><text x="110" y="104" text-anchor="middle" class="soft" font-size="12">(and to #sender)</text>
+<rect x="10" y="170" width="200" height="90" rx="10" class="boxb"/><text x="110" y="196" text-anchor="middle" class="ink" font-size="14" font-weight="650">Zcash (Ironwood)</text><text x="110" y="218" text-anchor="middle" class="soft" font-size="12">card address holds</text><text x="110" y="236" text-anchor="middle" class="soft" font-size="12">the ZEC until claimed</text>
+<line x1="110" y1="120" x2="110" y2="170" class="arrow" marker-end="url(#a5)"/><text x="118" y="150" class="faint" font-size="11">fund (Zodl)</text>
+<rect x="300" y="20" width="200" height="100" rx="10" class="box"/><text x="400" y="46" text-anchor="middle" class="ink" font-size="14" font-weight="650">X</text><text x="400" y="68" text-anchor="middle" class="soft" font-size="12">reply / DM carries</text><text x="400" y="86" text-anchor="middle" class="soft" font-size="12">only ciphertext</text><text x="400" y="104" text-anchor="middle" class="soft" font-size="12">+ "Sign in with X"</text>
+<line x1="210" y1="70" x2="300" y2="70" class="arrow" marker-end="url(#a5)"/>
+<rect x="590" y="20" width="300" height="100" rx="10" class="boxg"/><text x="740" y="46" text-anchor="middle" class="ink" font-size="14" font-weight="650">Recipient's claim page</text><text x="740" y="68" text-anchor="middle" class="soft" font-size="12">proves "I am #1234" → gets unlock key</text><text x="740" y="86" text-anchor="middle" class="soft" font-size="12">opens card → sweeps ZEC to Zodl</text><text x="740" y="104" text-anchor="middle" class="soft" font-size="12">or to a passkey wallet</text>
+<line x1="500" y1="70" x2="590" y2="70" class="arrow" marker-end="url(#a5)"/>
+<rect x="420" y="170" width="250" height="90" rx="10" class="boxw"/><text x="545" y="196" text-anchor="middle" class="ink" font-size="14" font-weight="650">NEAR gate contract</text><text x="545" y="218" text-anchor="middle" class="soft" font-size="12">v1: checks our sign-in note</text><text x="545" y="236" text-anchor="middle" class="soft" font-size="12">v2: checks a zkTLS proof</text>
+<rect x="700" y="170" width="190" height="90" rx="10" class="box"/><text x="795" y="196" text-anchor="middle" class="ink" font-size="14" font-weight="650">NEAR MPC network</text><text x="795" y="218" text-anchor="middle" class="soft" font-size="12">derives #1234's key,</text><text x="795" y="236" text-anchor="middle" class="soft" font-size="12">encrypted to the page</text>
+<line x1="740" y1="120" x2="580" y2="170" class="arrow" marker-end="url(#a5)"/><line x1="670" y1="215" x2="700" y2="215" class="arrow" marker-end="url(#a5)"/><line x1="795" y1="170" x2="795" y2="122" class="arrow" marker-end="url(#a5)"/>
+<line x1="590" y1="110" x2="210" y2="215" class="arrow" marker-end="url(#a5)"/><text x="330" y="190" class="faint" font-size="11">claim tx (sweep)</text>
+<text x="450" y="290" text-anchor="middle" class="faint" font-size="12">Money only ever moves on Zcash. NEAR and X carry keys and proofs, never funds.</text>
+</svg>
+<figcaption>The whole system. Our only servers are the static web pages, the v1 sign-in checker, and a relayer that pays NEAR gas so recipients need no NEAR account.</figcaption>
+</figure>
+<h4>5.2 Parts: what we build on and what we write</h4>
+<table>
+<thead><tr><th>Part</th><th>Built on</th><th>We write</th></tr></thead>
+<tbody>
+<tr><td>Card format</td><td>ZIP 324 as in ZODL's PR #1460</td><td>Nothing. We follow the PR until it merges</td></tr>
+<tr><td>Seal (identity-based encryption)</td><td>NEAR MPC confidential key derivation (live, threshold 11)</td><td>A small Rust library compiled to run in the browser (~400 lines) plus a draft ZIP, "identity-sealed payment links"</td></tr>
+<tr><td>Gate contract (NEAR)</td><td>near-sdk-rs; Reclaim's verifier in v2</td><td>~300 lines: accept our sign-in note (v1) or a zkTLS proof (v2)</td></tr>
+<tr><td>Sign-in checker (v1)</td><td>X OAuth 2.0</td><td>~200 lines. Holds no keys to funds. Rate limits and per-account caps</td></tr>
+<tr><td>NEAR relayer</td><td>NEAR meta-transactions (NEP-366)</td><td>Configuration and abuse limits</td></tr>
+<tr><td>Browser Zcash engine</td><td>Celari's patched WebZjs or zcash.js, chosen in week 1 by a mainnet test</td><td>Glue: scan only the card's few blocks; build the sweep</td></tr>
+<tr><td>Send, claim and reclaim pages</td><td>Static site, strict security policy, no third-party scripts. The spec warns that any script on the page can read the key</td><td>All of it</td></tr>
+<tr><td>Pocket wallet</td><td>Passkeys with the PRF extension (a passkey that can also produce a stable secret)</td><td>Seed from the passkey, "Move to Zodl"</td></tr>
+<tr><td>Browser extension</td><td>Chrome MV3; prior art PayX, KasTip</td><td>~300 lines: the button and the genuine-link mark. No wallet inside it</td></tr>
+<tr><td>Handle directory (later)</td><td>ZIP 325 account keys, OHTTP lookups (ZODL already uses OHTTP)</td><td>Record format, resolver, draft ZIP</td></tr>
+<tr><td>Zodl integration (later)</td><td>Zodl's existing payment-link code</td><td>Upstream PRs: "Send to @handle" and "Claim X payment"</td></tr>
+<tr><td>Paying with other crypto</td><td>NEAR Intents 1Click API</td><td>Quote UI and privacy warning</td></tr>
+</tbody></table>
+<h4>5.3 Where the money goes, and what it costs</h4>
+<ol class="steps">
+<li>Card created in the sender's browser: no transaction, no fee.</li>
+<li><b>Funding:</b> sender's wallet → card address, one shielded transaction. Amount plus a 0.0001 ZEC fee reserve. The network fee is about 0.0001 ZEC (≈ $0.09).</li>
+<li><b>Sealing:</b> free. The sealed copies travel inside the link.</li>
+<li><b>Unsealing</b> (at claim only): one NEAR call, about 1 yoctoNEAR plus gas, paid by our relayer (assumed under $0.01, unmeasured).</li>
+<li><b>Claim:</b> card → recipient, one shielded transaction, paid from the reserve. The card's "who did this pay" key is thrown away, so someone who later gets the link can't see where the money went.</li>
+<li><b>Reclaim:</b> the same transaction, made by the sender.</li>
+<li><b>Our costs:</b> $0.01 per send (X lookup), NEAR gas, hosting. We take no fee and never hold user ZEC. Running costs would come from a Zcash Labs micro-grant.</li>
+</ol>
+</section>
+
+<section id="x">
+<h3 class="sec"><span class="num">6</span>How it fits with X (deliberately loosely)</h3>
+<ul>
+<li><b>One bot, summoned only</b> (the phone entry point, section 2b). It replies once, only to a sender who @mentioned it, with a send link. It never holds money or card keys and never @mentions the recipient. Cards themselves are still posted from the sender's own account. <b>No bot posts cards.</b> The sender posts from their own account through X's ordinary compose link. Since 23 Feb 2026, X allows an automated reply only when the original author summoned the bot. A post with a URL costs $0.20 through the API, and new bots get spam-flagged.</li>
+<li><b>Two API uses only:</b> looking up a handle's id ($0.01, cached daily) and "Sign in with X" at claim.</li>
+<li><b>Optional later:</b> a bot that replies only when the sender @mentions it ($0.01 per reply). It never holds money and never acts on reply text; that is the exact weakness behind Bankr's May 2026 drain.</li>
+<li><b>If X shuts off our app:</b> money is safe (it is on Zcash), and senders can reclaim. v2's zkTLS proof doesn't need our X app at all.</li>
+<li><b>Risk to say out loud:</b> press reports from April 2026 say X locks some accounts at their first crypto post. DM and copy-link delivery are always offered, and the default text avoids cashtags.</li>
+<li>Cards are keyed to the permanent numeric id, never to the handle text, because X's own docs say handles change.</li>
+</ul>
+</section>
+
+<section id="trust">
+<h3 class="sec"><span class="num">7</span>Trust and privacy, by version</h3>
+<table>
+<thead><tr><th></th><th>Who could steal an unclaimed public card</th><th>Main privacy leak</th></tr></thead>
+<tbody>
+<tr><td><b>v1</b>: our sign-in checker</td><td>Our checker key or its operators; X itself (it controls sign-in); anyone who takes over Alice's X; 11 colluding NEAR nodes. <b>Bounded by per-card caps (about $100) and public logs</b></td><td>A public reply shows who paid whom (not how much). Our checker sees the claimant's X id, IP and time</td></tr>
+<tr><td><b>v1.5</b>: checker inside a TEE</td><td>The chip vendor plus an unaudited framework (NEAR Shade Agents)</td><td>Same, minus our operators</td></tr>
+<tr><td><b>v2</b>: zkTLS proof</td><td>Reclaim's attestors (its own paper says every zkTLS scheme needs such a party) plus NEAR's network. Our server is out of the theft path</td><td>Verifying the proof on NEAR would publish "X #1234 claimed at time T". Fix: verify inside the TEE checker instead</td></tr>
+</tbody></table>
+<p>On Zcash itself, funding and claim are fully shielded: sender, recipient and amount are hidden. The exceptions are paying in through NEAR Intents, which is public and links to the other-chain deposit, and timing: a funding transaction right before a public post can be matched to it. A random delay before broadcasting is offered.</p>
+<div class="card warn"><b>Do not call v1 "trustless" to Harsh.</b> The honest pitch: <i>"v1 is as easy as a custodial tip bot, but the money never leaves Zcash. v2 removes us from the picture with the same cards."</i></div>
+</section>
+
+<section id="edge">
+<h3 class="sec"><span class="num">8</span>Edge cases</h3>
+<table><thead><tr><th>Case</th><th>What happens</th></tr></thead><tbody>
+<tr><td>Link posted before funding confirms</td><td>Claim page: "Not funded yet, check back in a few minutes"</td></tr>
+<tr><td>Sender reclaims while the recipient claims</td><td>First transaction mined wins; the other page says "Already claimed or taken back"</td></tr>
+<tr><td>Recipient suspended or deactivated on X</td><td>v1 claim fails; the sender reclaims after the date</td></tr>
+<tr><td>NEAR or our relayer is down</td><td>Claims wait; money is untouched; the sender's saved plain link still reclaims with no NEAR involved</td></tr>
+<tr><td>X strips the <code>#…</code> part of links (untested)</td><td>Week-1 test. Fallback: put the ciphertext in the path instead; the server seeing ciphertext is acceptable</td></tr>
+<tr><td>Passkey deleted, or passkey secrets unsupported</td><td>Seed from the passkey survives browser clearing; if unsupported, offer Zodl or "send to my address"</td></tr>
+<tr><td>Dust amounts</td><td>Minimum card = 5× the fee reserve</td></tr>
+<tr><td>Recipient pastes a transparent address</td><td>Refused; the claim must stay shielded</td></tr>
+<tr><td>Spec changes before PR #1460 merges</td><td>The seal wraps opaque bytes, so only link generation changes. Links carry a version number</td></tr>
+</tbody></table>
+</section>
+
+<section id="plan">
+<h3 class="sec"><span class="num">9</span>Build plan (3–5 students with Claude Code)</h3>
+<table>
+<thead><tr><th>Milestone</th><th>Weeks</th><th>Contents</th></tr></thead>
+<tbody>
+<tr><td><b>0. Spikes and buy-in</b></td><td>1.5</td><td>(1) NEAR's MPC maintainers confirm the key-derivation output is safe to use as identity-based encryption, and encrypt → decrypt works on NEAR testnet. <b>If they say no, switch to the fallback in section 11.</b> (2) Mint a PR #1460 link and redeem it in Zodl on mainnet. (3) Test on iOS, Android and web: does X keep the <code>#…</code> part of links, do passkeys work, does the Zodl app link fire from a page. (4) Check X's page data for the numeric id</td></tr>
+<tr><td><b>1. v1 core on testnet</b></td><td>3</td><td>Seal library with test vectors, gate contract, sign-in checker, relayer, send page, claim page with Zodl copy-and-paste hand-off, <b>the summoned bot, handling for X's in-app browser, and Prove by posting</b> (moved here from milestone 2 because phones are the majority). End to end on Zcash testnet and NEAR testnet</td></tr>
+<tr><td><b>2. Pocket, reclaim, extension</b></td><td>2</td><td>Passkey wallet, in-browser sweep, "Move to Zodl", reclaim page, the X button extension, in-app-browser handling</td></tr>
+<tr><td><b>3. Mainnet beta</b></td><td>1.5</td><td>Per-card caps, static hosting with an IPFS mirror, reproducible build, internal review plus a review request to Zcash Labs, <b>tap and time measurements with 10 B@B members</b>, demo video, article 5 ("We built a way to pay anyone on X")</td></tr>
+<tr><td><i>Stretch: v2 gate</i></td><td>~3</td><td>Reclaim zkTLS proof accepted by the gate; "zkTLS-only" cards; trust-model write-up. Lock the gate contract only after this</td></tr>
+<tr><td><i>After the semester</i></td><td>—</td><td>Directory, two draft ZIPs, Zodl upstream PRs, TEE checker. The judge called these second products</td></tr>
+</tbody></table>
+<p class="small">Week counts are the designers' estimates; the judge noted the full plan adds up to 14 weeks, hence the cut. Agent-built work here has usually run faster than estimates, but the week-0 checks with outside teams (NEAR, X behaviour) can't be sped up.</p>
+</section>
+
+<section id="risks">
+<h3 class="sec"><span class="num">10</span>Risks the judge found in the winning design</h3>
+<ol>
+<li><b>New cryptographic combination.</b> Using NEAR's key derivation as identity-based encryption is our reading of NEAR's code. NEAR hasn't endorsed it, and it is unreviewed. That is why it is the week-1 gate.</li>
+<li><b>v1 is custodial in effect</b> for public cards: our checker could open them. Hence caps, and saying so plainly.</li>
+<li><b>Unaudited browser Zcash engines.</b> Zodl hand-off is the default; the in-browser pocket wallet is capped.</li>
+<li><b>X's in-app browser is the top phone risk.</b> Since Oct 2025 it is X's own viewer: no passkeys for our site, and other-app links are often blocked. No published data on how many people drop off at the "Open in Safari" hop; milestone 3 measures it.</li>
+<li><b>X platform risk:</b> app suspension (Bankr was suspended in Oct 2025), crypto-post locks, price changes, links stripped by its link shortener, in-app browser limits.</li>
+<li><b>Web code can read keys</b> (the spec's own warning). Static pages, no third-party scripts, a copy bundled in the extension, and eventually minting inside Zodl.</li>
+<li><b>ZODL might build "send to handle" themselves.</b> Pitch the seal as an extension of their format, not a rival.</li>
+<li><b>Regulation:</b> X's rules say tip services must "comply with financial regulations". Not checked for a non-custodial student project. One-line question to Zcash Labs before mainnet.</li>
+<li><b>Untested assumptions:</b> NEAR gas per claim, passkey support in Safari and inside X's in-app browser, Reclaim's X proof maintenance, whether the Zodl app link fires from a page navigation. All are week-0/1 tests.</li>
+</ol>
+</section>
+
+<section id="alts">
+<h3 class="sec"><span class="num">11</span>The two designs that lost, and the fallback</h3>
+<table>
+<thead><tr><th>Design</th><th>Idea</th><th>Judge's score summary</th><th>Kept from it</th></tr></thead>
+<tbody>
+<tr><td><b>Handle Cards</b> (simplest for users)</td><td>The card secret is split in two halves combined by XOR: one half in the link, the other on our server, released after "Sign in with X"</td><td>Most buildable (8/10), but weakest fit to Harsh's ask (4/10) and trust (4/10): our server plus the public link is effectively custody, and there is no path to trustless</td><td><b>The fallback</b> if NEAR won't endorse the seal: same pages, swap one module. Also: shield-first pay-in, the account-age warning, honest wording, the week-0 test matrix</td></tr>
+<tr><td><b>Sealed Cards, zkTLS from day one</b> (no trusted operator)</td><td>Same seal, but v1 already requires a Reclaim zkTLS proof</td><td>Best trust (8/10) and fit (9/10), but 8–14 taps for a newcomer (who may have to type their X password into Reclaim's flow). Its on-chain proof also publishes who claimed. Too much for a semester</td><td>Passkey-derived card secrets (so reclaim doesn't need X), building in both checks before locking the gate, reading the id from the profile page</td></tr>
+</tbody></table>
+<h4>Questions only Harsh or ZODL can answer</h4>
+<ol>
+<li>Is a v1 with our sign-in checker and caps acceptable for a demo, given the zkTLS v2 path?</li>
+<li>Does ZODL plan "send to handle" or link creation in Zodl? Would they take an upstream PR?</li>
+<li>Can Zcash Labs introduce us to NEAR's MPC team for the week-1 safety check?</li>
+<li>Any legal guidance for a non-custodial tipping tool?</li>
+</ol>
+</section>
+
+<div class="foot">
+<p><b>Sources</b> (checked 1 Dec 2026; full research with ~60 dated facts in <code>notes/workflow-handle-pay-and-swap-2026-12-01.json</code>): <a href="https://github.com/zcash/zips/pull/1460">ZIP 324 rewrite, PR #1460</a> · <a href="https://zips.z.cash/zip-0321">ZIP 321</a> · <a href="https://github.com/zodl-inc/zodl-ios/releases">Zodl releases</a> · <a href="https://gift.zodl.com/">gift.zodl.com</a> · <a href="https://github.com/chainapsis/vizor-wallet">Vizor</a> · <a href="https://github.com/near/mpc">NEAR MPC</a> · <a href="https://docs.near-intents.org">NEAR Intents docs</a> · <a href="https://docs.x.com">X developer docs and pricing</a> · <a href="https://eprint.iacr.org/2026/2187">Reclaim zkTLS paper</a></p>
+<p>Tap counts, NEAR gas and claim latency are design estimates, not measurements.</p>
+</div>
+</div>
+</body></html>

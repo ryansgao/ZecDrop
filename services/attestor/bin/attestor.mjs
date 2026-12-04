@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+// Env: ATTESTOR_MODE (mock|real, REQUIRED: no default; mock only on a loopback ATTESTOR_HOST),
+//      ATTESTOR_PORT (8787), ATTESTOR_HOST (127.0.0.1), ATTESTOR_KEY_PATH (./.dev-data/attestor-key.json),
+//      ALLOWED_ORIGINS (comma list, default *), TRUSTED_PROXY (comma list of proxy IPs; X-Forwarded-For is read only
+//      from these peers, default none)
+//      OAuth (enables /oauth/*; the only way to attest in real mode): X_CLIENT_ID, X_CLIENT_SECRET (confidential
+//      clients only), OAUTH_REDIRECT_URI (must match the X app's registered callback), OAUTH_RETURN_ORIGINS (comma list)
+import { fileURLToPath } from 'node:url';
+import { isLoopbackAddress, parseTrustedProxies } from '../src/http.js';
+import { loadOrCreateSigningKey } from '../src/keystore.js';
+import { createAttestor } from '../src/server.js';
+
+const env = process.env;
+const fail = (msg) => {
+  console.error(msg);
+  process.exit(2);
+};
+const mode = env.ATTESTOR_MODE;
+const port = Number(env.ATTESTOR_PORT || 8787);
+const host = env.ATTESTOR_HOST || '127.0.0.1';
+if (mode !== 'mock' && mode !== 'real') fail('ATTESTOR_MODE must be set explicitly to "mock" or "real"');
+if (mode === 'mock' && !isLoopbackAddress(host)) fail(`ATTESTOR_MODE=mock only binds to loopback, not ${host}`);
+let trustedProxies;
+try {
+  trustedProxies = parseTrustedProxies(env.TRUSTED_PROXY || '');
+} catch (e) {
+  fail(`TRUSTED_PROXY: ${e.message}`);
+}
+const keyPath = env.ATTESTOR_KEY_PATH || fileURLToPath(new URL('../.dev-data/attestor-key.json', import.meta.url));
+const oauth = env.X_CLIENT_ID
+  ? {
+      clientId: env.X_CLIENT_ID,
+      clientSecret: env.X_CLIENT_SECRET || undefined,
+      redirectUri: env.OAUTH_REDIRECT_URI,
+      returnOrigins: (env.OAUTH_RETURN_ORIGINS || '').split(',').filter(Boolean),
+    }
+  : null;
+if (oauth && !oauth.redirectUri) fail('OAUTH_REDIRECT_URI is required when X_CLIENT_ID is set');
+if (mode === 'real' && !oauth) console.error('warning: real mode without X_CLIENT_ID cannot attest anyone (POST /attest is mock-only)');
+const a = createAttestor({
+  mode,
+  signingKey: loadOrCreateSigningKey(keyPath),
+  oauth,
+  trustedProxies,
+  allowedOrigins: (env.ALLOWED_ORIGINS || '*').split(','),
+  log: (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'attestor', ...e })),
+});
+const srv = a.server();
+srv.on('error', (e) => fail(String(e.message || e)));
+srv.listen(port, host, () => console.log(`attestor (${mode}) on http://${host}:${srv.address().port}  pubkey=${a.pubkey}`));

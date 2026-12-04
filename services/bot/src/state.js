@@ -1,0 +1,41 @@
+// Bot state: newest mention id seen, ids already answered (reply at most once), and the spend guard.
+// FileState writes atomically (tmp + rename). Holds no secrets: ids, counters and dates only.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const MAX_REPLIED = 5000;
+
+export class MemoryState {
+  constructor(data = {}) {
+    this.sinceId = data.sinceId ?? null;
+    this.replied = new Set(data.replied ?? []);
+    this.guard = data.guard ?? null;
+  }
+  hasReplied(id) {
+    return this.replied.has(id);
+  }
+  markReplied(id) {
+    this.replied.add(id);
+    if (this.replied.size > MAX_REPLIED) this.replied.delete(this.replied.values().next().value);
+  }
+  toJSON() {
+    return { sinceId: this.sinceId, replied: [...this.replied], guard: this.guard };
+  }
+  save(guard) {
+    if (guard) this.guard = guard.toJSON();
+  }
+}
+
+export class FileState extends MemoryState {
+  constructor(path) {
+    super(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {});
+    this.path = path;
+  }
+  save(guard) {
+    if (guard) this.guard = guard.toJSON();
+    mkdirSync(dirname(this.path), { recursive: true });
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.toJSON()) + '\n', { mode: 0o600 });
+    renameSync(tmp, this.path);
+  }
+}

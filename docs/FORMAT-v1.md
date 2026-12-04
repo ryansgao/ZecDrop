@@ -1,0 +1,216 @@
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2)
+
+The one contract every part of this repo shares. Change it only by bumping `v`.
+
+Rev 2 (2026-12-04) changes no bytes on the wire. It writes down what the code already does where rev 1 was silent or
+wrong (section 2 birthday line; `serialize(K)`; the release blob; `expiry` and the attestation tag), pins the NEAR CKD
+mapping (section 3.1), and adds the bearer-link mode (section 7).
+
+## 1. The card (inner payment link)
+
+A ZIP 324 payment link in the format of zcash/zips PR #1460 (ZODL, unmerged as of 2026-12-01):
+
+```
+https://gift.zodl.com/#v=1&key=<zgift bech32m>&height=<birthday>[&amount=<ZEC decimal>][&desc=<pct-encoded>]
+```
+
+- `key`: Bech32m of 32 random bytes. HRP `zgift` (mainnet), `zgifttest` (testnet), `zgiftregtest` (regtest).
+- The 32 bytes are BIP39 entropy → 24-word mnemonic → BIP39 seed (empty passphrase) → ZIP 32 account 0.
+- Card address: that account's unified address with an **Orchard-protocol receiver only** (lands in Ironwood after
+  NU6.3). Never advertise a transparent receiver (PR #1460).
+- `height`: a block height at or before funding (the scan start).
+- We always emit host `gift.zodl.com`, because Zodl's paste accepts only `gift.zodl.com` and `link.vizor.cash`.
+- If PR #1460 changes before merge, only `packages/card` changes. The seal wraps the 32 bytes and does not care.
+
+## 2. The sealed link (what gets posted on X)
+
+```
+https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<envelope for sender>[&a=<ZEC>][&from=<sender display>]
+```
+
+- `n`: network (mainnet / testnet / regtest). `h`: birthday height of the card (section 1 `height`). It lives in the
+  link only: the envelope seals exactly the 32 card-secret bytes (section 3) and nothing else.
+- `r`, `s`: base64url (no padding) envelopes (section 3). `s` is optional (absent = no reclaim via X).
+- **`h`, `a` and `from` are unauthenticated advisory fields.** They sit outside the envelope's AEAD (its aad is
+  `version || salt || U`), so anyone who re-posts the link can change them and nothing detects it.
+  - `h` is used only as the wallet's scan start. A wrong `h` can make a wallet miss or slowly find the funding note
+    (rescan from an earlier height fixes it); it can never move or lose money, because the key decides the address.
+  - `a` and `from` are display only. The claim page shows the on-chain amount after unsealing and must not copy `a`,
+    `from` or any other link field into the unsealed card link (section 1) it hands to the wallet.
+  - Making any of them authenticated needs a `v` bump (put them in the aad or the sealed bytes).
+- Only base64url and decimal characters, plus `&`, `=`, and `.` in `a`. Fragments pass through X's link shortener, which
+  can read them; the seal, not the `#`, protects the card.
+- Parser (packages/seal `parseSealedLink`) is strict: unknown or duplicate keys, a query string, a path other than `/c`,
+  padded or wrong-length envelopes, `a` with more than 8 decimals, and `from` outside `[A-Za-z0-9_-]{1,64}` are
+  refused. Builders emit the keys in the order `v, n, h, r, s, a, from`.
+
+## 3. Envelope (identity-based encryption, Boneh–Franklin style over BLS12-381)
+
+```
+envelope = 0x01 (version) || salt[16] || U[96] (G2, compressed) || nonce[24] || ciphertext[32 + 16 tag]
+```
+Total 1 + 16 + 96 + 24 + 48 = 185 bytes → 247 base64url characters.
+
+- **Identity string**: `zcard:v1:<n>:x:` + hex(SHA-256(utf8(<numeric X id>) || salt)) — 77 ASCII characters. The salt
+  hides the X id from chain observers and makes identities per-card. The X id is canonical decimal (no leading zeros).
+- **Identity point**: `Q = H_G1(identity)`, 48-byte compressed G1, chosen by the network `n`:
+  - `n = t` and `n = m` (NEAR key service): the NEAR CKD mapping, pinned in section 3.1.
+  - `n = r` (mock key service): RFC 9380 hash_to_curve on G1, DST `ZCARD-V1-BLS12381G1_XMD:SHA-256_SSWU_RO_`,
+    msg = utf8(identity).
+  - `packages/seal` takes the mapping as a pluggable `hashToG1(utf8(identity))` function; the sender's browser, the
+    claim page and the key service must use the same one.
+- **Encrypt** (sender's browser): `r` random scalar in [1, q−1] (48 random bytes reduced mod q); `U = r·G2`;
+  `K = e(Q, MPK)^r`, computed as `e(r·Q, MPK)` (same GT element by bilinearity), where `MPK = msk·G2` is the key
+  service's master public key (96-byte compressed G2); `k = HKDF-SHA256(ikm = serialize(K), salt = salt,
+  info = "zcard v1 key", L = 32)`; ciphertext = XChaCha20-Poly1305(k, nonce, card_secret_32, aad = version||salt||U).
+- **`serialize(K)`** = `bls12_381.fields.Fp12.toBytes(K)` from @noble/curves 2.4.0: 576 bytes, twelve 48-byte
+  big-endian Fp limbs in tower order `c0.c0.c0, c0.c0.c1, c0.c1.c0, c0.c1.c1, c0.c2.c0, c0.c2.c1, c1.c0.c0, c1.c0.c1,
+  c1.c1.c0, c1.c1.c1, c1.c2.c0, c1.c2.c1` (Fp12 = Fp6[w], Fp6 = Fp2[v], Fp2 = Fp[u]; `cX` = coefficient of the
+  next-tower generator to the power X). Any other implementation must produce these bytes; the known-answer vectors in
+  `packages/seal/test/vectors/envelope-v1.json` and `services/keyservice/test/vectors.json` pin them.
+- **Decrypt** (claimant's browser): gets `d = msk·Q` from the key service, checks `e(d, G2) == e(Q, MPK)` (proves `d`
+  belongs to this identity), then `K = e(d, U)`, same KDF, opens the AEAD.
+
+### 3.1 NEAR CKD binding (read 2026-12-04)
+
+Source: `github.com/near/mpc`, `main` at `40479822b889` (2026-12-03). Both deployed contracts, `v1.signer` (mainnet)
+and `v1.signer-prod.testnet`, report `version` = `3.19.0` (live view call, 2026-12-04). At tag `3.19.0` the files below
+are the same in substance: `kdf.rs`, crypto-types `ckd.rs` and the DST are byte-identical; `api/ckd.rs` differs only by
+an import refactor. Line numbers are for `main@40479822b889`.
+
+| Fact | Value | Source |
+|---|---|---|
+| Method | `request_app_private_key(request: CKDRequestArgs)`, `#[payable]` | `crates/contract/src/api/ckd.rs` L31-77 |
+| Deposit | at least 1 yoctoNEAR (`MINIMUM_CKD_REQUEST_DEPOSIT`) | `crates/contract/src/api/ckd.rs` L169 |
+| Gas | live config `ckd_call_gas_attachment_requirement_tera_gas` = **15** on both networks (contract README still says 10 Tgas; live wins) | `config` view, 2026-12-04; `api/ckd.rs` L41-46 |
+| Args | `{ derivation_path: String, app_public_key: CKDAppPublicKey, domain_id: u64 }`; "Different paths produce different keys"; `app_public_key` "does not affect the derived key" | `crates/near-mpc-contract-interface/src/types/ckd.rs` L13-23 |
+| `app_public_key` JSON | `{"AppPublicKey":"bls12381g1:<base58 48 B>"}`, or `{"AppPublicKeyPV":{"pk1":"bls12381g1:…","pk2":"bls12381g2:…"}}` (pk1 = a·G1, pk2 = a·G2), or a bare `"bls12381g1:…"` string (legacy) | `crates/near-mpc-crypto-types/src/ckd.rs` L15-18, L29-53, L71-74; encoding `crypto.rs` L283-293 |
+| app_id | `CKDRequest::new` → `derive_app_id(predecessor, derivation_path)`; predecessor = the calling account (our gate contract) | crypto-types `ckd.rs` L102-114 (L108); `api/ckd.rs` L41, L58-63 |
+| app_id bytes | `SHA3-256(utf8("near-mpc v0.1.0 app_id derivation:" + predecessor_account_id + "," + derivation_path))`, 32 B, no length prefixes (`,` cannot occur in a NEAR account id) | `crates/near-mpc-crypto-types/src/kdf.rs` L17-23, L25-39 (format at L34) |
+| Hash to G1 | `H = hash_to_curve_G1(MPK_compressed[96] || app_id[32])`, RFC 9380 `BLS12381G1_XMD:SHA-256_SSWU_RO_`, empty aug | `crates/threshold-signatures/src/confidential_key_derivation.rs` L71-77; `.../confidential_key_derivation/ciphersuite.rs` L255-257 |
+| DST | `NEAR BLS12381G1_XMD:SHA-256_SSWU_RO_` (36 bytes ASCII) | `crates/threshold-signatures/src/crypto/constants.rs` L26; contract copy `crates/contract/src/primitives/ckd.rs` L88 |
+| Master public key | G2, 96-byte compressed, domain protocol `ConfidentialKeyDerivation`; `msk` "does not change over time" (resharing keeps it) | `docs/confidential_key_derivation/confidential-key-derivation.md` L99-105 (in `crates/threshold-signatures/`) |
+| Derived key | `d = msk·H`, G1 (a BLS signature on app_id) | same doc L174-194 |
+| Response | `CKDResponse { big_y, big_c }`, both G1 `bls12381g1:` strings; EC-ElGamal on G1: `Y = y·G1`, `C = msk·H + y·A1`; app recovers `d = C − a·Y` | crypto-types `primitives.rs` L144-147; doc L171-183; `confidential_key_derivation.rs` L52-56 |
+| Response path | returned as the promise value of the yield callback to the calling contract (so it is public on chain; only the holder of `a` can unmask) | `api/ckd.rs` L146-165 |
+| Check | `e(H, MPK) == e(d, G2)`; with `AppPublicKeyPV` the contract also checks `e(C, G2) == e(H, MPK)·e(Y, A2)` before it answers | doc L184-192; `api/ckd.rs` L104-117; `primitives/ckd.rs` L51-77 |
+| Duplicate requests | same caller, domain, path and app key while pending: queued, one shared response | contract `README.md` (method table, `request_app_private_key` row) |
+
+Live CKD domains (`state` view, 2026-12-04): each network has **two** CKD domains, ids **2** and **6**, reconstruction
+threshold 11. Upstream examples (contract README, `ckd-example-cli`, `docs/development/localnet/args/ckd.json`) use 2.
+
+| Network | Domain | MPK (96-byte compressed G2, hex) |
+|---|---|---|
+| mainnet `v1.signer` | 2 | `b35176b6b2c088c534c54d253499a623217fc92589562ad0c3ef2886c5adb9674b6fa71bfd1ff9556ebb98cb4cb56d8a188e69307db1f43794cca8aa8f5ac7b2dd847d15707ffbb2e478fb92e189b36899769a654313e0dcd37f282e82cc1728` |
+| mainnet `v1.signer` | 6 | `b24fff512e37239c8dc19a7dfc948975b42ddbefd96a13169b1960d2c05dde628477ccd7f45b767831e35e088b468e3404e7c4e0f104265251b16d919285df51cc4282c8f88b58f221ff102f3ff4886d1b2f8fc2fec14b370b0466c29e9a5bd1` |
+| testnet `v1.signer-prod.testnet` | 2 | `a18ae5dd0ddb30510816de1ee82464ab02e0712355e0f4bb7b85b18be73e4aab41fedac4e8f429458689fbdddffa501e0c66c4dec1d33fc7c432797314dd8bc7bffe9ba255f13e46a080769f3302bd724cbd540906c982e7335a0583c83efb84` |
+| testnet `v1.signer-prod.testnet` | 6 | `8124c345d8fbcde5d9f82fc1e62cedf14af85cc3e02d9ec4babfa7a1db8aec428b54407122a603c40b7c7b552d7921cb073810c40599f0c2dda54ca4228530eb120010d3248b68819d9ca5753634962603bd9b7adc958be2bcb3be899ac1d7c8` |
+
+(Decoded from the `bls12381g2:` base58 strings; each is a valid prime-order G2 point under @noble/curves 2.4.0.)
+
+**Our mapping.** For network `n ∈ {t, m}` with constants `GATE` (our gate contract account id) and `MPK` (the chosen
+domain's key):
+
+```
+derivation_path = identity                      # the 77-char identity string of section 3, verbatim
+app_id          = SHA3-256(utf8("near-mpc v0.1.0 app_id derivation:" + GATE + "," + identity))
+Q = H_G1(identity) = hash_to_curve_G1(DST = "NEAR BLS12381G1_XMD:SHA-256_SSWU_RO_", msg = MPK || app_id)
+d = msk·Q                                       # what request_app_private_key releases, ElGamal-wrapped
+```
+
+Everything in `Q` is public, so the sender's browser computes it offline; no NEAR call at seal time. `GATE`, the domain
+id and `MPK` are fixed constants of FORMAT v1 per network; changing any of them strands every card sealed before, so
+it needs a `v` bump. Not chosen yet: `GATE` (no gate contract deployed) and the domain (2 or 6: ask the maintainers).
+
+**Per-card identities are possible.** `derivation_path` is a free string chosen per call, it goes into `app_id`, and
+`app_id` goes into `H`; upstream asserts that two paths give two app ids (crypto-types `ckd.rs` test at L125-136).
+So one gate contract gets a different `d` for every identity string, which is exactly what the seal needs. The seal
+design holds as written.
+
+**Checked locally (2026-12-04).** With @noble/curves 2.4.0 (the seal's pinned library) all 4 upstream vectors in
+`crates/threshold-signatures/tests/vectors/ckd_test_vectors.json` reproduce: `H` from `pk || app_id`, `d = C − a·Y`,
+the pairing check and the HKDF output. Our SHA3 `app_id` reproduces the first entry of upstream's
+`derive_app_id__has_not_changed` snapshot (`b8177b00…`). Not yet checked: a live testnet response.
+
+**What must hold, and what the near/mpc maintainers must confirm before mainnet:**
+
+- Only `GATE` can obtain `d` for our identities (predecessor binding). So `GATE` must be locked: no full-access key and
+  no upgrade path, or whoever holds them can extract every card's `d`.
+- Any NEAR account can obtain `d` for its own app ids. In IBE terms that is an extraction oracle on other identities,
+  which Boneh–Franklin security allows (random oracle + BDH); confirm that using CKD output as an IBE private key, with
+  `e(Q, MPK)^r` computed by outsiders, is a use they consider sound.
+- The CKD response is public on chain; its secrecy rests on a fresh secret `a` per request. Use `AppPublicKeyPV` so the
+  contract rejects a wrong response on chain; the claim page's pairing check is the second line.
+- Privacy: the claim transaction carries the identity string as `derivation_path`. The envelope's salt is public in the
+  posted link, so anyone who saw the post can tell that card was claimed, and when.
+
+## 4. Key service interface (mock now, NEAR later)
+
+```
+GET  /mpk                                          -> { mpk: hex G2 (96 B compressed) }
+POST /release { identity, attestation, app_pk, expiry }
+     -> { encrypted_d }   d = msk·Q, sealed to the claim page's one-time X25519 key app_pk
+```
+
+All binary values in JSON are lowercase hex.
+
+- `app_pk`: 32-byte X25519 public key, fresh per claim.
+- `expiry`: unix seconds (integer). The key service refuses it if it is not in the future or more than 600 s ahead.
+  The attestor issues `now + 300`.
+- `attestation`: 64-byte Ed25519 signature (attestor key; verified strictly, RFC 8032, non-canonical encodings refused)
+  over
+  ```
+  msg = utf8("zcard-attest-v1:<mode>") || 0x00 || utf8(identity) || app_pk[32] || u64_be(expiry)
+  ```
+  `mode` is `mock` or `real`. A key service is configured with one mode and accepts only that mode's tag, so a mock
+  attestation (any id, token `mock:<id>`) can never release `d` from a real key service even if a key were reused.
+  The identity is fixed-length ASCII and the tag ends in a NUL byte, so the concatenation is unambiguous.
+- **`encrypted_d`** (release blob, version 0x01), 121 bytes for a 48-byte `d`:
+  ```
+  eph_sk random X25519; eph_pk = X25519(eph_sk, 9)
+  shared = X25519(eph_sk, app_pk)                       # all-zero (low-order app_pk) → refused
+  k      = HKDF-SHA256(ikm = shared, salt = eph_pk || app_pk, info = "zcard v1 release", L = 32)
+  blob   = 0x01 || eph_pk[32] || nonce[24] || XChaCha20-Poly1305(k, nonce, d, aad = 0x01 || eph_pk || app_pk)
+  ```
+  The claim page opens it with `app_sk`, then runs the pairing check of section 3.
+- **NEAR version** (proposed, not built): the gate contract replaces `/release`. The claim page makes a fresh scalar
+  `a` and sends `A = (a·G1, a·G2)` instead of the X25519 `app_pk`; the attestation signs those 144 bytes in the
+  `app_pk` slot. The gate checks the attestation and `expiry` against block time, then calls
+  `v1.signer.request_app_private_key({ derivation_path: identity, app_public_key: { AppPublicKeyPV: { pk1, pk2 } },
+  domain_id })` with 1 yoctoNEAR and at least 15 Tgas, and returns `{ big_y, big_c }`. The page computes
+  `d = C − a·Y` and continues as above (section 3.1). The release blob is not used on that path.
+
+## 5. Attestor interface
+
+- **Real mode:** attestations come only from `GET /oauth/start` → X → `GET /oauth/callback`, using the token from the
+  attestor's own PKCE code exchange (its client id and verifier). The callback calls X `GET /2/users/me`, requires the
+  id to be canonical decimal and at most 2^64−1, recomputes the identity for each salt, signs the section 4 message
+  with tag `real`, and returns `return_to#x_id=…&expiry=…&i0=…&a0=…`. The start sets an HttpOnly cookie
+  `zcard_oauth_state = base64url(SHA-256(state))`; a callback without it is refused (redirected to
+  `return_to#error=state_not_bound_to_browser` when the state is known, otherwise HTTP 400). `POST /attest` returns 403.
+- **Mock mode** (loopback only): `POST /attest { x_access_token: "mock:<id>", x_id, salts, network, app_pk }` signs with
+  tag `mock`. A key service accepts only its configured mode's tag, so mock and real attestations never cross.
+
+## 6. Bot interface
+
+Mention `@zcard <amount> [@handle]` as a reply. Recipient = the explicit handle, otherwise the author of the replied-to
+post. The bot replies once to the sender's post with `https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>`,
+sets `exclude_reply_user_ids=[recipient id]`, never sees card secrets, rate-limits per sender, and caps daily spend.
+
+## 7. Mode 1: send by message (bearer link)
+
+The sender hands over the card itself: the plain section 1 link, with no seal, no key service, no attestor and no X
+sign-in.
+
+```
+https://gift.zodl.com/#v=1&key=<zgift bech32m>&height=<birthday>[&amount=<ZEC decimal>][&desc=<pct-encoded>]
+```
+
+- It is a bearer instrument: **anyone who has the link can claim the money.** The sender and the recipient race, and
+  the first claim transaction mined wins (ZIP 324 has no on-chain expiry).
+- Deliver it over private channels only (an X DM, Signal, in person). Never post it in public, including X replies;
+  public delivery is what the sealed link (sections 2-5) is for.
+- The page that shows it states that rule on screen, keeps a reclaim copy only if the sender asks, and, like every page
+  that can see an unsealed key, loads no third-party script.
+- Funding is the same as for a sealed card: face value plus the 10,000-zat fee reserve to the card address.
+- The recipient pastes the link into Zodl (copy → paste; tapping it does not redeem).

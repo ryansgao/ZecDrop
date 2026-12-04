@@ -1,0 +1,13 @@
+{
+  "name": "@zcard/bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Summoned @zcard reply bot: strict mention grammar, replies once with a send link. Holds no money and no card secrets.",
+  "type": "module",
+  "main": "src/bot.js",
+  "scripts": {
+    "start": "node bin/bot.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": { "node": ">=24" }
+}

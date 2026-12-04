@@ -1,0 +1,73 @@
+# tests/regtest — a sealed card on a real NU7 node
+
+**Result (2026-12-04): every step passes.** A card minted by `packages/card` is funded on a Zebra 7.2.0 regtest
+chain with NU7 active, the note lands in the Ironwood pool, and a wallet restored from the card link alone sweeps
+it to a second wallet, which receives exactly the face value. One product finding: cards of 5,000 zats or less
+arrive as dust (section "Findings").
+
+```bash
+tests/regtest/run.sh                 # fresh chain, ~20 s after the first build (first build ~1-3 min)
+AMOUNT=0.25 tests/regtest/run.sh     # another face value (default 1.5 ZEC)
+KEEP=1 tests/regtest/run.sh          # leave the node (container zcard-zebra) and wallets up
+```
+
+Needs only Docker and host `python3`. Exit code = number of failed stages. Every check prints `PASS`/`FAIL` and
+appends a JSON line with its evidence (txids, pool values, balances) to `out/run-<UTC time>.jsonl` (gitignored).
+
+## What runs
+
+| # | Step | How | State |
+|---|---|---|---|
+| a | Zebra regtest, NU7 live | `zfnd/zebra:7.2.0` (official image, `zebrad 7.2.0+git.d4f8d4c`), `zebrad.toml`: Canopy 1, NU5 2, NU6 3, NU6.1 4, NU6.2 5, **NU6.3 (Ironwood) 6, NU7 7**, ephemeral state. Blocks mined with the `generatetoaddress` RPC (getblocktemplate + submitblock inside zebrad; regtest skips PoW only, transactions and proofs are fully verified) | **pass** |
+| b | Spendable funds | Funder wallet's Orchard-only UA as coinbase address: from NU6.3 Zebra pays the reward into **Ironwood** (pool goes 0 → 10.4 ZEC, Orchard stays 0). 101 more blocks for coinbase maturity (ZIP 213). Funder wallet syncs and sees it spendable | **pass** |
+| c | Mint + fund a card | `zcard new --network regtest --height <tip> --amount 1.5` (the package's own CLI, built in Docker). Checks: Orchard-only UA, `https://gift.zodl.com/#v=1&key=zgiftregtest1…` link, 10,000 reserve. Funder pays face value + 10,000 with upstream `zcash_client_backend` 0.25.0 `propose_transfer` → `create_proposed_transactions` (ZIP 317, change to Ironwood), broadcast through Zebra's built-in lightwalletd-compatible gRPC | **pass** |
+| d | Note lands in Ironwood | From the node: funding tx is **v6**, 2 Ironwood actions, 0 Orchard actions, no transparent parts; `getblockchaininfo` Ironwood pool changes by exactly −fee (10,000) in that block and Orchard stays 0. From the card wallet: Ironwood balance = 150,010,000 (face + reserve), Orchard 0, Sapling 0 | **pass** |
+| e | Claim to a second wallet | Card wallet restored from the link only (`zcard::LiberatedPayment::parse` → BIP 39 seed → ZIP 32 account 0, imported with `import_account_hd`), synced from the link's `height`. Sweep = ZODL's gift-card path (`zodl-swift-wallet-sdk` `rust/src/send_max.rs`): `propose_send_max_transfer` over Sapling + Orchard + Ironwood, `StandardFeeRule::Zip317`, `MaxSpendMode::Everything`, `LockedInputPolicy::Exclude`, `check_transaction_size`, built with **`OvkPolicy::Discard`**. Checks: v6, Ironwood-only, fee 10,000 (= the reserve); claimant receives exactly 150,000,000; card wallet empty; card key recovers **no** output of the claim tx (OVK discarded; positive control: the funder's OVK does recover its own funding output); a second claim of the same link fails "Insufficient balance (have 0 …)" | **pass** |
+| – | Offline guard | `cargo test`: the wallet's activation heights equal `zebrad.toml` (mutation-checked: changing NU7 to 8 fails it) | **pass** |
+
+Last full run: `out/run-20261204T010841Z.jsonl`, 18 chain checks + the unit test, 0 failed (also all pass at
+0.00005001 ZEC; see finding 1 for 0.00005 and below).
+
+## Findings
+
+1. **Cards of 5,000 zats or less are dust to the claimant** (reproduced: `AMOUNT=0.00005` and `AMOUNT=0.00001`
+   fail only the check "claimed value shows as spendable balance"). The money arrives on chain (claimant's
+   IVK decrypts a 1,000-zat note), but `zcash_client_backend` counts a note ≤ the ZIP 317 marginal fee as
+   `uneconomic_value`, which `Balance::total()` excludes (`zcash_client_backend` 0.25.0 `src/data_api.rs`,
+   `Balance::uneconomic_value` / `total`). So the wallet shows 0. **The send page should refuse face values
+   ≤ 5,000 zats** (better: a floor well above it). At 5,001 zats every check passes.
+2. **Fee reserve = claim fee, exactly.** On Zebra 7.2.0 + `zcash_client_backend` 0.25.0 the one-note sweep is 2
+   Ironwood actions (1 spend, 1 output, padded) → ZIP 317 fee 2 × 5,000 = 10,000, so the claimant receives exactly
+   the face value. The marginal fee is still 5,000 here (not 1,000).
+3. **NU7 fee split is visible on regtest**: the miner's coinbase gets 4,000 of a 10,000 fee; 60% goes to the NSM
+   reserve (ZIP 235, as Zebra's regtest doc says). Irrelevant to cards, but it explains the transparent-pool deltas
+   in the log.
+4. **The birthday works as FORMAT-v1 says**: the card is minted at the tip (114), funded in block 115; the card wallet
+   scans from the link's `height` (account birthday built from the tree state at `height − 1`) and finds the note.
+
+## Not covered (and why)
+
+- **Zaino / lightwalletd**: not needed. Zebra 7.2.0 serves the lightwalletd `CompactTxStreamer` gRPC itself
+  (`[rpc] lightwalletd_listen_addr`, experimental). A real deployment's light-wallet server is not exercised.
+- **The Zodl app's paste flow**: the claim is the same upstream calls ZODL's SDK makes, run by this harness, not
+  ZODL's binary. ZODL's `send_max.rs` is not vendored (only `liberated_payment.rs` is, in `packages/card`).
+- **Orchard → Ironwood turnstile, ZIP 218 per-pool action limits, sealed links, NEAR, X**: out of scope; no Orchard
+  funds exist on this chain (NU6.3 activates at height 6, before any shielded value).
+- **Testnet**: regtest only.
+
+## Files
+
+| File | What |
+|---|---|
+| `run.sh` | the whole test, one command |
+| `zebrad.toml` | node config (regtest, activation heights, RPC on 18232, gRPC on 9067, no cookie auth) |
+| `dock.sh` | runs cargo / the harness in the `zcard-card-builder:3` image on docker network `zcard-regtest`; `packages/card` mounted read-only; target, registry and wallet data in volumes `zcard-regtest-*` |
+| `harness/` | Rust harness `zcard-regtest` (`prepare`, `fund`, `claim`, `tip`): three `zcash_client_sqlite` wallets (funder, card, claimant) |
+
+Pinned crates (exact, 2026-12-04 latest stable, same set Zebra 7.2.0 and ZODL's SDK resolve): `zcash_client_backend
+=0.25.0`, `zcash_client_sqlite =0.23.0`, `zcash_primitives =0.31.1`, `zcash_proofs =0.31.0` (bundled Sapling params),
+`zcash_keys =0.17.0`, `zcash_protocol =0.11.0`, `zcash_address =0.14.0`, `zip321 =0.10.0`, `zip32 =0.3.0`.
+
+Docker leftovers after a run: network `zcard-regtest`, volumes `zcard-regtest-{target,cargo-registry,cargo-git,data}`.
+Remove with `docker network rm zcard-regtest; docker volume rm zcard-regtest-target zcard-regtest-cargo-registry
+zcard-regtest-cargo-git zcard-regtest-data`.

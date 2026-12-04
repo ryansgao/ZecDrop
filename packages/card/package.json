@@ -1,0 +1,13 @@
+{
+  "name": "@zcash-sealed-cards/card",
+  "private": true,
+  "type": "module",
+  "description": "ZIP 324 card module. Browser API lives in pkg/ (built by scripts/build-wasm.sh).",
+  "main": "pkg/zcard.js",
+  "types": "pkg/zcard.d.ts",
+  "scripts": {
+    "build": "scripts/build-wasm.sh",
+    "test": "scripts/dock.sh cargo test && node --test tests/wasm.test.mjs",
+    "test:wasm": "node --test tests/wasm.test.mjs"
+  }
+}

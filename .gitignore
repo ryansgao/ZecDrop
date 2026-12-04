@@ -1,0 +1,7 @@
+node_modules/
+target/
+dist/node/
+test-results/
+playwright-report/
+.dev-state/
+*.key

@@ -1,0 +1,246 @@
+// Attestor / sign-in checker (FORMAT-v1 section 5).
+//   GET  /pubkey                                            -> { pubkey, mode }   (hex Ed25519; the key service is configured with it)
+//   POST /attest { x_access_token, x_id, salt, network, app_pk } -> { identity, attestation, expiry }   MOCK MODE ONLY
+//   GET  /oauth/start?return_to=&app_pk=&network=&salts=<hex>[,<hex>]   -> 302 to X's authorize page (PKCE S256)
+//                                                              + HttpOnly cookie holding H(state)
+//   GET  /oauth/callback?code=&state=                       -> 302 to return_to#x_id=&expiry=&i0=&a0=[&i1=&a1=]
+// In real mode the only way to an attestation is /oauth/callback: the X token there came from our own code exchange
+// (our client id, our PKCE verifier), so it was issued to this app for this sign-in. POST /attest would trust any
+// bearer token the caller holds, e.g. one minted for some other X app the victim once authorised, so it is 403.
+// The OAuth path never hands the X access token to the browser: the attestor uses it once and revokes it.
+import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { signAttestation } from './attestation.js';
+import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
+import { NETWORKS, computeIdentity, isXId } from './identity.js';
+import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
+import { RateLimiter } from './ratelimit.js';
+import { XAuthError, mockWhoAmI, realWhoAmI } from './x-identity.js';
+
+/** Cookie binding an OAuth `state` to the browser that started the sign-in (login-CSRF defence). */
+export const STATE_COOKIE = 'zcard_oauth_state';
+const STATE_COOKIE_MAX_AGE = 600; // = PendingStore TTL
+const stateHash = (state) => Buffer.from(sha256(utf8ToBytes(state))).toString('base64url');
+
+function readCookies(req, name) {
+  const out = [];
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) out.push(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+function sameString(a, b) {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+export const DEFAULTS = Object.freeze({
+  ttlSec: 300,
+  perXId: { limit: 20, windowMs: 60 * 60 * 1000 },
+  perIp: { limit: 60, windowMs: 60 * 1000 },
+});
+
+/**
+ * @param {object} o
+ * @param {'mock'|'real'} o.mode
+ * @param {Uint8Array} o.signingKey  Ed25519 seed (32 bytes)
+ * @param {object} [o.oauth]          { clientId, clientSecret?, redirectUri, returnOrigins: string[] } enables /oauth/*
+ * @param {Function} [o.fetch]        injected for tests (X API)
+ * @param {string[]} [o.trustedProxies] IPs of the reverse proxy; X-Forwarded-For is read only from these peers
+ * In mock mode server() refuses to stay bound to a non-loopback address.
+ */
+export function createAttestor({
+  mode,
+  signingKey,
+  oauth = null,
+  fetch = globalThis.fetch,
+  xApiBase,
+  authorizeUrl,
+  now = () => Date.now(),
+  ttlSec = DEFAULTS.ttlSec,
+  perXId = DEFAULTS.perXId,
+  perIp = DEFAULTS.perIp,
+  allowedOrigins = ['*'],
+  trustedProxies = [],
+  log = () => {},
+}) {
+  if (mode !== 'mock' && mode !== 'real') throw new Error('mode must be mock or real');
+  const proxies = parseTrustedProxies(trustedProxies);
+  const ipOf = (req) => clientIp(req, proxies);
+  const pubkey = bytesToHex(ed25519.getPublicKey(signingKey));
+  // Cookie path = the callback's path, so the cookie goes nowhere else; Secure unless the callback is on loopback
+  // (plain-http local dev; Safari drops Secure cookies on http://localhost).
+  const cbUrl = oauth?.redirectUri ? new URL(oauth.redirectUri) : null;
+  const cookieAttrs = cbUrl
+    ? `Path=${cbUrl.pathname}; HttpOnly; SameSite=Lax${isLoopbackAddress(cbUrl.hostname.replace(/^\[|\]$/g, '')) ? '' : '; Secure'}`
+    : '';
+  const xidLimiter = new RateLimiter({ ...perXId, now });
+  const ipLimiter = new RateLimiter({ ...perIp, now });
+  const pending = new PendingStore({ now });
+
+  function parseNetwork(n) {
+    if (!NETWORKS.includes(n)) throw new HttpError(400, 'bad_network');
+    return n;
+  }
+
+  /** Core: the X id is already proven; build signed attestations for each salt. */
+  function attestFor(xId, salts, network, appPk) {
+    if (!xidLimiter.hit(xId)) throw new HttpError(429, 'rate_limited');
+    const expiry = Math.floor(now() / 1000) + ttlSec;
+    return salts.map((salt) => {
+      const identity = computeIdentity(xId, salt, network);
+      return { identity, attestation: bytesToHex(signAttestation(signingKey, identity, appPk, expiry, mode)), expiry };
+    });
+  }
+
+  /** Mock mode only: token "mock:<id>" proves <id>. Real mode attests from /oauth/callback alone (see top). */
+  async function attest(req) {
+    if (mode !== 'mock') throw new HttpError(403, 'attest_disabled_in_real_mode');
+    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+    const b = await readJson(req);
+    if (!isXId(b.x_id)) throw new HttpError(400, 'bad_x_id');
+    const salt = hexField(b.salt, 16, 'salt');
+    const appPk = hexField(b.app_pk, 32, 'app_pk');
+    const network = parseNetwork(b.network);
+    let provenId;
+    try {
+      provenId = mockWhoAmI(b.x_access_token);
+    } catch (e) {
+      if (e instanceof XAuthError) throw new HttpError(e.status, e.code);
+      throw e;
+    }
+    if (provenId !== b.x_id) throw new HttpError(403, 'x_id_mismatch');
+    const [out] = attestFor(provenId, [salt], network, appPk);
+    log({ event: 'attest', x_id: provenId, identity: out.identity });
+    return out;
+  }
+
+  function returnTarget(raw) {
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      throw new HttpError(400, 'bad_return_to');
+    }
+    if (!oauth.returnOrigins.includes(u.origin)) throw new HttpError(400, 'return_to_not_allowed');
+    u.hash = '';
+    return u.toString();
+  }
+
+  /** Returns { location, cookie }: the cookie carries H(state) so only this browser can finish the sign-in. */
+  function oauthStart(url, req) {
+    if (!oauth) throw new HttpError(501, 'oauth_not_configured');
+    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+    const q = url.searchParams;
+    const returnTo = returnTarget(q.get('return_to'));
+    const appPk = hexField(q.get('app_pk'), 32, 'app_pk');
+    const network = parseNetwork(q.get('network'));
+    const saltsRaw = (q.get('salts') || '').split(',');
+    if (saltsRaw.length < 1 || saltsRaw.length > 2) throw new HttpError(400, 'bad_salts');
+    const salts = saltsRaw.map((s) => hexField(s, 16, 'salt'));
+    const { verifier, challenge } = newPkce();
+    const state = pending.put({ verifier, returnTo, appPk, network, salts });
+    return {
+      location: buildAuthorizeUrl({ clientId: oauth.clientId, redirectUri: oauth.redirectUri, state, challenge, authorizeUrl }),
+      cookie: `${STATE_COOKIE}=${stateHash(state)}; Max-Age=${STATE_COOKIE_MAX_AGE}; ${cookieAttrs}`,
+    };
+  }
+
+  async function oauthCallback(url, req, res) {
+    if (!oauth) throw new HttpError(501, 'oauth_not_configured');
+    const q = url.searchParams;
+    const state = q.get('state');
+    if (!state) throw new HttpError(400, 'bad_state');
+    // The state must come back to the browser that started it. Checked before take(), so a forged callback (someone
+    // else's code + state, no cookie) neither attests nor burns the pending entry.
+    const h = stateHash(state);
+    if (!readCookies(req, STATE_COOKIE).some((c) => sameString(c, h))) {
+      // Not this browser's sign-in (or the cookie was lost, e.g. an app hand-off on a phone). Do not attest and do not
+      // burn the entry; if the state is known, send the browser back to its card page with a readable error.
+      const known = pending.peek(state);
+      if (known) return `${known.returnTo}#${new URLSearchParams({ error: 'state_not_bound_to_browser' })}`;
+      throw new HttpError(400, 'state_not_bound_to_browser');
+    }
+    res.setHeader('set-cookie', `${STATE_COOKIE}=; Max-Age=0; ${cookieAttrs}`);
+    const p = pending.take(state);
+    if (!p) throw new HttpError(400, 'bad_state');
+    const back = (params) => `${p.returnTo}#${new URLSearchParams(params)}`;
+    if (q.get('error') || !q.get('code')) return back({ error: 'x_denied' });
+    let token;
+    try {
+      token = await exchangeCode({ code: q.get('code'), verifier: p.verifier, ...oauth, fetch, base: xApiBase });
+    } catch {
+      return back({ error: 'token_exchange_failed' });
+    }
+    try {
+      const xId = await realWhoAmI({ fetch, base: xApiBase })(token);
+      const outs = attestFor(xId, p.salts, p.network, p.appPk);
+      const params = { x_id: xId, expiry: String(outs[0].expiry) };
+      outs.forEach((o, i) => Object.assign(params, { [`i${i}`]: o.identity, [`a${i}`]: o.attestation }));
+      log({ event: 'oauth_attest', x_id: xId, n: outs.length });
+      return back(params);
+    } catch (e) {
+      return back({ error: e instanceof HttpError ? e.code : e instanceof XAuthError ? e.code : 'internal' });
+    } finally {
+      await revokeToken({ token, ...oauth, fetch, base: xApiBase });
+    }
+  }
+
+  async function handler(req, res) {
+    const cors = corsHeaders(req, allowedOrigins);
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          ...cors,
+          'access-control-allow-methods': 'GET, POST',
+          'access-control-allow-headers': 'content-type',
+          'access-control-max-age': '600',
+        });
+        return res.end();
+      }
+      if (req.method === 'GET' && url.pathname === '/pubkey') return sendJson(res, 200, { pubkey, mode }, cors);
+      if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true }, cors);
+      if (req.method === 'POST' && url.pathname === '/attest') return sendJson(res, 200, await attest(req), cors);
+      if (req.method === 'GET' && url.pathname === '/oauth/start') {
+        const { location, cookie } = oauthStart(url, req);
+        res.writeHead(302, { location, 'set-cookie': cookie, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        return res.end();
+      }
+      if (req.method === 'GET' && url.pathname === '/oauth/callback') {
+        const location = await oauthCallback(url, req, res);
+        res.writeHead(302, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        return res.end();
+      }
+      throw new HttpError(404, 'not_found');
+    } catch (e) {
+      if (e instanceof HttpError) return sendJson(res, e.status, { error: e.code }, cors);
+      log({ event: 'error', message: String(e?.message || e) });
+      return sendJson(res, 500, { error: 'internal' }, cors);
+    }
+  }
+
+  /** node:http server. Mock mode signs for anyone who types "mock:<id>", so it closes itself (and emits 'error')
+   *  if it finds itself listening on anything but loopback. */
+  function server() {
+    const srv = createServer(handler);
+    if (mode === 'mock') {
+      srv.on('listening', () => {
+        const a = srv.address();
+        if (a && typeof a === 'object' && !isLoopbackAddress(a.address)) {
+          srv.close();
+          srv.emit('error', new Error(`mock mode refuses a non-loopback bind (${a.address}); use ATTESTOR_MODE=real`));
+        }
+      });
+    }
+    return srv;
+  }
+
+  return { handler, pubkey, mode, server };
+}

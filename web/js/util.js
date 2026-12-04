@@ -1,0 +1,205 @@
+// Pure helpers shared by the send and claim pages. No imports, no DOM: unit-tested in Node (test/unit.test.mjs).
+
+export const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+
+/** Parses a URL fragment "#k=v&k2=v2" into a Map. Values are percent-decoded; duplicate keys are an error. */
+export function parseFragment(hash) {
+  const m = new Map();
+  const s = String(hash || '').replace(/^#/, '');
+  if (!s) return m;
+  for (const kv of s.split('&')) {
+    const i = kv.indexOf('=');
+    if (i <= 0) throw new Error(`malformed fragment part ${JSON.stringify(kv)}`);
+    const k = kv.slice(0, i);
+    if (m.has(k)) throw new Error(`duplicate fragment key ${k}`);
+    m.set(k, decodeURIComponent(kv.slice(i + 1)));
+  }
+  return m;
+}
+
+const X_ID_RE = /^[1-9][0-9]{0,19}$/;
+const AMOUNT_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/;
+const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+
+/** A canonical numeric X id (decimal, no leading zeros, below 2^64), or null. Handles are never ids. */
+export function normXId(v) {
+  const s = String(v ?? '').trim();
+  if (!X_ID_RE.test(s) || BigInt(s) >= 1n << 64n) return null;
+  return s;
+}
+
+/** Smallest card face value, in ZEC. At or below 5,000 zats a card arrives as dust: the claimant's wallet counts it
+ *  as uneconomic and shows 0 (regtest finding, tests/regtest README). */
+export const MIN_CARD_ZEC = '0.0001';
+export function aboveDust(amount) {
+  const [w, f = ''] = String(amount).split('.');
+  return BigInt(w) * 100000000n + BigInt((f + '00000000').slice(0, 8)) > 5000n;
+}
+
+/** A decimal ZEC amount with at most 8 decimals, or null. */
+export function normAmount(v) {
+  const s = String(v ?? '').trim();
+  return AMOUNT_RE.test(s) && /[1-9]/.test(s) ? s : null;
+}
+
+/** An X handle without the @, or null. */
+export function normHandle(v) {
+  const s = String(v ?? '').trim().replace(/^@/, '');
+  return HANDLE_RE.test(s) ? s : null;
+}
+
+/**
+ * Reads the bot's send link fragment (FORMAT-v1 §6): #to=<recipient id>&a=<amount>&from=<sender id>.
+ * Invalid values are dropped (the page asks for them instead), never "repaired".
+ */
+export function parseSendFragment(hash) {
+  let m;
+  try {
+    m = parseFragment(hash);
+  } catch {
+    return { to: null, amount: null, from: null };
+  }
+  return { to: normXId(m.get('to')), amount: normAmount(m.get('a')), from: normXId(m.get('from')) };
+}
+
+/**
+ * Which send mode the page opens in. A bot link (#to= / #from=, FORMAT-v1 §6) is the X flow ("x"); anything else
+ * opens in "Send by message" ("bearer"), the default for private channels.
+ */
+export function sendModeFor(hash) {
+  try {
+    const m = parseFragment(hash);
+    return m.has('to') || m.has('from') ? 'x' : 'bearer';
+  } catch {
+    return 'bearer';
+  }
+}
+
+/** Under 30 days old: the page warns, since a fresh account is how an impersonator looks. */
+export function isNewAccount(createdAt, now = Date.now()) {
+  const t = Date.parse(createdAt || '');
+  return Number.isFinite(t) && now - t < 30 * 86400e3;
+}
+
+/** "@bob (X account #5678)", or "X account #5678" when the handle is unknown. Keyed to the id, never the handle. */
+export function accountName(u) {
+  const h = normHandle(u?.handle);
+  return h ? `@${h} (X account #${u.id})` : `X account #${u.id}`;
+}
+
+/**
+ * Whether the reclaim account needs an explicit "this is my own X account" tick before the card is made.
+ * The send link's from= can be written by anyone (a crafted /s#to=…&from=<attacker> would seal the reclaim copy to
+ * the attacker), so a reclaim id that came from the link and is not the signed-in sender is never used silently.
+ * A value the sender typed themselves, or the signed-in sender's own id, needs no tick.
+ */
+export function reclaimNeedsConfirm({ reclaimId, linkFrom, signedIn }) {
+  if (!reclaimId) return false;
+  if (signedIn && reclaimId === signedIn) return false;
+  return !!linkFrom && reclaimId === linkFrom;
+}
+
+/** Claim page: the sealed link's from= is advisory (outside the envelope), so it is shown as the link's claim only. */
+export function fromClaimText(from) {
+  if (!from) return 'not given';
+  return /^[0-9]+$/.test(from) ? `the link says it is from X account #${from}` : `the link says it is from @${from}`;
+}
+
+/**
+ * Sign-in return fragments the attestor writes over the card's fragment (FORMAT-v1 §5, services/attestor oauth):
+ * success "#x_id=&expiry=&i0=&a0=[&i1=&a1=]" or failure "#error=<code>". Returns { kind: 'success' | 'error', error }
+ * or null for anything else (a sealed card link never carries these keys).
+ */
+export function oauthReturn(hash) {
+  let m;
+  try {
+    m = parseFragment(hash);
+  } catch {
+    return /(^#?|&)(x_id|error|i0|a0)=/.test(String(hash || '')) ? { kind: 'error', error: 'malformed' } : null;
+  }
+  if (m.has('error')) return { kind: 'error', error: m.get('error') };
+  if (['x_id', 'expiry', 'i0', 'a0', 'i1', 'a1'].some((k) => m.has(k))) return { kind: 'success', error: null };
+  return null;
+}
+
+const OAUTH_ERRORS = {
+  x_denied: 'X sign-in was cancelled or refused.',
+  token_exchange_failed: 'X sign-in could not be completed (token exchange failed).',
+  x_id_mismatch: 'X returned a different account than expected.',
+  rate_limited: 'Too many sign-in attempts. Wait a minute.',
+};
+
+/** One line for a failed X sign-in. The code comes from the URL, so only known codes are shown in words. */
+export function oauthErrorText(code) {
+  const known = OAUTH_ERRORS[code];
+  const safe = /^[a-z0-9_]{1,40}$/.test(code || '') ? code : 'unknown';
+  return `${known || 'X sign-in failed.'} Try signing in again.${known ? '' : ` (${safe})`}`;
+}
+
+/** The unsealed card link the send page hands out in "Send by message" mode: Zodl's gift.zodl.com form only. */
+export function isGiftLink(link) {
+  return typeof link === 'string' && /^https:\/\/gift\.zodl\.com\/#v=1&key=z[a-z0-9]+&height=[0-9]+(&|$)/.test(link);
+}
+
+/** Text for the native share sheet in "Send by message" mode. The link travels separately as `url`. */
+export function bearerShareText() {
+  return 'I sent you some ZEC (private Zcash). Copy this link, then in Zodl: Redeem Gift Card → Paste.';
+}
+
+/** ZEC decimal string -> zats (BigInt). Throws on a bad amount. */
+export function zecToZats(zec) {
+  const s = normAmount(zec) ?? (zec === '0' ? '0' : null);
+  if (s === null) throw new Error(`bad amount ${JSON.stringify(zec)}`);
+  const [w, f = ''] = s.split('.');
+  return BigInt(w) * 100_000_000n + BigInt((f + '00000000').slice(0, 8));
+}
+
+/** zats (BigInt) -> shortest ZEC decimal string. */
+export function zatsToZec(z) {
+  const w = z / 100_000_000n;
+  const f = (z % 100_000_000n).toString().padStart(8, '0').replace(/0+$/, '');
+  return f ? `${w}.${f}` : `${w}`;
+}
+
+/** ZIP 324 fee reserve the funder adds on top of the face value (packages/card feeReserveZats). */
+export const FEE_RESERVE_ZATS = 10_000n;
+
+/** What to send from Zodl to fund a card of `amount` ZEC: face value + fee reserve. */
+export function fundingAmount(amount) {
+  return zatsToZec(zecToZats(amount) + FEE_RESERVE_ZATS);
+}
+
+/**
+ * X's in-app viewer, by user agent (project CLAUDE.md: "Twitter for iPhone", "TwitterAndroid", "; wv)").
+ * Feature probes are not used: passkey checks report "available" inside the viewer even though our site can't use them.
+ */
+export function inXViewer(ua) {
+  return /Twitter for iPhone|Twitter for iPad|TwitterAndroid|; wv\)/.test(String(ua || ''));
+}
+
+export function isIOS(ua) {
+  return /iPhone|iPad|iPod/.test(String(ua || ''));
+}
+
+/** iOS 17+ x-safari-https: / x-safari-http: schemes open a URL in Safari. Whether the fragment survives is a week-0 probe item. */
+export function safariLink(href) {
+  return /^https?:\/\//.test(href) ? 'x-safari-' + href : null;
+}
+
+/** Text of the reply the sender posts. Amount is hidden by default (design §0). */
+export function replyText(handle, sealedLink) {
+  const to = normHandle(handle);
+  const lead = to ? `@${to} I sent you some ZEC (private Zcash).` : 'I sent you some ZEC (private Zcash).';
+  return `${lead} Only your X account can claim it: ${sealedLink}`;
+}
+
+/** X compose intent. Opened only by a user tap. */
+export function composeIntent(text) {
+  return `https://x.com/intent/tweet?text=${encodeURIComponent(text)}`;
+}
+
+/** Turns a thrown error (SealError, fetch error, service {error}) into one line for the page. */
+export function errorLine(e) {
+  if (e && e.code) return `${e.message} (${e.code})`;
+  return e && e.message ? e.message : String(e);
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@zcard/attestor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sign-in checker: proves 'this browser is signed in to X as #id' and Ed25519-signs identity || app_pk || expiry.",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node bin/attestor.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0"
+  }
+}

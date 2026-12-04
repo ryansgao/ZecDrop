@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phone probe — sealed cards week 0</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="probe.css">
+</head><body>
+<h1>Sealed cards: phone probe</h1>
+<p class="small">Open this page by tapping its link <b>inside the X app</b> (post it as a reply or DM to yourself). Then tap through the sections. "Copy all results" at the bottom copies a report to paste back. Nothing here sends data anywhere.</p>
+
+<section><h2>1. Where am I?</h2><div id="env"></div></section>
+
+<section><h2>2. Passkeys (needed for the browser wallet)</h2>
+<button id="pk-create">Create test passkey (with PRF)</button>
+<button id="pk-get">Use test passkey (PRF)</button>
+<div id="pk"></div></section>
+
+<section><h2>3. Did the link part after # survive X's link shortener?</h2><div id="frag"></div></section>
+
+<section><h2>4. Jumping to other apps (tap each, note what happens)</h2>
+<p class="small">After each tap, come back here and press the matching result button.</p>
+<div class="jump" data-k="zodl-gift"><a href="https://gift.zodl.com/#v=1&amp;key=zgifttest1probe&amp;height=1">gift.zodl.com link</a> <span class="r"></span></div>
+<div class="jump" data-k="zcash-uri"><a href="zcash:u1probe?amount=0.0001">zcash: payment link</a> <span class="r"></span></div>
+<div class="jump" data-k="safari"><a id="safari-link" href="#">Open this page in Safari (iPhone)</a> <span class="r"></span></div>
+<div class="jump" data-k="chrome"><a id="chrome-link" href="#">Open this page in Chrome (Android)</a> <span class="r"></span></div>
+<div class="jump" data-k="compose"><a href="https://x.com/intent/tweet?text=probe%20test%20%E2%80%94%20delete%20me">X compose link</a> <span class="r"></span></div>
+<div class="jump" data-k="appstore"><a href="https://apps.apple.com/us/charts/iphone">App Store link</a> <span class="r"></span></div>
+</section>
+
+<section><h2>5. Clipboard</h2><button id="copy-test">Copy a test link</button><div id="clip"></div></section>
+
+<section><h2>6. App-switch survival</h2>
+<p class="small">Tap the button, switch to another app for a minute, come back. Does this page still show the counter?</p>
+<button id="mark">Mark before switching</button><div id="sw"></div></section>
+
+<section><h2>Report</h2><button id="copy-all">Copy all results</button><pre id="report"></pre></section>
+<script src="probe.js"></script>
+</body></html>

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Claim ZEC</title>
+<link rel="stylesheet" href="/css/pages.css">
+<script type="module" src="/js/claim.js"></script>
+</head>
+<body>
+<main>
+  <h1>You've been sent ZEC</h1>
+  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key service are mocked. Testnet only.</p>
+
+  <section id="inapp" class="banner hint" hidden>
+    <p><b>You're in X's built-in viewer.</b> To keep the money in this browser you need Safari or Chrome. If you have Zodl, you can carry on here.</p>
+    <a id="open-safari" class="button" hidden>Open in Safari</a>
+    <button id="copy-page" type="button">Copy this page's link</button>
+    <span id="copy-page-note" class="small" hidden>Now open Safari or Chrome and paste it in the address bar.</span>
+  </section>
+
+  <section id="bad-link" class="error" role="alert" hidden></section>
+
+  <section id="card" hidden>
+    <p id="who">ZEC was sent to one X account. Only that account can open it.</p>
+    <dl>
+      <dt>From</dt><dd id="from">not given</dd>
+      <dt>Amount</dt><dd id="amount-note">not given</dd>
+      <dt>Network</dt><dd id="network"></dd>
+    </dl>
+    <p class="small">From and amount are written in the link by whoever made it and are not checked: anyone can put any name there. Only the X account the card is sealed to can open it, and Zodl shows the real balance after you redeem.</p>
+
+    <div id="signin">
+      <button id="signin-btn" class="primary" type="button">Sign in with X</button>
+      <div id="mock-signin" hidden>
+        <label for="mock-id">Mock X sign-in: your numeric X id</label>
+        <input id="mock-id" inputmode="numeric" autocomplete="off" placeholder="1234">
+        <button id="mock-go" class="primary" type="button">Continue as this account</button>
+      </div>
+    </div>
+    <p id="progress" class="small" aria-live="polite" hidden></p>
+    <div id="claim-error" class="error" role="alert" hidden></div>
+  </section>
+
+  <section id="opened" hidden>
+    <p class="ok" id="opened-as"></p>
+    <h2>Put it in Zodl</h2>
+    <ol>
+      <li>Tap <b>Copy link for Zodl</b> (you stay on this page).</li>
+      <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem.</li>
+    </ol>
+    <button id="copy-gift" class="primary" type="button">Copy link for Zodl</button>
+    <p class="small">Until you redeem, anyone who gets this copied link can take the money, and other apps can read what you copy. Redeem soon. Cards are capped while this is in testing.</p>
+    <button type="button" disabled>Keep it in this browser (not built yet)</button>
+    <p class="small">Card address: <code id="card-address" class="wrap"></code></p>
+    <input id="clip-fallback" readonly hidden>
+  </section>
+</main>
+</body>
+</html>

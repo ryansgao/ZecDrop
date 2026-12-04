@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+// Dev server for the send (/s) and claim (/c) pages. DEV ONLY: it mocks X lookups and the chain tip, and can run the
+// `zcard` CLI for pages whose WASM failed to load (which sends the card key to this server).
+//
+//   node web/dev-server.mjs                     start services/dev.mjs (mock attestor + key service) and serve web/
+//   node web/dev-server.mjs --no-services       proxy to already-running services (ATTESTOR_URL, KEYSERVICE_URL)
+//
+// Env: WEB_PORT (8790; 0 = free port), WEB_HOST (127.0.0.1), ATTESTOR_URL / KEYSERVICE_URL (with --no-services),
+// ZCARD_TIP_HEIGHT (mocked birthday height, default 3900000), ZCARD_CLI (default packages/card/target/release/zcard).
+// Routes: /s -> send.html, /c -> claim.html, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
+// /lib/card/* -> packages/card/pkg, /api/attestor/* and /api/keyservice/* -> the services, /api/config, /api/dev/*.
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WEB = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(WEB, '..');
+const env = process.env;
+const HOST = env.WEB_HOST || '127.0.0.1';
+const PORT = Number(env.WEB_PORT ?? 8790);
+const CLI = env.ZCARD_CLI || path.join(ROOT, 'packages/card/target/release/zcard');
+const TIP = Number(env.ZCARD_TIP_HEIGHT || 3_900_000);
+
+// Same policy as the pages' <meta> tag, plus what only a header can carry. 'wasm-unsafe-eval' lets the card module's
+// WASM compile; it does not allow eval() of JavaScript or any script from another origin.
+export const CSP = [
+  "default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'", "style-src 'self'", "img-src 'self'",
+  "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+].join('; ');
+const SECURITY_HEADERS = {
+  'content-security-policy': CSP,
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+  'cross-origin-opener-policy': 'same-origin',
+  'cache-control': 'no-store',
+};
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm' };
+
+const STATIC = new Map([
+  ['/', path.join(WEB, 'index.html')],
+  ['/s', path.join(WEB, 'send.html')],
+  ['/c', path.join(WEB, 'claim.html')],
+  ['/lib/seal.browser.js', path.join(ROOT, 'packages/seal/dist/seal.browser.js')],
+  ['/lib/card/zcard.js', path.join(ROOT, 'packages/card/pkg/zcard.js')],
+  ['/lib/card/zcard_bg.wasm', path.join(ROOT, 'packages/card/pkg/zcard_bg.wasm')],
+]);
+
+/** Mocked X user lookup. A real deployment calls X's users lookup (one API read) from a server. */
+const MOCK_USERS = [
+  { id: '1234', handle: 'alice', name: 'Alice', created_at: '2019-03-02T00:00:00Z', followers: 1200 },
+  { id: '5678', handle: 'bob', name: 'Bob', created_at: '2015-07-11T00:00:00Z', followers: 310 },
+  { id: '9999', handle: 'mallory', name: 'Mallory', created_at: new Date(Date.now() - 5 * 86400e3).toISOString(), followers: 3 },
+];
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
+  res.end(body);
+}
+const json = (res, status, obj) => send(res, status, JSON.stringify(obj), { 'content-type': 'application/json' });
+
+async function readBody(req, limit = 64 * 1024) {
+  const chunks = [];
+  let n = 0;
+  for await (const c of req) {
+    n += c.length;
+    if (n > limit) throw Object.assign(new Error('body too large'), { status: 413 });
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
+}
+
+function runCli(args, stdin) {
+  return new Promise((resolve) => {
+    const p = spawn(CLI, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.on('error', (e) => resolve({ error: `zcard CLI: ${e.message}` }));
+    p.on('close', () => {
+      try {
+        resolve(JSON.parse(out));
+      } catch {
+        resolve({ error: 'zcard CLI gave no JSON' });
+      }
+    });
+    p.stdin.end(stdin ?? '');
+  });
+}
+
+/** POST /api/dev/card: the dev-only CLI fallback. Arguments are validated; secrets go over stdin, never argv. */
+async function devCard(body) {
+  const net = ['m', 't', 'r'].includes(body.network) ? body.network : null;
+  const h = Number.isSafeInteger(body.height) && body.height >= 0 ? String(body.height) : null;
+  const amt = body.amount == null ? [] : /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/.test(body.amount) ? ['--amount', body.amount] : null;
+  if (body.op === 'parse') return typeof body.link === 'string' ? runCli(['parse', '-'], body.link) : { error: 'bad link' };
+  if (!net || !h || !amt) return { error: 'bad network, height or amount' };
+  if (body.op === 'new') return runCli(['new', '--network', net, '--height', h, ...amt]);
+  if (body.op === 'link') {
+    if (!/^[0-9a-f]{64}$/.test(body.secretHex || '')) return { error: 'bad secret' };
+    return runCli(['link', '--secret', '-', '--network', net, '--height', h, ...amt], body.secretHex);
+  }
+  return { error: 'unknown op' };
+}
+
+async function proxy(req, res, base, rest) {
+  const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
+  // Cookies pass both ways: the attestor binds the OAuth state to the browser with a cookie scoped to the callback path.
+  const fwd = {};
+  for (const h of ['content-type', 'cookie']) if (req.headers[h]) fwd[h] = req.headers[h];
+  const r = await fetch(base + rest, { method: req.method, headers: fwd, body, redirect: 'manual' });
+  const headers = { 'content-type': r.headers.get('content-type') || 'application/octet-stream' };
+  const loc = r.headers.get('location');
+  if (loc) headers.location = loc;
+  const cookies = r.headers.getSetCookie();
+  if (cookies.length) headers['set-cookie'] = cookies;
+  send(res, r.status, Buffer.from(await r.arrayBuffer()), headers);
+}
+
+export function createDevServer({ attestorUrl, keyserviceUrl, mode = 'mock', network = 't' }) {
+  const config = { mode, network, devCardCli: existsSync(CLI), devResolver: true, devTip: true };
+  return http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://x');
+      const p = url.pathname;
+      if (p.startsWith('/api/attestor/')) return await proxy(req, res, attestorUrl, p.slice('/api/attestor'.length) + url.search);
+      if (p.startsWith('/api/keyservice/')) return await proxy(req, res, keyserviceUrl, p.slice('/api/keyservice'.length) + url.search);
+      if (p === '/api/config') return json(res, 200, config);
+      if (p === '/api/dev/tip') return json(res, 200, { height: TIP, source: 'mocked placeholder, not read from a node' });
+      if (p === '/api/dev/x-user') {
+        const id = url.searchParams.get('id');
+        const handle = url.searchParams.get('handle')?.toLowerCase();
+        const u = MOCK_USERS.find((x) => x.id === id || x.handle === handle);
+        if (u) return json(res, 200, { ...u, mocked: true });
+        if (id && /^[1-9][0-9]{0,19}$/.test(id)) return json(res, 200, { id, handle: null, mocked: true });
+        return json(res, 404, { error: 'not_found' });
+      }
+      if (p === '/api/dev/card' && req.method === 'POST') {
+        const out = await devCard(JSON.parse((await readBody(req)).toString('utf8') || '{}'));
+        return json(res, out.error ? 400 : 200, out);
+      }
+      if (p.startsWith('/api/')) return json(res, 404, { error: 'not_found' });
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '');
+
+      let file = STATIC.get(p) ?? STATIC.get(p.replace(/\.html$/, ''));
+      if (!file && /^\/(js|css)\/[A-Za-z0-9._-]+$/.test(p)) file = path.join(WEB, p);
+      if (!file || !existsSync(file)) return send(res, 404, 'not found', { 'content-type': 'text/plain' });
+      return send(res, 200, await readFile(file), { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
+    } catch (e) {
+      return json(res, e.status || 502, { error: e.status ? e.message : 'upstream_unavailable' });
+    }
+  });
+}
+
+/** Starts services/dev.mjs as a child and reads the two service URLs from its output. */
+function startServices() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'services/dev.mjs')], {
+      env: { ...env, ATTESTOR_PORT: env.ATTESTOR_PORT ?? '0', KEYSERVICE_PORT: env.KEYSERVICE_PORT ?? '0' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    let buf = '';
+    const urls = {};
+    child.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        const m = /^(attestor|keyservice)\s.*?(http:\/\/[^\s]+)/.exec(line);
+        if (m) urls[m[1]] = m[2];
+        else if (line.startsWith('{')) process.stdout.write(line + '\n'); // service request logs
+        if (urls.attestor && urls.keyservice && !urls.done) {
+          urls.done = true;
+          resolve({ child, attestorUrl: urls.attestor, keyserviceUrl: urls.keyservice });
+        }
+      }
+    });
+    child.on('exit', (code) => reject(new Error(`services/dev.mjs exited (${code})`)));
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  let child = null;
+  let attestorUrl = env.ATTESTOR_URL;
+  let keyserviceUrl = env.KEYSERVICE_URL;
+  if (!process.argv.includes('--no-services')) ({ child, attestorUrl, keyserviceUrl } = await startServices());
+  if (!attestorUrl || !keyserviceUrl) throw new Error('set ATTESTOR_URL and KEYSERVICE_URL with --no-services');
+  const srv = createDevServer({ attestorUrl, keyserviceUrl });
+  srv.listen(PORT, HOST, () => {
+    const base = `http://${HOST}:${srv.address().port}`;
+    console.log(`web dev server  ${base}   send ${base}/s   claim ${base}/c#…`);
+    console.log(`  services: attestor ${attestorUrl}  keyservice ${keyserviceUrl}  (mock)`);
+    console.log(`  card CLI fallback: ${existsSync(CLI) ? CLI : 'not built'}`);
+  });
+  const stop = () => {
+    child?.kill();
+    srv.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  process.on('exit', () => child?.kill());
+}

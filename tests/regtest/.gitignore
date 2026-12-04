@@ -1,0 +1,3 @@
+# Build output of the harness (built in Docker, target dir lives in a volume) and per-run logs.
+harness/target/
+out/

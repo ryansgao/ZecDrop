@@ -1,0 +1,466 @@
+// End to end: dev server + mock attestor + mock key service + system Chromium.
+// Send page makes a card for X id 1234 -> claim page opens it as mock:1234 -> the copied gift.zodl.com link carries
+// the same 32-byte secret. mock:9999 must fail. X's in-app viewer gets the "Open in Safari" hint.
+import { bech32m } from '@scure/base';
+import { expect, test } from '@playwright/test';
+
+const IPHONE_X_APP_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Twitter for iPhone/11.20';
+const HRP = { m: 'zgift', t: 'zgifttest', r: 'zgiftregtest' };
+
+/** Decodes the key= of a gift.zodl.com link to its 32 bytes, independently of packages/card (via @scure/base). */
+function giftSecret(link, network = 't') {
+  expect(link.startsWith('https://gift.zodl.com/#v=1&')).toBe(true);
+  const params = new URLSearchParams(link.split('#')[1]);
+  const { prefix, words } = bech32m.decode(params.get('key'), 1000);
+  expect(prefix).toBe(HRP[network]);
+  const bytes = bech32m.fromWords(words);
+  expect(bytes.length).toBe(32);
+  return { hex: Buffer.from(bytes).toString('hex'), height: params.get('height'), amount: params.get('amount') };
+}
+
+/** Fails the test on any CSP violation, page error, or request that leaves our origin. */
+function guard(page, origin) {
+  const problems = [];
+  page.on('console', (m) => {
+    if (/Content Security Policy|Refused to/i.test(m.text())) problems.push(`console: ${m.text()}`);
+  });
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  page.on('request', (r) => {
+    const u = r.url();
+    if (!u.startsWith(origin + '/') && !u.startsWith('data:') && !u.startsWith('blob:')) problems.push(`off-origin request: ${u}`);
+  });
+  return problems;
+}
+
+async function clipboard(page) {
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
+/**
+ * Waits for "Make card" to finish: the result section ready, or a form error, which fails the test at once with the
+ * page's own message (instead of a 30 s timeout on a result that will never come).
+ */
+async function waitMade(page, resultSel = '#result') {
+  const err = page.locator('#form-error');
+  await page.locator(`${resultSel}[data-ready="1"]:visible, #form-error:visible`).first().waitFor({ timeout: 30_000 });
+  if (await err.isVisible()) throw new Error(`send form error: ${(await err.textContent()).trim()}`);
+  await expect(page.locator(resultSel)).toBeVisible();
+}
+
+/**
+ * Makes a card on /s from a bot-style send link (Post mode). A reclaim id that came from the link must be confirmed
+ * with the "This is my own X account" tick. Returns the sealed link, the backup's secret, and the card address.
+ */
+async function makeCard(page, { to = '1234', amount = '0.05', from = '5678' } = {}) {
+  await page.goto(`/s#to=${to}&a=${amount}&from=${from}`);
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#to')).toHaveValue(to);
+  await expect(page.locator('#height')).not.toHaveValue('');
+  if (from) await page.locator('#from-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page);
+  const sealed = await page.locator('#sealed').inputValue();
+  const address = (await page.locator('#address').textContent()).trim();
+  await page.locator('#copy-backup').click();
+  const backup = await clipboard(page);
+  return { sealed, address, backup, secret: giftSecret(backup).hex };
+}
+
+async function signIn(page, xId) {
+  await page.locator('#signin-btn').click();
+  await page.locator('#mock-id').fill(xId);
+  await page.locator('#mock-go').click();
+}
+
+test.beforeEach(async ({ context, baseURL }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+});
+
+test('card for X id 1234: sealed on /s, opened on /c as mock:1234, same secret in the Zodl link', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const card = await makeCard(page);
+
+  // Send page: the recipient lookup, the WASM path, the post intent, funding amount, sealed link shape.
+  await expect(page.locator('#to-info')).toContainText('@alice');
+  await expect(page.locator('#made-by')).toContainText('Your browser made the card key');
+  await expect(page.locator('#cli-banner')).toBeHidden();
+  await expect(page.locator('#fund-amount')).toHaveText('0.0501');
+  expect(card.address).toMatch(/^utest1[0-9a-z]+$/);
+  expect(card.sealed).toMatch(new RegExp(`^${baseURL}/c#v=1&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}&s=[A-Za-z0-9_-]{247}&a=0\\.05&from=bob$`));
+  const post = new URL(await page.locator('#post').getAttribute('href'));
+  expect(post.origin + post.pathname).toBe('https://x.com/intent/tweet');
+  expect(post.searchParams.get('text')).toBe(`@alice I sent you some ZEC (private Zcash). Only your X account can claim it: ${card.sealed}`);
+  await expect(page.locator('#post')).toHaveText('Post to @alice');
+  await page.locator('#copy-address').click();
+  expect(await clipboard(page)).toBe(card.address);
+
+  // Claim page as the recipient.
+  const claim = await page.context().newPage();
+  const claimProblems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await expect(claim.locator('#card')).toBeVisible();
+  await expect(claim.locator('#inapp')).toBeHidden();
+  await expect(claim.locator('#from')).toHaveText('the link says it is from @bob');
+  await expect(claim.locator('#amount-note')).toHaveText('0.05 ZEC');
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  await expect(claim.locator('#card-address')).toHaveText(card.address);
+  await claim.locator('#copy-gift').click();
+  const gift = await clipboard(claim);
+  const got = giftSecret(gift);
+  expect(got.hex).toBe(card.secret); // the same 32-byte card secret, decoded independently
+  expect(got.height).toBe(new URL(card.sealed).hash.match(/&h=(\d+)/)[1]);
+  expect(got.amount).toBeNull(); // the advisory amount is not authenticated, so it is not copied into the card
+
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
+});
+
+test('signing in as mock:9999 does not open a card sealed to 1234 (and the sender 5678 opens the reclaim copy)', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '9999');
+  await expect(claim.locator('#claim-error')).toHaveText("X account #9999 can't open this card: it was sealed to a different account.", { timeout: 30_000 });
+  await expect(claim.locator('#opened')).toBeHidden();
+
+  // The sender's reclaim envelope opens for 5678, with the same secret.
+  await claim.locator('#mock-id').fill('5678');
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#opened-as')).toContainText('#5678, the sender');
+  await claim.locator('#copy-gift').click();
+  expect(giftSecret(await clipboard(claim)).hex).toBe(card.secret);
+  expect(problems).toEqual([]);
+});
+
+test("X's in-app viewer (iPhone UA) shows the Open in Safari hint, and the claim still works there", async ({ browser, page, baseURL }) => {
+  const card = await makeCard(page);
+  const ctx = await browser.newContext({ userAgent: IPHONE_X_APP_UA });
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  const claim = await ctx.newPage();
+  await claim.goto(card.sealed);
+  await expect(claim.locator('#inapp')).toBeVisible();
+  await expect(claim.locator('#inapp')).toContainText("You're in X's built-in viewer");
+  await expect(claim.locator('#open-safari')).toBeVisible();
+  expect(await claim.locator('#open-safari').getAttribute('href')).toBe(`x-safari-${card.sealed}`);
+  await claim.locator('#copy-page').click();
+  expect(await claim.evaluate(() => navigator.clipboard.readText())).toBe(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await ctx.close();
+});
+
+test('dev-only CLI fallback is used and labelled when the card WASM cannot load', async ({ page, request }) => {
+  const config = await (await request.get('/api/config')).json();
+  test.skip(!config.devCardCli, 'zcard CLI not built (packages/card/target/release/zcard): /api/config reports devCardCli=false');
+  await page.route('**/lib/card/zcard_bg.wasm', (r) => r.abort());
+  const card = await makeCard(page, { to: '1234', amount: '0.25', from: '' });
+  await expect(page.locator('#cli-banner')).toBeVisible();
+  await expect(page.locator('#made-by')).toContainText('dev server');
+  expect(card.sealed).not.toContain('&s='); // no reclaim copy without a sender id
+  const claim = await page.context().newPage();
+  await claim.route('**/lib/card/zcard_bg.wasm', (r) => r.abort());
+  await claim.goto(card.sealed);
+  await expect(claim.locator('#from')).toHaveText('not given');
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await claim.locator('#copy-gift').click();
+  expect(giftSecret(await clipboard(claim)).hex).toBe(card.secret);
+});
+
+test('typing a @handle (mock resolver) with no bot link and no reclaim copy', async ({ page }) => {
+  await page.goto('/s');
+  await page.locator('#mode-x').check();
+  await page.locator('#to').fill('@alice');
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-info')).toContainText('X account #1234 · @alice');
+  await page.locator('#amount').fill('0.1');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#make').click();
+  await waitMade(page);
+  const sealed = await page.locator('#sealed').inputValue();
+  expect(sealed).toMatch(/#v=1&n=t&h=\d+&r=[A-Za-z0-9_-]{247}&a=0\.1$/);
+  await expect(page.locator('#post')).toHaveText('Post to @alice');
+  // Bad input is refused on the page, not "repaired".
+  await page.locator('#amount').fill('0.123456789');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('at most 8 decimals');
+});
+
+test('pages ship the strict CSP header; a damaged link is refused', async ({ page, request }) => {
+  for (const p of ['/s', '/c', '/js/claim.js', '/lib/seal.browser.js']) {
+    const r = await request.get(p);
+    expect(r.status()).toBe(200);
+    const csp = r.headers()['content-security-policy'];
+    expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).not.toMatch(/https?:|unsafe-inline|'unsafe-eval'/);
+    expect(r.headers()['referrer-policy']).toBe('no-referrer');
+  }
+  for (const p of ['/s', '/c']) {
+    const html = await (await request.get(p)).text();
+    expect(html).not.toMatch(/<script(?![^>]*\ssrc="\/)/); // no inline script
+    expect(html).not.toMatch(/\son[a-z]+=/i); // no inline handlers
+    expect(html).not.toMatch(/src="https?:|href="https?:/); // nothing from another origin
+  }
+  await page.goto('/c#v=1&n=t&h=5');
+  await expect(page.locator('#bad-link')).toContainText('damaged or incomplete');
+  await expect(page.locator('#card')).toBeHidden();
+});
+
+// ---- reclaim account from the send link (from=) is never trusted silently ----
+
+test('crafted /s#to=1234&a=0.5&from=9999: reclaim account shown outside <details>, named, and needs an explicit tick', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.goto('/s#to=1234&a=0.5&from=9999');
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#from')).toBeVisible();
+  expect(await page.locator('details #from').count()).toBe(0);
+  await expect(page.locator('#from')).toHaveValue('9999');
+  await expect(page.locator('#from-info')).toContainText('Reclaim copy goes to @mallory (X account #9999)');
+  await expect(page.locator('#from-info')).toContainText('new account (under 30 days)');
+  await expect(page.locator('#from-confirm-row')).toBeVisible();
+  await expect(page.locator('#height')).not.toHaveValue('');
+
+  // Without the tick: refused, nothing made.
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('the link you opened chose @mallory (X account #9999)');
+  await expect(page.locator('#result')).toBeHidden();
+
+  // Editing the field resets the tick; a value the sender typed needs none.
+  await page.locator('#from-confirm').check();
+  await page.locator('#from').fill('5678');
+  await page.locator('#from').blur();
+  await expect(page.locator('#from-confirm')).not.toBeChecked();
+  await expect(page.locator('#from-info')).toContainText('@bob (X account #5678)');
+  await expect(page.locator('#from-confirm-row')).toBeHidden();
+  await page.locator('#make').click();
+  await waitMade(page);
+  expect(await page.locator('#sealed').inputValue()).toMatch(/&s=[A-Za-z0-9_-]{247}&a=0\.5&from=bob$/);
+
+  // Back to the link's value: the tick is required again, and with it the card is made.
+  await page.locator('#from').fill('9999');
+  await page.locator('#from').blur();
+  await expect(page.locator('#from-confirm-row')).toBeVisible();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Tick "This is my own X account"');
+  await page.locator('#from-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page);
+  expect(await page.locator('#sealed').inputValue()).toMatch(/&from=mallory$/);
+
+  // Cleared: no reclaim copy at all.
+  await page.locator('#from').fill('');
+  await page.locator('#from').blur();
+  await expect(page.locator('#from-info')).toBeHidden();
+  await page.locator('#make').click();
+  await waitMade(page);
+  expect(await page.locator('#sealed').inputValue()).not.toContain('&s=');
+  expect(problems).toEqual([]);
+});
+
+test('signed-in sender: the reclaim account defaults to them, not to the link\'s from=', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.addInitScript(() => sessionStorage.setItem('zcard-signed-in-sender', '5678'));
+  await page.goto('/s#to=1234&a=0.5&from=9999');
+  await expect(page.locator('#from')).toHaveValue('5678');
+  await expect(page.locator('#from-info')).toContainText('@bob (X account #5678), the account you are signed in with');
+  await expect(page.locator('#from-note')).toContainText('asked for the reclaim copy to go to @mallory (X account #9999)');
+  await expect(page.locator('#from-confirm-row')).toBeHidden();
+  await page.locator('#make').click();
+  await waitMade(page);
+  expect(await page.locator('#sealed').inputValue()).toMatch(/&s=[A-Za-z0-9_-]{247}&a=0\.5&from=bob$/);
+
+  // Choosing the link's account instead (different from the signed-in sender) needs the explicit tick.
+  await page.locator('#from').fill('9999');
+  await page.locator('#from').blur();
+  await expect(page.locator('#from-confirm-row')).toBeVisible();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('@mallory (X account #9999)');
+  await expect(page.locator('#result')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+// ---- claim page: from= is the link's claim; X sign-in returns ----
+
+test('claim page: from= is labelled as what the link says, even a forged one', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  await claim.goto(card.sealed.replace('&from=bob', '&from=elonmusk'));
+  await expect(claim.locator('#from')).toHaveText('the link says it is from @elonmusk');
+  await expect(claim.locator('#card')).toContainText('not checked');
+  await claim.goto(`${baseURL}/s`);
+  await claim.goto(card.sealed.replace('&from=bob', '&from=5678'));
+  await expect(claim.locator('#from')).toHaveText('the link says it is from X account #5678');
+});
+
+/** Writes the stash the real "Sign in with X" button writes before leaving (claim.js startOAuth), from a /s tab. */
+async function stashForSignIn(page, frag, appSkHex, pkHex) {
+  await page.evaluate(({ frag, appSk, pk }) => sessionStorage.setItem('zcard-claim-pending', JSON.stringify({ frag, appSk, pk })),
+    { frag, appSk: appSkHex, pk: pkHex });
+}
+
+test('X sign-in error return (#error=…) restores the card and shows the error; stray sign-in fragments are cleared', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const frag = card.sealed.split('#')[1];
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto('/s'); // same tab, same origin: sessionStorage carries over to /c like it does across X's redirect
+  await stashForSignIn(claim, frag, '11'.repeat(32), '22'.repeat(32));
+  await claim.goto('/c#error=x_denied');
+  await expect(claim.locator('#card')).toBeVisible();
+  expect(new URL(claim.url()).hash).toBe(`#${frag}`);
+  await expect(claim.locator('#claim-error')).toHaveText('X sign-in was cancelled or refused. Try signing in again.');
+  await expect(claim.locator('#bad-link')).toBeHidden();
+  expect(await claim.evaluate(() => sessionStorage.getItem('zcard-claim-pending'))).toBeNull();
+  // Signing in again works on the restored card.
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  // Unknown error codes are not echoed raw.
+  await claim.goto('/s');
+  await stashForSignIn(claim, frag, '11'.repeat(32), '22'.repeat(32));
+  await claim.goto('/c#error=%3Cb%3Ehi');
+  await expect(claim.locator('#claim-error')).toHaveText('X sign-in failed. Try signing in again. (unknown)');
+
+  // No stash in this tab: the attestation fragment is wiped from the address bar, and the page says why.
+  for (const stray of ['/c#x_id=1234&expiry=1&i0=aa&a0=bb', '/c#error=x_denied']) {
+    const p = await context.newPage();
+    await p.goto(stray);
+    await expect(p.locator('#bad-link')).toContainText('the card is not in this tab');
+    expect(new URL(p.url()).hash).toBe('');
+    await expect(p.locator('#card')).toBeHidden();
+    await p.close();
+  }
+  expect(problems).toEqual([]);
+});
+
+test('X sign-in success return (#x_id=&i0=&a0=…) with the stash opens the card and replaces the fragment', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const frag = card.sealed.split('#')[1];
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto('/s');
+  // What the attestor's OAuth callback returns for X account 1234, built from the mock attestor's /attest.
+  const ret = await claim.evaluate(async (frag) => {
+    const seal = await import('/lib/seal.browser.js');
+    const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const link = seal.parseSealedLink(`#${frag}`);
+    const app = seal.appKeypair();
+    const params = new URLSearchParams({ x_id: '1234' });
+    const envs = [link.recipient, link.sender].filter(Boolean);
+    for (let i = 0; i < envs.length; i++) {
+      const r = await fetch('/api/attestor/attest', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ x_access_token: 'mock:1234', x_id: '1234', salt: hex(seal.envelopeSalt(envs[i])), network: link.network, app_pk: app.pkHex }),
+      });
+      const att = await r.json();
+      if (i === 0) params.set('expiry', String(att.expiry));
+      params.set(`i${i}`, att.identity);
+      params.set(`a${i}`, att.attestation);
+    }
+    sessionStorage.setItem('zcard-claim-pending', JSON.stringify({ frag, appSk: hex(app.sk), pk: app.pkHex }));
+    return params.toString();
+  }, frag);
+  await claim.goto(`/c#${ret}`);
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  expect(new URL(claim.url()).hash).toBe(`#${frag}`); // the attestations are gone from the address bar
+  await claim.locator('#copy-gift').click();
+  expect(giftSecret(await clipboard(claim)).hex).toBe(card.secret);
+  expect(problems).toEqual([]);
+});
+
+// ---- Send by message (bearer mode) ----
+
+/** Parses a gift link with packages/card's WASM, loaded the way the pages load it. */
+async function wasmParse(page, link) {
+  return page.evaluate(async (l) => {
+    const m = await import('/lib/card/zcard.js');
+    await m.default({ module_or_path: '/lib/card/zcard_bg.wasm' });
+    const c = m.parseLink(l);
+    return { secretHex: c.secretHex, n: c.n, height: c.height, address: c.address };
+  }, link);
+}
+
+test('Send by message (default): card made in the browser, plain gift.zodl.com link, no X lookup, key service or sign-in', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const api = [];
+  page.on('request', (r) => {
+    const p = new URL(r.url()).pathname;
+    if (p.startsWith('/api/')) api.push(p);
+  });
+  await page.goto('/s');
+  await expect(page.locator('#mode-bearer')).toBeChecked();
+  await expect(page.locator('#x-fields')).toBeHidden();
+  await page.locator('#amount').fill('0.05');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#make').click();
+  await waitMade(page, '#bearer-result');
+  await expect(page.locator('#result')).toBeHidden();
+  await expect(page.locator('#bearer-warning')).toHaveText('Anyone who sees this link can take the money — send it privately, never in a public post.');
+  await expect(page.locator('#bearer-result')).toContainText('The recipient pastes it into Zodl → Redeem Gift Card');
+  await expect(page.locator('#bearer-result .made-by')).toContainText('Your browser made the card key');
+
+  const link = await page.locator('#bearer-link').inputValue();
+  expect(link).toMatch(/^https:\/\/gift\.zodl\.com\/#v=1&key=zgifttest1[02-9ac-hj-np-z]+&height=\d+&amount=0\.05$/);
+  await page.locator('#copy-link').click();
+  expect(await clipboard(page)).toBe(link);
+  const scure = giftSecret(link, 't'); // 32 bytes, HRP zgifttest, decoded independently of packages/card
+  const parsed = await wasmParse(page, link);
+  expect(parsed.secretHex).toBe(scure.hex);
+  expect(parsed.n).toBe('t');
+  expect(String(parsed.height)).toBe(scure.height);
+  await expect(page.locator('#bearer-address')).toHaveText(parsed.address);
+  await expect(page.locator('#bearer-result .fund-amount')).toHaveText('0.0501');
+  await page.locator('#copy-bearer-address').click();
+  expect(await clipboard(page)).toBe(parsed.address);
+  // The share button exists only where the browser has a share sheet.
+  expect(await page.locator('#share-link').isVisible()).toBe(await page.evaluate(() => typeof navigator.share === 'function'));
+
+  // Regtest: the key's HRP follows the network.
+  await page.locator('details summary').click();
+  await page.locator('#network').selectOption('r');
+  await page.locator('#make').click();
+  await waitMade(page, '#bearer-result');
+  const reg = await page.locator('#bearer-link').inputValue();
+  expect(reg).not.toBe(link);
+  const regSecret = giftSecret(reg, 'r');
+  expect((await wasmParse(page, reg)).secretHex).toBe(regSecret.hex);
+
+  expect(api.filter((p) => !['/api/config', '/api/dev/tip'].includes(p))).toEqual([]);
+  expect(problems).toEqual([]);
+});
+
+test('Send by message: native share sheet gets the link; switching modes hides the other result', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.addInitScript(() => {
+    window.__shared = [];
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async (d) => void window.__shared.push(d) });
+  });
+  await page.goto('/s');
+  await page.locator('#amount').fill('0.2');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#make').click();
+  await waitMade(page, '#bearer-result');
+  await expect(page.locator('#share-link')).toBeVisible();
+  await page.locator('#share-link').click();
+  const shared = await page.evaluate(() => window.__shared);
+  expect(shared).toHaveLength(1);
+  expect(shared[0].url).toBe(await page.locator('#bearer-link').inputValue());
+  expect(shared[0].text).toContain('Redeem Gift Card');
+  expect(shared[0].text).not.toContain('http');
+
+  await page.locator('#mode-x').check();
+  await expect(page.locator('#bearer-result')).toBeHidden();
+  await expect(page.locator('#x-fields')).toBeVisible();
+  // Post mode without a recipient: refused with a message, and waitMade fails fast on it.
+  await page.locator('#make').click();
+  await expect(waitMade(page)).rejects.toThrow('send form error: Enter who gets it');
+  expect(problems).toEqual([]);
+});

@@ -1,0 +1,17 @@
+{
+  "name": "zcard",
+  "type": "module",
+  "description": "ZIP 324 (PR #1460) payment-link cards: secret, zgift key, Orchard-only card address, gift.zodl.com link",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "files": [
+    "zcard_bg.wasm",
+    "zcard.js",
+    "zcard.d.ts"
+  ],
+  "main": "zcard.js",
+  "types": "zcard.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
