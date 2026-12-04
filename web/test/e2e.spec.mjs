@@ -206,7 +206,10 @@ test('pages ship the strict CSP header; a damaged link is refused', async ({ pag
     const html = await (await request.get(p)).text();
     expect(html).not.toMatch(/<script(?![^>]*\ssrc="\/)/); // no inline script
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline handlers
-    expect(html).not.toMatch(/src="https?:|href="https?:/); // nothing from another origin
+    expect(html).not.toMatch(/src="https?:|<link[^>]+href="https?:/); // nothing LOADED from another origin
+    // Links that only navigate away (e.g. to the source on GitHub) are fine: they must not pass a referrer or keep a
+    // handle on this page (the card key sits in this page's URL fragment).
+    for (const a of html.match(/<a\s[^>]*href="https?:[^>]*>/g) || []) expect(a).toMatch(/rel="noopener noreferrer"/);
   }
   await page.goto('/c#v=1&n=t&h=5');
   await expect(page.locator('#bad-link')).toContainText('damaged or incomplete');

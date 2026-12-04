@@ -29,7 +29,7 @@ Test results below: clean-state rerun by an independent verifier on 2026-12-04 a
 ## What blocks real use
 
 1. **NEAR CKD: sign-off, then mainnet.** Wired and proven on NEAR testnet (`docs/NEAR.md`). Still open: near/mpc maintainers confirm CKD-as-IBE is sound (project rule: no mainnet before); the claim page calling the gate instead of the mock key service; the attestor signing the 144-byte app key; who pays NEAR gas; locking the gate.
-2. **X developer app.** Without one there is no real "Sign in with X" (attestor real mode) and no bot account token.
+2. ~~**X developer app.**~~ Corrected 2026-12-04: Ryan's X developer account exists, with prepaid credits. Still needed for the product: Without one there is no real "Sign in with X" (attestor real mode) and no bot account token.
    Both are tested only against fakes.
 3. ~~**Zebra regtest proof.**~~ Done 2026-12-04 (`tests/regtest/run.sh`). Still open: the same on public testnet, and a claim through the real Zodl app.
 4. **Hosting.** A domain for the pages (static, strict CSP, same-origin `/api/*` routes), and a host for the attestor
