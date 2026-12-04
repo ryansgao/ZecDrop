@@ -1,0 +1,14 @@
+# One image per Node service (services/attestor, services/relayer). Build from the repo root:
+#   docker build -f deploy/Dockerfile.service --build-arg SERVICE=attestor .
+FROM node:24-slim
+ARG SERVICE
+WORKDIR /app/services/${SERVICE}
+COPY services/${SERVICE}/package.json services/${SERVICE}/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+COPY services/${SERVICE}/src ./src
+COPY services/${SERVICE}/bin ./bin
+# /data: the attestor's key volume (a new named volume takes this owner, so the node user can write it).
+RUN mkdir -p /data && chown node:node /data
+ENV NODE_ENV=production SERVICE=${SERVICE}
+USER node
+CMD ["sh", "-c", "exec node bin/${SERVICE}.mjs"]

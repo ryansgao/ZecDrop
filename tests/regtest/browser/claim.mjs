@@ -9,6 +9,8 @@
 // for confirmations as blocks are mined (this script mines them through the regtest harness: one block, then nine
 // more). Fails on any CSP violation, page error or request that leaves the page's origin. Prints one JSON line per
 // check ({"step","ok","detail"}) and a final {"result": {oldLink, newLink, txid}}.
+// With --live (a public chain, e.g. testnet through passnote.ships.sh) nothing is mined: the script waits for real blocks
+// (25 s each) up to --confirm-timeout-ms (default 15 min).
 // With --expect-error <text> the flow must instead stop with a page error containing <text> (e.g. a card that was
 // already claimed), and nothing is broadcast.
 // Needs web/node_modules (npm install in web/) and Chromium (CHROMIUM_PATH, default /usr/bin/chromium).
@@ -30,6 +32,8 @@ const action = arg('--action', 'pass');
 const to = arg('--to');
 const expectError = arg('--expect-error');
 const proveTimeout = Number(arg('--prove-timeout-ms', 600_000));
+const live = process.argv.includes('--live');
+const confirmTimeout = Number(arg('--confirm-timeout-ms', live ? 900_000 : 60_000));
 const report = (step, ok, detail = {}) => console.log(JSON.stringify({ step, ok, detail }));
 
 function mine(n) {
@@ -104,8 +108,8 @@ async function main() {
       const shown = await page.locator('#new-link').inputValue();
       const hereLink = (await page.locator('#new-here-link').textContent()).trim();
       const proving = await page.locator('#tx').isVisible();
-      report('new card link is on screen before the money moves (gift.zodl.com, regtest key)',
-        !proving && newLink === shown && /^https:\/\/gift\.zodl\.com\/#v=1&key=zgiftregtest1[a-z0-9]+&height=[0-9]+&amount=[0-9.]+$/.test(newLink) &&
+      report(`new card link is on screen before the money moves (gift.zodl.com, ${live ? 'testnet' : 'regtest'} key)`,
+        !proving && newLink === shown && (live ? /^https:\/\/gift\.zodl\.com\/#v=1&key=zgifttest1[a-z0-9]+&height=[0-9]+&amount=[0-9.]+$/ : /^https:\/\/gift\.zodl\.com\/#v=1&key=zgiftregtest1[a-z0-9]+&height=[0-9]+&amount=[0-9.]+$/).test(newLink) &&
           hereLink === `${origin}/c#${newLink.split('#')[1]}` && newLink !== oldLink,
         { newLinkAmount: new URL(newLink.replace('#', '?')).searchParams.get('amount'), balance: (await page.locator('#here-balance').textContent()).trim() });
     } else if (action === 'send') {
@@ -127,13 +131,13 @@ async function main() {
       { txid, steps: states, seconds: Math.round((Date.now() - t0) / 1000), wasmMemoryMb: Number(await page.locator('#tx').getAttribute('data-wasm-mb')),
         grpcWebRequests: grpcWeb, line: (await page.locator('#tx-line').textContent()).trim() });
 
-    const tip1 = mine(1);
-    await page.locator('#confirmations[data-n="1"]').waitFor({ timeout: 60_000 });
+    const tip1 = live ? null : mine(1);
+    await page.locator('#confirmations:not([data-n="0"])[data-n]').waitFor({ timeout: confirmTimeout });
     report('page shows the first confirmation after one block is mined', true, {
       tip: tip1, text: (await page.locator('#confirmations').textContent()).trim(),
     });
-    const tip10 = mine(9);
-    await page.locator('#step-confirm[data-state="done"]').waitFor({ timeout: 60_000 });
+    const tip10 = live ? null : mine(9);
+    await page.locator('#step-confirm[data-state="done"]').waitFor({ timeout: confirmTimeout });
     report('page shows 10 confirmations and says it is done', /Done/.test(await page.locator('#confirmations').textContent()), {
       tip: tip10, text: (await page.locator('#confirmations').textContent()).trim(),
     });

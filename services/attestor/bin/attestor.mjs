@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Env: ATTESTOR_MODE (mock|real, REQUIRED: no default; mock only on a loopback ATTESTOR_HOST),
-//      ATTESTOR_PORT (8787), ATTESTOR_HOST (127.0.0.1), ATTESTOR_KEY_PATH (./.dev-data/attestor-key.json),
+//      ATTESTOR_PORT (8787), ATTESTOR_HOST (127.0.0.1; real mode in a container: 0.0.0.0),
+//      ATTESTOR_KEY_PATH (./.dev-data/attestor-key.json; created on first start, put it on a persistent volume),
 //      ALLOWED_ORIGINS (comma list, default *), TRUSTED_PROXY (comma list of proxy IPs; X-Forwarded-For is read only
 //      from these peers, default none)
 //      Handle lookup (enables GET /lookup?handle=): X_BEARER_TOKEN (the product's own X app, app-only), X_LOOKUP_CAP_USD (default 2/month)
@@ -38,7 +39,8 @@ const oauth = env.X_CLIENT_ID
     }
   : null;
 if (oauth && !oauth.redirectUri) fail('OAUTH_REDIRECT_URI is required when X_CLIENT_ID is set');
-if (mode === 'real' && !oauth) console.error('warning: real mode without X_CLIENT_ID cannot attest anyone (POST /attest is mock-only)');
+if (mode === 'real' && !oauth)
+  console.error('warning: real mode without X_CLIENT_ID cannot attest anyone (POST /attest is mock-only); /pubkey, /health, /lookup still serve');
 const lookup = env.X_BEARER_TOKEN
   ? createLookup({ bearer: env.X_BEARER_TOKEN, capUsdPerMonth: Number(env.X_LOOKUP_CAP_USD ?? 2) })
   : null;
@@ -54,3 +56,5 @@ const a = createAttestor({
 const srv = a.server();
 srv.on('error', (e) => fail(String(e.message || e)));
 srv.listen(port, host, () => console.log(`attestor (${mode}) on http://${host}:${srv.address().port}  pubkey=${a.pubkey}`));
+// As PID 1 in a container node has no default SIGTERM handler; close and exit so `docker stop` does not wait 10 s.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => srv.close(() => process.exit(0)).closeAllConnections());

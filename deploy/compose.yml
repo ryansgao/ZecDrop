@@ -1,0 +1,71 @@
+# Passnote API host: an Envoy front (127.0.0.1:8820 on the server; a tunnel publishes it) + attestor + relayer.
+# Run from the repo root: docker compose -f deploy/compose.yml -p passnote up -d --build
+# Secrets live in deploy/.env and deploy/secrets/ on the server (never committed). See deploy/README.md.
+x-locked: &locked
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  pids_limit: 512
+  read_only: true
+  tmpfs: [/tmp]
+services:
+  front:
+    <<: *locked
+    image: envoyproxy/envoy:v1.40.2
+    # Skip the image's entrypoint (it chowns stdout as root, which cap_drop forbids) and run as its envoy user.
+    entrypoint: ["envoy"]
+    user: "101:101"
+    command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "warn"]
+    ports: ["127.0.0.1:8820:8080"]
+    volumes:
+      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ./config.json:/etc/envoy/config.json:ro
+    # A fixed address, so the services can trust X-Forwarded-For from this peer only (TRUSTED_PROXY).
+    networks: { api: { ipv4_address: 172.30.82.10 } }
+    depends_on: [attestor, relayer]
+
+  # X sign-in -> signed attestation. Its Ed25519 key is created on first start in the volume; the gate must be told it
+  # (deploy/README.md, step 4). Real mode only: the mock attestor refuses a non-loopback bind.
+  attestor:
+    <<: *locked
+    build: { context: .., dockerfile: deploy/Dockerfile.service, args: { SERVICE: attestor } }
+    environment:
+      ATTESTOR_MODE: real
+      ATTESTOR_HOST: 0.0.0.0
+      ATTESTOR_PORT: "8787"
+      ATTESTOR_KEY_PATH: /data/attestor-key.json
+      TRUSTED_PROXY: 172.30.82.10
+      ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in deploy/.env}
+      X_CLIENT_ID: ${X_CLIENT_ID:-}   # empty: the attestor still starts; /oauth/* answers 501 until set
+      X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
+      OAUTH_REDIRECT_URI: ${PUBLIC_ORIGIN}/api/attestor/oauth/callback
+      OAUTH_RETURN_ORIGINS: ${PUBLIC_ORIGIN}
+      X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
+    volumes:
+      - attestor-data:/data
+    networks: { api: { ipv4_address: 172.30.82.11 } }
+
+  # Sends gate.claim on NEAR testnet and pays its gas, with a function-call key that can only call the gate's claim.
+  relayer:
+    <<: *locked
+    build: { context: .., dockerfile: deploy/Dockerfile.service, args: { SERVICE: relayer } }
+    environment:
+      RELAYER_BACKEND: near
+      RELAYER_HOST: 0.0.0.0
+      RELAYER_PORT: "8789"
+      TRUSTED_PROXY: 172.30.82.10
+      GATE_ACCOUNT_ID: zcard-gate-fd10ef.testnet
+      RELAYER_ACCOUNT_ID: ${RELAYER_ACCOUNT_ID:?set RELAYER_ACCOUNT_ID in deploy/.env}
+      RELAYER_KEY_PATH: /run/secrets/relayer-key.json
+      RELAYER_DAILY_CAP: ${RELAYER_DAILY_CAP:-300}
+      NEAR_RPC_URL: ${NEAR_RPC_URL:-https://rpc.testnet.fastnear.com,https://near-testnet.drpc.org}
+    volumes:
+      - ./secrets/relayer-key.json:/run/secrets/relayer-key.json:ro
+    networks: { api: { ipv4_address: 172.30.82.12 } }
+
+volumes:
+  attestor-data:
+
+networks:
+  api:
+    ipam: { config: [{ subnet: 172.30.82.0/24 }] }

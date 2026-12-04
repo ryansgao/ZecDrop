@@ -120,7 +120,12 @@ d = msk·Q                                       # what request_app_private_key 
 
 Everything in `Q` is public, so the sender's browser computes it offline; no NEAR call at seal time. `GATE`, the domain
 id and `MPK` are fixed constants of FORMAT v1 per network; changing any of them strands every card sealed before, so
-it needs a `v` bump. Not chosen yet: `GATE` (no gate contract deployed) and the domain (2 or 6: ask the maintainers).
+it needs a `v` bump. ~~Not chosen yet: `GATE` (no gate contract deployed) and the domain (2 or 6: ask the
+maintainers).~~ **Testnet, provisional (2026-12-04):** `GATE = zcard-gate-fd10ef.testnet`, domain **2** (MPK in the
+table above), pinned in `web/js/near-constants.js` (its MPK checked against `packages/seal` `NEAR_CKD` by a test). The send page seals every testnet
+card to them from now on, so changing either strands those cards. They stay provisional until the near/mpc
+maintainers answer (domain 2 or 6, and whether this use is sound). Mainnet has no `GATE`; mainnet sealed cards are
+refused.
 
 **Per-card identities are possible.** `derivation_path` is a free string chosen per call, it goes into `app_id`, and
 `app_id` goes into `H`; upstream asserts that two paths give two app ids (crypto-types `ckd.rs` test at L125-136).
@@ -130,12 +135,20 @@ design holds as written.
 **Checked locally (2026-12-04).** With @noble/curves 2.4.0 (the seal's pinned library) all 4 upstream vectors in
 `crates/threshold-signatures/tests/vectors/ckd_test_vectors.json` reproduce: `H` from `pk || app_id`, `d = C − a·Y`,
 the pairing check and the HKDF output. Our SHA3 `app_id` reproduces the first entry of upstream's
-`derive_app_id__has_not_changed` snapshot (`b8177b00…`). Not yet checked: a live testnet response.
+`derive_app_id__has_not_changed` snapshot (`b8177b00…`). ~~Not yet checked: a live testnet response.~~ Checked live
+2026-12-04 against the testnet gate, from a script and through the relayer (`docs/NEAR.md`, transactions table); the
+responses are kept as `packages/seal/test/vectors/near-testnet-e2e.json`.
 
 **What must hold, and what the near/mpc maintainers must confirm before mainnet:**
 
 - Only `GATE` can obtain `d` for our identities (predecessor binding). So `GATE` must be locked: no full-access key and
   no upgrade path, or whoever holds them can extract every card's `d`.
+- The gate's one owner method, `set_attestor_public_key`, is `#[private]`: it runs only when the predecessor is `GATE`
+  itself, which takes a transaction signed with an access key of `GATE` (a full-access key, or a function-call key on
+  `GATE` that names this method; the relayer's key is limited to `claim` and lives on another account). It exists so the testnet gate can take a new attestor key
+  without changing `GATE`, which would strand every card sealed to it. On a locked gate nobody can call it, so the
+  attestor key set before locking is final. Every change is logged on chain (`attestor_public_key changed from … to …`).
+  Signer, domain and network have no setter at all.
 - Any NEAR account can obtain `d` for its own app ids. In IBE terms that is an extraction oracle on other identities,
   which Boneh–Franklin security allows (random oracle + BDH); confirm that using CKD output as an IBE private key, with
   `e(Q, MPK)^r` computed by outsiders, is a use they consider sound.
@@ -179,6 +192,16 @@ All binary values in JSON are lowercase hex.
   `request_app_private_key({ request: { derivation_path: identity, app_public_key: { AppPublicKeyPV: { pk1, pk2 } },
   domain_id } })` on `v1.signer` (mainnet) or `v1.signer-prod.testnet` with 1 yoctoNEAR and at least 15 Tgas, and returns `{ big_y, big_c }`. The page computes
   `d = C − a·Y` and continues as above (section 3.1). The release blob is not used on that path.
+- **Relayer** (`services/relayer`): the page does not hold NEAR or sign transactions. It sends
+  `POST /claim { identity, expiry, attestation, app_public_key }` (the gate's `claim` arguments, `expiry` an integer,
+  the rest lowercase hex) and gets `{ big_y, big_c, tx }` (`bls12381g1:` strings and the NEAR transaction hash). The
+  relayer repeats the gate's checks before it spends gas, sends `claim` with 300 Tgas from a function-call key limited
+  to the gate's `claim`, and waits for the final outcome. Errors are `{ error }` with the gate's refusals as stable
+  codes (`attestation_expired`, `bad_attestation`, …; list in its README). The relayer sends one
+  `(identity, expiry, app_public_key)` at most once: a repeat of a body (anyone can copy one from the chain) gets the
+  first reply and sends no transaction. `GATE` and `MPK` are never taken from the
+  relayer or any server: they are pinned constants of the page (`web/js/near-constants.js`); only the local dev server
+  can substitute its mock relayer's values.
 
 ## 5. Attestor interface
 

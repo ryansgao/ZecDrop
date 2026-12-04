@@ -1,11 +1,12 @@
 // Send page (/s). Two modes:
 //  - "Send by message" (bearer, the default for private channels): makes the card in this browser and hands back the
 //    plain https://gift.zodl.com/#… link. Anyone holding it can claim. No X lookup, no key service, no sign-in.
-//  - "Post to @handle" (x): makes the card, seals two envelopes (recipient, sender) with packages/seal and the key
-//    service's MPK, and hands back the sealed link to post, the card address to fund, and an optional backup.
+//  - "Post to @handle" (x): makes the card, seals two envelopes (recipient, sender) with packages/seal, and hands back
+//    the sealed link to post, the card address to fund, and an optional backup. Testnet (t) seals to the NEAR key
+//    network with the pinned GATE and MPK (js/near-constants.js, FORMAT-v1 §3.1); regtest (r) to the mock key service's MPK.
 // Design: docs/design.html sections 2 and 2b. Format: docs/FORMAT-v1.md sections 1-3 and 6.
 import { buildSealedLink, sealCard } from '/lib/seal.browser.js';
-import { $, copyText, flash, getJSON, loadCardModule, loadConfig, setText, show } from './common.js';
+import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, setText, show } from './common.js';
 import {
   accountName, aboveDust, safeBirthdayHeight, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
   normHandle, normXId, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor,
@@ -229,11 +230,14 @@ async function makeSealed() {
   }
 
   $('make').textContent = 'Making card…';
-  const { mpk } = await getJSON('/api/keyservice/mpk');
+  // t: NEAR CKD, sealed offline with the pinned GATE + MPK (no request). r: the mock key service's MPK.
+  const kn = keyNetwork(network, config);
+  const mpk = kn.kind === 'near' ? kn.mpk : (await getJSON('/api/keyservice/mpk')).mpk;
+  const opts = kn.kind === 'near' ? { hashToG1: kn.hashToG1 } : {};
   const card = await newCard(f);
   const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
-  const r = sealCard(secret, rec.id, network, mpk);
-  const s = senderId ? sealCard(secret, senderId, network, mpk) : null;
+  const r = sealCard(secret, rec.id, network, mpk, opts);
+  const s = senderId ? sealCard(secret, senderId, network, mpk, opts) : null;
   secret.fill(0);
 
   const fromDisplay = senderId ? normHandle(state.reclaim.handle) || senderId : null;
@@ -250,6 +254,9 @@ async function makeSealed() {
   setText('address', card.address);
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(amount)));
   madeBy();
+  setText('sealed-to', kn.kind === 'keyservice' ? 'Sealed with the regtest key service (dev only).'
+    : kn.dev ? `Sealed to the dev key network (gate ${kn.gate}), not NEAR testnet: dev only.`
+    : `Sealed to the NEAR testnet key network (gate ${kn.gate}).`);
   show('result', true);
   $('result').dataset.ready = '1';
   $('post').focus();

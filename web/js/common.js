@@ -1,5 +1,9 @@
 // Browser-side plumbing for both pages: config, service calls, the card module, clipboard, small DOM helpers.
 // Everything is served from our own origin (CSP connect-src 'self'): the services sit behind /api/ on the same host.
+import { nearHashToG1 } from '/lib/seal.browser.js';
+import { DEV_SERVER } from './dev-flag.js';
+import { NEAR_SEAL } from './near-constants.js';
+import { keyNetworkFor } from './util.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -22,6 +26,16 @@ export async function loadConfig() {
   } catch {
     return def;
   }
+}
+
+/**
+ * The key network for a sealed card of `network` (FORMAT-v1 §3): NEAR CKD for t (and m, not set up yet) with the
+ * pinned GATE and MPK and the seal's `hashToG1` for them, or the mock key service for r. Only the dev server can swap
+ * GATE/MPK for its mock relayer's (js/dev-flag.js; util.js keyNetworkFor).
+ */
+export function keyNetwork(network, config) {
+  const k = keyNetworkFor(network, { pinned: NEAR_SEAL, devNear: config.devNear, devServer: DEV_SERVER });
+  return k.kind === 'near' ? { ...k, hashToG1: nearHashToG1(k.mpk, k.gate) } : k;
 }
 
 export async function getJSON(url) {

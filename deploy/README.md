@@ -1,0 +1,66 @@
+# deploy/ — the Passnote API host (testnet)
+
+Three containers behind one loopback port. The static pages (`web/`, `npm run build`) are served elsewhere at
+`PUBLIC_ORIGIN`; that host forwards `/api/*` and `/health` to `127.0.0.1:8820` here, so the pages stay same-origin
+(`connect-src 'self'`).
+
+| Service | Image | Serves | State |
+|---|---|---|---|
+| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods), `/api/attestor/*`, `/api/near/*`, `/health`; anything else 404 | none |
+| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only | Ed25519 key in the `attestor-data` volume, created on first start |
+| `relayer` | `Dockerfile.service`, `SERVICE=relayer` | `POST /claim` → `gate.claim` on NEAR testnet (`zcard-gate-fd10ef.testnet`), pays the gas | none; reads its NEAR key from `secrets/relayer-key.json` |
+
+All three run read-only, with no capabilities, as a non-root user. They share the `api` network (`172.30.82.0/24`):
+Envoy has the fixed address `172.30.82.10`, and the services read `X-Forwarded-For` only from that peer
+(`TRUSTED_PROXY`). If that subnet collides with one on the server, change the subnet and all four addresses in
+`compose.yml` together.
+
+## Files on the server (never committed; `deploy/.gitignore`)
+
+`deploy/.env`:
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `PUBLIC_ORIGIN` | yes | where the pages are served, e.g. `https://passnote.ships.sh`. The X app's callback must be `${PUBLIC_ORIGIN}/api/attestor/oauth/callback` |
+| `X_CLIENT_ID` | for sign-in | the X app's OAuth 2.0 client id. Empty: the stack runs, but `/api/attestor/oauth/*` answers 501, so no sealed card can be opened |
+| `X_CLIENT_SECRET` | no | only for a confidential X client |
+| `X_BEARER_TOKEN` | no | enables `/api/attestor/lookup?handle=` (app-only token) |
+| `RELAYER_ACCOUNT_ID` | yes | the NEAR account that signs claims and pays gas, e.g. `zcard-claim-fd10ef.testnet` |
+| `RELAYER_DAILY_CAP` | no | claims per 24 h, default 300 |
+| `NEAR_RPC_URL` | no | comma list, default FastNEAR then dRPC (testnet) |
+
+`deploy/secrets/relayer-key.json`: the relayer's **function-call** key (the relayer refuses a full-access key).
+
+## First deploy
+
+Run from the repo root.
+
+1. **Relayer key.** `node services/relayer/scripts/new-key.mjs deploy/secrets/relayer-key.json` prints the public key.
+   Then, from a machine that holds the relayer account's full-access key,
+   `CLAIMER=<RELAYER_ACCOUNT_ID> contracts/gate/scripts/add-relayer-key.sh <public key> [allowance NEAR]` adds it as a
+   key that can only call the gate's `claim`. Make the file readable by the container's `node` user (uid 1000) and no
+   one else; this form works with rootful and rootless Docker alike:
+   `docker run --rm -v "$PWD/deploy/secrets:/s" node:24-slim sh -c 'chown 1000:1000 /s/relayer-key.json && chmod 600 /s/relayer-key.json'`
+2. **`.env`** as above.
+3. **Start.** `docker compose -f deploy/compose.yml -p passnote up -d --build`
+4. **Tell the gate the attestor's key.** The live gate still holds the *test* attestor key, so until this step every
+   real claim is refused with `401 bad_attestation`. Read the deployed key:
+   `curl -s http://127.0.0.1:8820/api/attestor/pubkey` (`{ "pubkey": "<64 hex>" }`). Then, from the machine that
+   holds the gate account's credentials (`contracts/gate/.near-credentials`), run
+   `contracts/gate/scripts/set-attestor-key.sh <pubkey>`. The relayer picks the new key up within 5 minutes, or at the
+   first claim whose signature check fails. The gate account, and so every sealed card, stays the same.
+   Keep the `attestor-data` volume: a new attestor key means running this step again.
+5. **Check.** `curl -s http://127.0.0.1:8820/health`, `.../api/attestor/health` (`"mode":"real"`),
+   `.../api/near/health` and `.../api/near/config` (the gate, `v1.signer-prod.testnet`, domain 2, and the attestor key
+   from step 4).
+
+## Updating
+
+`docker compose -f deploy/compose.yml -p passnote up -d --build` rebuilds from the working tree. Limits in the
+attestor and relayer are in memory and reset on restart.
+
+## Checked
+
+2026-12-04: `docker compose config` with a sample `.env`; the attestor (real mode) and the relayer (NEAR backend,
+function-call key, live testnet gate) started in containers with the same lock-down settings, answered
+`/health` and `/config`, and stopped on SIGTERM in under a second. Not yet run as a whole stack on the server.

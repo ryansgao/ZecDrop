@@ -2,7 +2,9 @@
 
 Stands in for the NEAR gate contract calling `v1.signer` CKD (FORMAT-v1 §4). It holds a master secret `msk` in a local
 file and releases `d = msk·Q`, `Q = H_G1(identity)`, sealed to the claim page's one-time X25519 key, only for an identity
-the attestor signed. Plain Node 24 ESM, `node:http`, @noble/curves + @noble/ciphers + @noble/hashes 2.4.0 (pinned).
+the attestor signed. **Regtest ("r") cards only:** testnet cards are opened through the NEAR gate (the claim relayer,
+`services/relayer`, with its mock backend offline), and the attestor now signs a 144-byte CKD app key for "t"/"m", which
+this service's X25519 `/release` does not take. Plain Node 24 ESM, `node:http`, @noble/curves + @noble/ciphers + @noble/hashes 2.4.0 (pinned).
 
 ```
 npm install
@@ -16,7 +18,7 @@ The e2e test imports `../attestor/src`, so run `npm install` in `services/attest
 
 | Works | Mocked / not done |
 |---|---|
-| `GET /mpk`, `POST /release` with Ed25519 attestation check, expiry check (and a 600 s max lifetime), per-identity rate limit (10/h, counted only after a valid attestation) and per-IP limit (60/min), 16 KiB body cap, CORS | `msk` is one scalar in `.dev-data/msk.json` (0600). NEAR has no msk anywhere; its `H_G1` mapping is not pinned yet (FORMAT-v1 §3 says week 0) |
+| `GET /mpk`, `POST /release` with Ed25519 attestation check, expiry check (and a 600 s max lifetime), per-identity rate limit (10/h, counted only after a valid attestation) and per-IP limit (60/min), 16 KiB body cap, CORS | `msk` is one scalar in `.dev-data/msk.json` (0600). NEAR has no msk anywhere, and its `H_G1` mapping (FORMAT-v1 §3.1) is not this service's: regtest only |
 | `d` sealed to `app_pk` (construction below), small-order `app_pk` rejected | Rate limits are in memory (reset on restart) |
 | `ATTESTOR_MODE` (`mock`/`real`, required, must match the attestor): only that mode's attestation tag verifies | |
 | `TRUSTED_PROXY=<ip>[,<ip>]`: `X-Forwarded-For` (rightmost entry) used for the per-IP limit only when the TCP peer is one of these; default none | |

@@ -7,35 +7,70 @@ Static pages, strict CSP, no third-party script (FORMAT-v1 sections 1–5; desig
 
 ```bash
 npm install                 # @playwright/test 1.65.2 + @scure/base 2.4.0, local only
-npm test                    # 18 unit tests (node:test) + 15 end-to-end tests (Playwright, system Chromium), ~15 s
-node dev-server.mjs         # starts services/dev.mjs (mock attestor + key service) and serves http://127.0.0.1:8790
+npm test                    # 23 unit tests (node:test) + 21 end-to-end tests (Playwright, system Chromium), ~60 s
+node dev-server.mjs         # starts services/dev.mjs (mock attestor + mock relayer + key service), serves http://127.0.0.1:8790
 LIGHTWALLETD_URL=http://127.0.0.1:<port> node dev-server.mjs   # also claim in the browser (gRPC-web server)
 npm run build               # static deploy in dist/ (pages + seal bundle + card WASM + _headers/_redirects)
 ```
 
-Needs `npm install` in `services/attestor` and `services/keyservice` first. Chromium: `/usr/bin/chromium`
+Needs `npm install` in `services/attestor`, `services/keyservice` and `services/relayer` first. Chromium: `/usr/bin/chromium`
 (override with `CHROMIUM_PATH`). E2E port 18790 (`E2E_PORT`; set another when something else holds it).
 From a clean checkout (no `packages/card/target/release/zcard`), `/api/config` reports `devCardCli: false` and the
 CLI-fallback test is skipped with that reason. A send-form error fails an end-to-end test at once with the page's message.
+
+## Deploying `dist/`
+
+`npm run build` writes the static site. The host serves it with the `_headers` / `_redirects` rules (or the same
+CSP header and `/s` → `send.html`, `/c` → `claim.html`) and routes, on the same origin:
+
+| Path | To | Needed for |
+|---|---|---|
+| `/api/config` | a static JSON file (below) | both pages (without it they use the defaults below) |
+| `/api/attestor/*` | `services/attestor` (real mode) | X sign-in on `/c`; `lookup` on `/s` |
+| `/api/near/*` | `services/relayer` (`RELAYER_BACKEND=near`) | opening testnet sealed cards |
+| `/api/lightwalletd/*` | a gRPC-web light-wallet server | "claim it right here" |
+| `/api/keyservice/*` | `services/keyservice` | regtest sealed cards only; not deployed for testnet |
+
+**Production `/api/config`**, served as a static file, exactly these fields:
+
+```json
+{"mode":"real","network":"t","lightwalletd":true,"lookup":true}
+```
+
+| Field | Meaning | Default when absent |
+|---|---|---|
+| `mode` | `"real"`: the X sign-in button goes to `/api/attestor/oauth/start`. `"mock"` shows the dev banner and the mock sign-in box: never in production | `"real"` |
+| `network` | the send page's preselected network (`"t"`) | `"t"` |
+| `lightwalletd` | `true` when `/api/lightwalletd/*` is routed; `false` turns "claim it right here" off with a reason | `true` |
+| `lookup` | `true` when the attestor has `X_BEARER_TOKEN`, so `/s` resolves `@handle` through `/api/attestor/lookup`; otherwise only numeric X ids are accepted | `false` |
+
+Leave out every dev field (`devCardCli`, `devResolver`, `devTip`, `devNear`, `confirmPollMs`). `devNear` would be
+ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and MPK always come from
+`js/near-constants.js`.
 
 ## What works
 
 | Part | State |
 |---|---|
-| `send.html` (/s) | A mode switch. **Send by message** (the default; for DMs, iMessage, Signal): makes the card in this browser with the card WASM and shows the plain `https://gift.zodl.com/#v=1&key=…&height=…[&amount=…]` link with **Copy link**, **Share…** (the native share sheet, only where `navigator.share` exists), the card address to fund and the amount to send, the warning "Anyone who sees this link can take the money — send it privately, never in a public post", and "the recipient pastes it into Zodl → Redeem Gift Card". No X lookup, no key service, no sign-in: the only API calls are `/api/config` and the dev tip. **Post to @handle** (opens by default from a bot link `#to=&a=&from=`): takes a typed numeric X id (or `@handle` through the mock resolver). Each value is shown and editable before "Make card"; bad values are refused, never repaired. Makes the card, seals a recipient and a sender envelope with the seal bundle and `GET /mpk`, builds the sealed link. Then, in the phone order from design 2b: **Post to @handle** (X compose intent), **Copy card address** with the amount to send (face value + 0.0001 ZEC fee reserve), optional **Copy reclaim backup** (the unsealed gift.zodl.com link, with a warning). |
+| `send.html` (/s) | A mode switch. **Send by message** (the default; for DMs, iMessage, Signal): makes the card in this browser with the card WASM and shows the plain `https://gift.zodl.com/#v=1&key=…&height=…[&amount=…]` link with **Copy link**, **Share…** (the native share sheet, only where `navigator.share` exists), the card address to fund and the amount to send, the warning "Anyone who sees this link can take the money — send it privately, never in a public post", and "the recipient pastes it into Zodl → Redeem Gift Card". No X lookup, no key service, no sign-in: the only API calls are `/api/config` and the dev tip. **Post to @handle** (opens by default from a bot link `#to=&a=&from=`): takes a typed numeric X id (or `@handle` through the mock resolver). Each value is shown and editable before "Make card"; bad values are refused, never repaired. Makes the card, seals a recipient and a sender envelope with the seal bundle, builds the sealed link. **Testnet (`t`) seals to NEAR CKD**: `nearHashToG1(MPK, GATE)` with the pinned constants in `js/near-constants.js` (gate `zcard-gate-fd10ef.testnet`, domain 2 of `v1.signer-prod.testnet`), offline, no request; a line under the result says which key network it was sealed to. Regtest (`r`) seals with the mock key service's `GET /api/keyservice/mpk`. Mainnet is refused (no gate yet). Then, in the phone order from design 2b: **Post to @handle** (X compose intent), **Copy card address** with the amount to send (face value + 0.0001 ZEC fee reserve), optional **Copy reclaim backup** (the unsealed gift.zodl.com link, with a warning). |
 | Reclaim account (Post mode) | Never taken from the link silently: anyone can write `/s#to=1234&a=0.5&from=9999`. The field sits outside `<details>`, is resolved to "@handle (X account #N)" with the new-account warning, and is editable. Default: the signed-in sender if the page knows one, else the link's `from=`. A value that came from the link and is not the signed-in sender needs the tick "This is my own X account" before the card is made; editing the field clears the tick; a value the sender typed needs none. When signed in and the link names someone else, the page says so and uses the sender's own account. |
-| `claim.html` (/c) | Strict sealed-link parse (damaged links refused). Detects X's in-app viewer by user agent (`Twitter for iPhone`, `TwitterAndroid`, `; wv)`) and shows the "Open in Safari" hint (`x-safari-` link on iPhone, plus Copy link for any device). Mock **Sign in with X** (enter id → token `mock:<id>`). One-time X25519 app key → attestor `/attest` → key service `/release` → `openWithAppKey` → `openEnvelope` with the MPK pairing check. Tries the recipient envelope, then the sender's reclaim copy. Shows **Copy link for Zodl** with the canonical `https://gift.zodl.com/#v=1&key=…&height=…` link and the Zodl steps. The link's `from=` is shown as "the link says it is from @x" (it is outside the envelope, so anyone can write it). X sign-in returns: `#error=<code>` restores the stashed card fragment and shows the sign-in error (known codes in words, unknown ones as a code, never raw); a sign-in fragment (`x_id`, `i0`, `a0`, `error`) with no stash in this tab is wiped from the address bar and explained. |
+| `claim.html` (/c) | Strict sealed-link parse (damaged links refused). Detects X's in-app viewer by user agent (`Twitter for iPhone`, `TwitterAndroid`, `; wv)`) and shows the "Open in Safari" hint (`x-safari-` link on iPhone, plus Copy link for any device). Mock **Sign in with X** (enter id → token `mock:<id>`) or real X sign-in (below). **Testnet card (NEAR path):** one-time CKD app key `ckdAppKey()` (scalar `a`, `A = a·G1 ‖ a·G2`, 144 bytes) → attestor signs it with the identity → `POST /api/near/claim {identity, expiry, attestation, app_public_key}` to the relayer ("Asking the key network for your key. This takes 5 to 15 seconds…") → `{big_y, big_c}` → `d = ckdUnmask(…, a)` → `ckdCheckKey(d, Q, MPK)` with the pinned MPK (a key for any other identity or master key is refused before decrypting) → `openEnvelope(…, { hashToG1: nearHashToG1(MPK, GATE), mpkG2Hex: MPK })`. Every relayer error code is shown as a sentence (`relayerErrorText` in `js/util.js`) and the sign-in can be retried. **Regtest card:** one-time X25519 app key → attestor → key service `/release` → `openWithAppKey` → `openEnvelope` with the MPK pairing check. Tries the recipient envelope, then the sender's reclaim copy (on NEAR each try is one transaction, so it stops at the first that opens). Shows **Copy link for Zodl** with the canonical `https://gift.zodl.com/#v=1&key=…&height=…` link and the Zodl steps. The link's `from=` is shown as "the link says it is from @x" (it is outside the envelope, so anyone can write it). X sign-in returns: `#error=<code>` restores the stashed card fragment and shows the sign-in error (known codes in words, unknown ones as a code, never raw); a sign-in fragment (`x_id`, `i0`, `a0`, `error`) with no stash in this tab is wiped from the address bar and explained. |
 | Plain card links on `/c` | `/c#v=1&key=<zgift…>&height=…[&amount=][&desc=]` (the same fragment as the gift.zodl.com link, FORMAT-v1 §7) opens the card directly: no sign-in, the card module checks the key, a "this link is the money" note, Copy link for Zodl. Unknown keys are refused, so a sealed link never parses as a plain one. |
 | Claim it right here (`js/claim.js`, `js/engine.js`, `js/engine-worker.js`) | Under every opened card (plain or unsealed): **Send to my Zcash address** (paste a Unified Address; refused before any network call unless it has an Orchard receiver on the card's network) and **Pass it on** (mints a new card in the browser, shows its link with Copy / Share… *before* any money moves, then sweeps the old card into it). Runs `packages/engine` (WASM) in a module Web Worker: scan over gRPC-web at same-origin `/api/lightwalletd`, Halo 2 proof, broadcast, then confirmations polled to 10. Progress list: check the card → build the private transaction → send → confirmations. Plain-language errors (empty card, not confirmed yet with blocks to wait, bad address). Off with a reason for mainnet cards (testnet first) and when the site has no light-wallet server (`/api/config` `lightwalletd: false`). Tested end to end on a real regtest chain by `tests/regtest/run.sh` step 7, not here. |
-| `dev-server.mjs` | Serves the pages with the CSP header, maps `/lib/seal.browser.js` → `packages/seal/dist`, `/lib/card/*` → `packages/card/pkg`, proxies `/api/attestor/*` and `/api/keyservice/*` (with `cookie` / `set-cookie` passed through, for the attestor's OAuth state cookie) to `services/dev.mjs` (spawned, ports picked free) or to running services (`--no-services` + `ATTESTOR_URL`, `KEYSERVICE_URL`). With `LIGHTWALLETD_URL` set, streams `/api/lightwalletd/*` to that gRPC-web server (only gRPC-web headers pass up; `grpc-status` / `grpc-message` pass down) and serves `/lib/engine/*` from `packages/engine/pkg`. |
-| E2E (`test/e2e.spec.mjs`) | Card for X id 1234 made on /s, opened on /c as `mock:1234`; the copied Zodl link's key is decoded with `@scure/base` bech32m (independently of packages/card) and equals the 32 bytes in the send page's backup. `mock:9999` is refused with a clear message, then the sender `mock:5678` opens the reclaim copy. iPhone X-app UA shows the Safari hint and the `x-safari-` link. Card WASM blocked → the labelled CLI fallback works end to end. CSP header on every route, no inline script or handlers, no off-origin request and no CSP violation during any flow. Crafted `/s#to=1234&a=0.5&from=9999`: refused without the tick, made with it, and a signed-in sender (5678) is the default instead. Claim page labels a forged `from=` as the link's claim. Sign-in returns: `#error=` restores the card, stray `x_id`/`error` fragments are cleared, and the success path (`#x_id=&expiry=&i0=&a0=…` built from the mock attestor's `/attest`) opens the card and wipes the attestations from the URL. Send by message: link decoded with `@scure/base` (32 bytes, HRP per network, testnet and regtest) and parsed by the card WASM to the same secret and address; no X, key-service or attestor request; share sheet gets the link as `url`. Plain card link on `/c`: opens with no sign-in, the Zodl copy carries the same 32 bytes; claiming here off without a light-wallet server, off for a mainnet card; a transparent address is refused with no gRPC-web request; a damaged key is refused; engine files served with the CSP and `application/wasm`. |
+| `dev-server.mjs` | Serves the pages with the CSP header, maps `/lib/seal.browser.js` → `packages/seal/dist`, `/lib/card/*` → `packages/card/pkg`, proxies `/api/attestor/*`, `/api/keyservice/*` and `/api/near/*` (with `cookie` / `set-cookie` passed through, for the attestor's OAuth state cookie) to `services/dev.mjs` (spawned, ports picked free; it runs the relayer with its **mock** backend, network `t`, wired to the mock attestor's key) or to running services (`--no-services` + `ATTESTOR_URL`, `KEYSERVICE_URL`, `RELAYER_URL`). When the relayer is the mock (its `GET /config` has an `mpk`), `/api/config` carries `devNear: { t: { gate, mpk } }` and `/js/dev-flag.js` is answered with `DEV_SERVER = true`: the only combination in which the pages use the dev gate and MPK instead of the pinned ones. A real relayer reports no `mpk`, so the pages keep the pinned constants. With `LIGHTWALLETD_URL` set, streams `/api/lightwalletd/*` to that gRPC-web server (only gRPC-web headers pass up; `grpc-status` / `grpc-message` pass down) and serves `/lib/engine/*` from `packages/engine/pkg`. |
+| E2E (`test/e2e.spec.mjs`) | Testnet card for X id 1234 made on /s (sealed with the NEAR mapping, no key-service request), opened on /c as `mock:1234` through `/api/attestor/attest` + `/api/near/claim` only (mock relayer); the copied Zodl link's key is decoded with `@scure/base` bech32m (independently of packages/card) and equals the 32 bytes in the send page's backup. `mock:9999` is refused with a clear message (both envelopes tried, two relayer claims), then the sender `mock:5678` opens the reclaim copy. A regtest card goes through `/api/keyservice/mpk` + `/release` and never the relayer. **Static deploy:** with `/js/dev-flag.js` replaced by the shipped file (`false`), the send page seals with the pinned testnet gate and MPK even though `/api/config` offers an override, and the claim page refuses the dev relayer's key (pairing check) before decrypting anything. Relayer errors (`daily_cap_reached`, `attestation_expired`, `near_timeout`) show as sentences and a retry then opens the card. The real sign-in button on a testnet card sends a 144-byte `app_pk` to `/oauth/start` and stashes the scalar so that it rebuilds the same key; a stash of the wrong kind is refused before any relayer call. iPhone X-app UA shows the Safari hint and the `x-safari-` link. Card WASM blocked → the labelled CLI fallback works end to end. CSP header on every route, no inline script or handlers, no off-origin request and no CSP violation during any flow. Crafted `/s#to=1234&a=0.5&from=9999`: refused without the tick, made with it, and a signed-in sender (5678) is the default instead. Claim page labels a forged `from=` as the link's claim. Sign-in returns: `#error=` restores the card, stray `x_id`/`error` fragments are cleared, and the success path (`#x_id=&expiry=&i0=&a0=…` built from the mock attestor's `/attest`, for a testnet and a regtest card) opens the card with one key request, wipes the attestations from the URL and the stash from the tab. Send by message: link decoded with `@scure/base` (32 bytes, HRP per network, testnet and regtest) and parsed by the card WASM to the same secret and address; no X, key-service or attestor request; share sheet gets the link as `url`. Plain card link on `/c`: opens with no sign-in, the Zodl copy carries the same 32 bytes; claiming here off without a light-wallet server, off for a mainnet card; a transparent address is refused with no gRPC-web request; a damaged key is refused; engine files served with the CSP and `application/wasm`. |
 
 ## Mocked / dev only
 
 - **X sign-in**: mock only (`mock:<id>`). The real path (button → attestor `/oauth/start` → X → attestor callback →
   `/c#x_id=&expiry=&i0=&a0=[&i1=&a1=]` or `/c#error=<code>`, with the card fragment and the one-time app key kept in
-  `sessionStorage` across the redirect) has never been run against X: no X app exists yet. Its return half is tested
-  end to end with a stash written the way the button writes it.
+  `sessionStorage` across the redirect: `{frag, kind: 'ckd', a, pk}` for a testnet card, `{frag, appSk, pk}` for regtest;
+  removed the moment the page comes back) has never been run against X. Its start (the `/oauth/start` query) and its
+  return half are tested end to end with a stash written the way the button writes it.
+- **NEAR key network in dev**: the relayer's mock backend (gate + MPC stand-in with a local msk, gate name
+  `zcard-gate-dev.test`) answers `/api/near/claim` in the same shape as testnet. The pages use its MPK only when the
+  dev server serves them. The live NEAR testnet path (real relayer → `zcard-gate-fd10ef.testnet` → `v1.signer-prod.testnet`)
+  is not run by these tests; `services/relayer` has an opt-in `npm run live-testnet`.
 - **Signed-in sender on /s**: the send page has no sign-in yet. It reads the sender's numeric X id from
   `sessionStorage['zcard-signed-in-sender']` (this tab only, never from the URL); a future sender sign-in writes it there.
   Until then the reclaim account defaults to the link's `from=` and needs the tick.
@@ -45,7 +80,7 @@ CLI-fallback test is skipped with that reason. A send-form error fails an end-to
   here talks to Zcash: no funding check, no on-chain amount, no claim transaction.
 - **Card CLI fallback** (`/api/dev/card`): only when the card WASM fails to load and only on the dev server; the page
   shows a red "dev only: the dev server saw the card key" banner. Secrets go to the CLI over stdin, not argv.
-- Key service and attestor are the mocks from `services/` (one msk in a dev file; NEAR not wired).
+- Key service (regtest cards only) and attestor are the mocks from `services/` (one msk in a dev file each).
 - "Keep it in this browser" (passkey wallet) is a disabled button. Prove-by-posting is not built.
 - **Claiming in the browser needs a light-wallet server** routed at `/api/lightwalletd` (gRPC-web). Only regtest
   (Zebra 7.2.0 behind Envoy) has been used; no testnet or mainnet server is set up for the pages.
@@ -59,7 +94,7 @@ CLI-fallback test is skipped with that reason. A send-form error fails an end-to
    without it. It allows WebAssembly compilation only, not JS `eval` and not other origins. Full policy:
    `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self';
    base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (header; the `<meta>` copy omits `frame-ancestors`).
-2. **Services are same-origin** (`/api/attestor/*`, `/api/keyservice/*`, `/api/lightwalletd/*`) so `connect-src 'self'` holds. A deployment
+2. **Services are same-origin** (`/api/attestor/*`, `/api/near/*`, `/api/keyservice/*`, `/api/lightwalletd/*`) so `connect-src 'self'` holds. A deployment
    needs the same routing (`npm run build` writes `_redirects` only for `/s` and `/c`).
 3. **The claim page drops the advisory amount from the Zodl link.** `a=` and `h=` sit outside the envelope's AEAD
    (its aad is version‖salt‖U), so `a` is not authenticated; Zodl shows the real balance anyway. `h` is still used,
@@ -79,10 +114,20 @@ CLI-fallback test is skipped with that reason. A send-form error fails an end-to
 10. **"Pass it on" sets the new card's amount to sweep − 10,000** (its own fee reserve), so whoever claims it next
     receives that face value exactly; the page waits for 10 confirmations, the engine's default before a card's money
     can be spent again.
+11. **NEAR GATE and MPK are code, not config.** `js/near-constants.js` is the one place the pages take them from (a
+    unit test ties it to `packages/seal` `NEAR_CKD` and `docs/NEAR.md`). `/api/config` is served by the backend in
+    production, and whoever chooses the MPK or the gate chooses who can open every card, so a dev override is honoured
+    only when `js/dev-flag.js` says `true`, which only the running dev server answers; the file in the repo and in every
+    build says `false`, and `npm run build` refuses to build otherwise.
+12. **The claim page checks `e(d, G2) == e(Q, MPK)` itself** (`ckdCheckKey`) before opening, on top of the signer's
+    on-chain check of the `AppPublicKeyPV` answer: a relayer that returned someone else's key, or a key under another
+    MPK, gets a clear "does not belong to this card" error and nothing is decrypted.
 
 ## Files
 
 `send.html`, `claim.html`, `index.html`, `css/pages.css`; `js/send.js`, `js/claim.js`, `js/common.js` (config,
-service calls, card module loader with the dev fallback, clipboard), `js/util.js` (pure helpers, unit-tested),
+key network per card network, service calls, card module loader with the dev fallback, clipboard), `js/util.js` (pure
+helpers, unit-tested), `js/near-constants.js` (pinned NEAR gate, signer, domain, MPK), `js/dev-flag.js` (`false`;
+only the dev server answers `true`),
 `js/engine.js` + `js/engine-worker.js` (the claim engine in a Web Worker);
 `dev-server.mjs`; `scripts/build.mjs`; `playwright.config.mjs`; `test/unit.test.mjs`, `test/e2e.spec.mjs`.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { bls12_381 } from '@noble/curves/bls12-381.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js';
 import { attestationMessage } from '../src/attestation.js';
@@ -12,6 +13,8 @@ import { STATE_COOKIE, createAttestor } from '../src/server.js';
 import { mockWhoAmI } from '../src/x-identity.js';
 
 const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
+const G1 = bls12_381.G1.Point;
+const G2 = bls12_381.G2.Point;
 
 async function start(opts) {
   const sk = ed25519.utils.randomSecretKey();
@@ -27,16 +30,19 @@ async function post(base, body, headers = {}) {
   return { status: r.status, json: await r.json() };
 }
 
-const appPk = bytesToHex(randomBytes(32));
+const appPk = bytesToHex(randomBytes(32)); // X25519 app key: network r
 const salt = bytesToHex(randomBytes(16));
+/** NEAR CKD app key for networks t / m: a·G1 (48 B) || a·G2 (96 B), as packages/seal ckdAppKey makes it. */
+const ckdKeyHex = (a, b = a) => bytesToHex(G1.BASE.multiply(a).toBytes(true)) + bytesToHex(G2.BASE.multiply(b).toBytes(true));
+const ckdPk = ckdKeyHex(bls12_381.fields.Fr.create(BigInt('0x' + bytesToHex(randomBytes(32)))) || 1n);
 
 test('mock mode: attest signs identity || app_pk || expiry with the published key', async (t) => {
   const s = await start({ mode: 'mock' });
   t.after(s.close);
-  const { status, json } = await post(s.base, { x_access_token: 'mock:1234', x_id: '1234', salt, network: 't', app_pk: appPk });
+  const { status, json } = await post(s.base, { x_access_token: 'mock:1234', x_id: '1234', salt, network: 'r', app_pk: appPk });
   assert.equal(status, 200);
   const expectHash = createHash('sha256').update('1234').update(Buffer.from(salt, 'hex')).digest('hex');
-  assert.equal(json.identity, `zcard:v1:t:x:${expectHash}`);
+  assert.equal(json.identity, `zcard:v1:r:x:${expectHash}`);
   assert.equal(json.expiry, T0 / 1000 + 300);
   const pub = hexToBytes((await (await fetch(`${s.base}/pubkey`)).json()).pubkey);
   const msg = attestationMessage(json.identity, hexToBytes(appPk), json.expiry, 'mock');
@@ -52,7 +58,7 @@ test('mock mode: attest signs identity || app_pk || expiry with the published ke
 test('mismatched id: token for #999 cannot attest x_id 1234', async (t) => {
   const s = await start({ mode: 'mock' });
   t.after(s.close);
-  const r = await post(s.base, { x_access_token: 'mock:999', x_id: '1234', salt, network: 't', app_pk: appPk });
+  const r = await post(s.base, { x_access_token: 'mock:999', x_id: '1234', salt, network: 'r', app_pk: appPk });
   assert.equal(r.status, 403);
   assert.equal(r.json.error, 'x_id_mismatch');
   assert.equal(r.json.attestation, undefined);
@@ -61,7 +67,7 @@ test('mismatched id: token for #999 cannot attest x_id 1234', async (t) => {
 test('mock mode rejects non-mock tokens and malformed input', async (t) => {
   const s = await start({ mode: 'mock' });
   t.after(s.close);
-  const good = { x_access_token: 'mock:1234', x_id: '1234', salt, network: 't', app_pk: appPk };
+  const good = { x_access_token: 'mock:1234', x_id: '1234', salt, network: 'r', app_pk: appPk };
   assert.equal((await post(s.base, { ...good, x_access_token: 'real-looking-token' })).status, 401);
   assert.equal((await post(s.base, { ...good, x_access_token: 'mock:01234' })).status, 401);
   for (const bad of [
@@ -113,7 +119,7 @@ test('real mode: POST /attest is 403 for every token (even a valid one) and neve
 test('rate limit per X id', async (t) => {
   const s = await start({ mode: 'mock', perXId: { limit: 2, windowMs: 60_000 } });
   t.after(s.close);
-  const b = { x_access_token: 'mock:77', x_id: '77', salt, network: 't', app_pk: appPk };
+  const b = { x_access_token: 'mock:77', x_id: '77', salt, network: 'r', app_pk: appPk };
   assert.equal((await post(s.base, b)).status, 200);
   assert.equal((await post(s.base, b)).status, 200);
   assert.equal((await post(s.base, b)).status, 429);
@@ -137,7 +143,7 @@ test('OAuth 2.0 PKCE: start redirects with S256 challenge; callback exchanges, a
   const s = await start({ mode: 'real', fetch, oauth: OAUTH });
   t.after(s.close);
   const salt2 = bytesToHex(randomBytes(16));
-  const { auth, state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c#v=1&r=SECRET', app_pk: appPk, network: 't', salts: `${salt},${salt2}` });
+  const { auth, state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c#v=1&r=SECRET', app_pk: ckdPk, network: 't', salts: `${salt},${salt2}` });
   assert.equal(auth.origin + auth.pathname, 'https://x.com/i/oauth2/authorize');
   assert.equal(auth.searchParams.get('response_type'), 'code');
   assert.equal(auth.searchParams.get('client_id'), 'cid');
@@ -156,7 +162,7 @@ test('OAuth 2.0 PKCE: start redirects with S256 challenge; callback exchanges, a
   assert.equal(frag.get('i1'), computeIdentity('1234', hexToBytes(salt2), 't'));
   const pub = hexToBytes(s.a.pubkey);
   for (const i of ['0', '1']) {
-    const args = [frag.get('i' + i), hexToBytes(appPk), Number(frag.get('expiry'))];
+    const args = [frag.get('i' + i), hexToBytes(ckdPk), Number(frag.get('expiry'))];
     assert.ok(ed25519.verify(hexToBytes(frag.get('a' + i)), attestationMessage(...args, 'real'), pub), 'real-mode tag');
     assert.ok(!ed25519.verify(hexToBytes(frag.get('a' + i)), attestationMessage(...args, 'mock'), pub));
   }
@@ -180,7 +186,7 @@ test('OAuth state is bound to the starting browser: HttpOnly/SameSite=Lax/Secure
   const fetch = fakeX({ meId: '1234' });
   const s = await start({ mode: 'real', fetch, oauth: OAUTH });
   t.after(s.close);
-  const q = { return_to: 'https://zec.example/c', app_pk: appPk, network: 't', salts: salt };
+  const q = { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt };
   const victim = await oauthStart(s, q);
   const attrs = victim.setCookie.split(';').map((x) => x.trim());
   assert.equal(attrs[0], `${STATE_COOKIE}=${createHash('sha256').update(victim.state).digest('base64url')}`, 'value is H(state), not state');
@@ -211,7 +217,7 @@ test('OAuth state is bound to the starting browser: HttpOnly/SameSite=Lax/Secure
 test('OAuth state cookie drops Secure only when the callback is on loopback', async (t) => {
   const s = await start({ mode: 'real', fetch: fakeX(), oauth: { ...OAUTH, redirectUri: 'http://127.0.0.1:8787/api/attestor/oauth/callback' } });
   t.after(s.close);
-  const { setCookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: appPk, network: 't', salts: salt });
+  const { setCookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt });
   const attrs = setCookie.split(';').map((x) => x.trim());
   assert.ok(!attrs.includes('Secure'));
   for (const a of ['HttpOnly', 'SameSite=Lax', 'Path=/api/attestor/oauth/callback']) assert.ok(attrs.includes(a), a);
@@ -221,10 +227,10 @@ test('OAuth: return_to outside the allowlist is refused; X denial returns an err
   const fetch = fakeX();
   const s = await start({ mode: 'real', fetch, oauth: OAUTH });
   t.after(s.close);
-  const q = (rt) => `${s.base}/oauth/start?` + new URLSearchParams({ return_to: rt, app_pk: appPk, network: 't', salts: salt });
+  const q = (rt) => `${s.base}/oauth/start?` + new URLSearchParams({ return_to: rt, app_pk: ckdPk, network: 't', salts: salt });
   assert.equal((await globalThis.fetch(q('https://evil.example/c'), { redirect: 'manual' })).status, 400);
   assert.equal((await globalThis.fetch(q('https://zec.example.evil.com/c'), { redirect: 'manual' })).status, 400);
-  const { state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: appPk, network: 't', salts: salt });
+  const { state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt });
   const denied = await callback(s, `error=access_denied&state=${state}`, cookie);
   assert.equal(new URL(denied.headers.get('location')).hash, '#error=x_denied');
 });
@@ -232,7 +238,7 @@ test('OAuth: return_to outside the allowlist is refused; X denial returns an err
 test('OAuth: an X id of 2^64 or more from /2/users/me is refused', async (t) => {
   const s = await start({ mode: 'real', fetch: fakeX({ meId: '18446744073709551616' }), oauth: OAUTH });
   t.after(s.close);
-  const { state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: appPk, network: 't', salts: salt });
+  const { state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt });
   const cb = await callback(s, `code=the-code&state=${state}`, cookie);
   assert.equal(new URL(cb.headers.get('location')).hash, '#error=x_bad_response');
 });
@@ -251,7 +257,7 @@ test('X id bound: below 2^64, matching packages/seal canonicalXId', async (t) =>
   assert.throws(() => mockWhoAmI('mock:18446744073709551616'));
   const s = await start({ mode: 'mock' });
   t.after(s.close);
-  const b = { x_access_token: 'mock:18446744073709551616', x_id: '18446744073709551616', salt, network: 't', app_pk: appPk };
+  const b = { x_access_token: 'mock:18446744073709551616', x_id: '18446744073709551616', salt, network: 'r', app_pk: appPk };
   assert.equal((await post(s.base, b)).status, 400);
   const max = '18446744073709551615';
   assert.equal((await post(s.base, { ...b, x_access_token: `mock:${max}`, x_id: max })).status, 200);
@@ -299,7 +305,7 @@ test('trusted proxy: X-Forwarded-For is used only when the socket peer is the co
   assert.equal(clientIp(fakeReq('10.0.0.5', 'garbage'), ['10.0.0.5']), '10.0.0.5', 'malformed header: fall back to peer');
   assert.equal(clientIp(fakeReq('10.0.0.5'), ['10.0.0.5']), '10.0.0.5');
 
-  const b = { x_access_token: 'mock:5', x_id: '5', salt, network: 't', app_pk: appPk };
+  const b = { x_access_token: 'mock:5', x_id: '5', salt, network: 'r', app_pk: appPk };
   const perIp = { limit: 2, windowMs: 60_000 };
   // Untrusted: spoofed X-Forwarded-For values all count against the real peer (127.0.0.1).
   const plain = await start({ mode: 'mock', perIp });

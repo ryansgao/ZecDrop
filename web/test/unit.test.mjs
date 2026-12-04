@@ -7,8 +7,9 @@ import {
   accountName, bearerShareText, composeIntent, fromClaimText, fundingAmount, inXViewer, isGiftLink, isNewAccount,
   normAmount, normHandle, normXId, oauthErrorText, oauthReturn, parseFragment, parseSendFragment, reclaimNeedsConfirm,
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
-  bearerLinkFromFragment, claimHereLink, progressLine, progressStep,
+  bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText,
 } from '../js/util.js';
+import { NEAR_SEAL } from '../js/near-constants.js';
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
   assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
@@ -70,8 +71,11 @@ test('static build has every page asset, the CSP and the routes', async () => {
   const web = new URL('..', import.meta.url).pathname;
   execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: web });
   for (const f of ['send.html', 'claim.html', 'js/send.js', 'js/claim.js', 'js/common.js', 'js/util.js', 'css/pages.css',
+    'js/near-constants.js', 'js/dev-flag.js',
     'lib/seal.browser.js', 'lib/card/zcard.js', 'lib/card/zcard_bg.wasm']) assert.ok(existsSync(`${web}dist/${f}`), f);
+  assert.match(readFileSync(`${web}dist/js/dev-flag.js`, 'utf8'), /^export const DEV_SERVER = false;$/m); // no override in a deploy
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /script-src 'self' 'wasm-unsafe-eval'/);
+  assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /Cache-Control: no-transform/);
   assert.match(readFileSync(`${web}dist/_redirects`, 'utf8'), /^\/s \/send\.html 200\n\/c \/claim\.html 200\n$/);
 });
 
@@ -270,4 +274,117 @@ test('safeBirthdayHeight: never above the anchor-based estimate, never below the
   const h = safeBirthdayHeight('t', Date.parse('2026-12-04T00:00:00Z'));
   assert.ok(h > 4465026 && h < 4465026 + (57 * 86400) / 25, String(h));
   assert.equal(safeBirthdayHeight('r', Date.now()), null);
+});
+
+// ---- NEAR CKD path (network t) ----
+
+test('pinned NEAR constants: MPK is packages/seal NEAR_CKD testnet domain 2, gate and signer as in docs/NEAR.md', async () => {
+  const seal = await import(new URL('../../packages/seal/dist/seal.browser.js', import.meta.url).href);
+  const t = NEAR_SEAL.t;
+  assert.equal(t.mpk, seal.NEAR_CKD.testnet.domains[t.domainId]);
+  assert.equal(t.signer, seal.NEAR_CKD.testnet.signer);
+  assert.equal(t.domainId, 2);
+  const near = readFileSync(new URL('../../docs/NEAR.md', import.meta.url), 'utf8');
+  assert.ok(near.includes(`| Gate contract | \`${t.gate}\` |`), 'gate account matches docs/NEAR.md');
+  assert.ok(Object.isFrozen(NEAR_SEAL) && Object.isFrozen(t));
+  assert.equal(NEAR_SEAL.m, undefined); // mainnet has no gate yet
+  // The mapping the pages build from them is a valid seal hashToG1 (G2 MPK, NEAR account id).
+  assert.equal(seal.nearHashToG1(t.mpk, t.gate)(new TextEncoder().encode('zcard:v1:t:x:' + '0'.repeat(64))).length, 48);
+});
+
+test('the key network the pages use for t opens a card through a real testnet CKD answer (docs/NEAR.md vector)', async () => {
+  const seal = await import(new URL('../../packages/seal/dist/seal.browser.js', import.meta.url).href);
+  const v = JSON.parse(readFileSync(new URL('../../packages/seal/test/vectors/near-testnet-e2e.json', import.meta.url), 'utf8'));
+  // What send.js seals with and claim.js opens with on a deployed page (no dev override).
+  const kn = keyNetworkFor('t', { pinned: NEAR_SEAL });
+  const hashToG1 = seal.nearHashToG1(kn.mpk, kn.gate);
+  assert.equal(seal.envelopeIdentity(v.envelope, v.x_id, 't'), v.identity);
+  assert.equal(Buffer.from(seal.identityPoint(v.identity, hashToG1)).toString('hex'), v.Q, 'Q under the pinned GATE + MPK is the one the real gate used');
+  for (const c of v.claims) {
+    const d = seal.ckdUnmask(c.response, v.a);
+    assert.equal(seal.ckdCheckKey(d, v.Q, kn.mpk), true, c.tx);
+    assert.equal(Buffer.from(seal.openEnvelope(v.envelope, d, v.x_id, 't', { hashToG1, mpkG2Hex: kn.mpk })).toString('hex'), v.secret, c.tx);
+  }
+});
+
+test('key network per card network: t pinned, dev override only from the dev server, r key service, m refused', () => {
+  const pinned = NEAR_SEAL;
+  const devNear = { t: { gate: 'zcard-gate-dev.test', mpk: 'ab'.repeat(96) } };
+  assert.deepEqual(keyNetworkFor('t', { pinned }), { kind: 'near', gate: pinned.t.gate, mpk: pinned.t.mpk, dev: false });
+  // An override in /api/config is ignored unless the page was served by the dev server (js/dev-flag.js).
+  assert.deepEqual(keyNetworkFor('t', { pinned, devNear, devServer: false }), { kind: 'near', gate: pinned.t.gate, mpk: pinned.t.mpk, dev: false });
+  assert.deepEqual(keyNetworkFor('t', { pinned, devNear, devServer: true }), { kind: 'near', gate: 'zcard-gate-dev.test', mpk: 'ab'.repeat(96), dev: true });
+  assert.deepEqual(keyNetworkFor('t', { pinned, devNear: { r: devNear.t }, devServer: true }).dev, false);
+  for (const bad of [{ gate: 'Bad,Gate', mpk: 'ab'.repeat(96) }, { gate: 'ok.test', mpk: 'ab' }, { gate: 'ok.test' }]) {
+    assert.throws(() => keyNetworkFor('t', { pinned, devNear: { t: bad }, devServer: true }), /malformed NEAR override/);
+  }
+  assert.deepEqual(keyNetworkFor('r', { pinned, devNear, devServer: true }), { kind: 'keyservice' });
+  assert.throws(() => keyNetworkFor('m', { pinned }), /Mainnet cards are not available yet/);
+  assert.throws(() => keyNetworkFor('x', { pinned }), /unknown network/);
+  assert.throws(() => keyNetworkFor('__proto__', { pinned }), /unknown network/);
+  // The source file every deploy copies keeps the override off.
+  assert.match(readFileSync(new URL('../js/dev-flag.js', import.meta.url), 'utf8'), /^export const DEV_SERVER = false;$/m);
+});
+
+test('relayer error codes become plain sentences; unknown codes are not echoed raw', () => {
+  const codes = ['bad_identity', 'bad_attestation', 'bad_app_public_key', 'bad_expiry', 'invalid_json', 'attestation_expired',
+    'attestation_ttl_too_long', 'rate_limited', 'daily_cap_reached', 'gas_too_low', 'internal', 'ckd_failed', 'near_failed',
+    'near_bad_response', 'near_rejected', 'near_unavailable', 'relayer_unfunded', 'near_timeout'];
+  for (const c of codes) {
+    const t = relayerErrorText(c);
+    assert.ok(!t.includes(c) && !t.includes('_') && t.endsWith('.'), `${c}: ${t}`);
+  }
+  assert.match(relayerErrorText('daily_cap_reached'), /stays sealed and safe/);
+  assert.equal(relayerErrorText('HTTP 404'), 'The key network request failed (HTTP 404). Try again in a minute.');
+  assert.equal(relayerErrorText('<b>x</b>'), 'The key network request failed (unknown). Try again in a minute.');
+  assert.equal(relayerErrorText('constructor'), 'The key network request failed (constructor). Try again in a minute.');
+});
+
+test('dev server: /api/near/* goes to the relayer, its mock gate + MPK reach /api/config, /js/dev-flag.js says true', async () => {
+  const http = await import('node:http');
+  const { createDevServer, devNearFrom } = await import('../dev-server.mjs');
+  const seen = [];
+  const mockCfg = { gate: 'zcard-gate-dev.test', signer: 'mock-signer', domain_id: 2, network: 't', attestor_public_key: '00'.repeat(32), mpk: 'cd'.repeat(96) };
+  const up = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    seen.push({ method: req.method, url: req.url, body });
+    res.writeHead(req.url === '/claim' ? 429 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(req.url === '/config' ? mockCfg : { error: 'rate_limited' }));
+  });
+  await new Promise((r) => up.listen(0, '127.0.0.1', r));
+  const relayerUrl = `http://127.0.0.1:${up.address().port}`;
+  const devNear = await devNearFrom(relayerUrl);
+  assert.deepEqual(devNear, { t: { gate: 'zcard-gate-dev.test', mpk: 'cd'.repeat(96) } });
+  const dev = createDevServer({ attestorUrl: 'http://127.0.0.1:9', keyserviceUrl: 'http://127.0.0.1:9', relayerUrl, devNear });
+  await new Promise((r) => dev.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${dev.address().port}`;
+  try {
+    const r = await fetch(`${base}/api/near/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"identity":"x"}' });
+    assert.equal(r.status, 429);
+    assert.deepEqual(await r.json(), { error: 'rate_limited' });
+    assert.deepEqual(seen.at(-1), { method: 'POST', url: '/claim', body: '{"identity":"x"}' });
+    assert.deepEqual((await (await fetch(`${base}/api/config`)).json()).devNear, devNear);
+    const flag = await fetch(`${base}/js/dev-flag.js`);
+    assert.match(flag.headers.get('content-type'), /^text\/javascript/);
+    assert.match(flag.headers.get('content-security-policy'), /script-src 'self'/);
+    assert.match(await flag.text(), /^export const DEV_SERVER = true;/);
+  } finally {
+    dev.close();
+  }
+  // A real (near) relayer reports no mpk: no override, the pages keep the pinned constants.
+  delete mockCfg.mpk;
+  assert.equal(await devNearFrom(relayerUrl), null);
+  assert.equal(await devNearFrom(null), null);
+  up.close();
+  // Without a relayer the dev server has no /api/near route and no override.
+  const bare = createDevServer({ attestorUrl: 'http://127.0.0.1:9', keyserviceUrl: 'http://127.0.0.1:9' });
+  await new Promise((r) => bare.listen(0, '127.0.0.1', r));
+  try {
+    const b = `http://127.0.0.1:${bare.address().port}`;
+    assert.equal((await fetch(`${b}/api/near/claim`, { method: 'POST' })).status, 404);
+    assert.equal((await (await fetch(`${b}/api/config`)).json()).devNear, undefined);
+  } finally {
+    bare.close();
+  }
 });

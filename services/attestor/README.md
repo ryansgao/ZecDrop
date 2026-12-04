@@ -1,14 +1,33 @@
 # services/attestor — "signed in to X as #id" checker
 
 FORMAT-v1 §5. Proves which numeric X id signed in, recomputes the card identity from `x_id + salt + network`,
-and Ed25519-signs `utf8("zcard-attest-v1:<mode>") ‖ 0x00 ‖ utf8(identity) ‖ app_pk[32] ‖ u64_be(expiry)` — the exact
-bytes the key service verifies (`<mode>` = `mock` or `real`, see Modes). Holds no keys to funds. Plain Node 24 ESM,
+and Ed25519-signs `utf8("zcard-attest-v1:<mode>") ‖ 0x00 ‖ utf8(identity) ‖ app_pk ‖ u64_be(expiry)` — the exact
+bytes its verifier checks (`<mode>` = `mock` or `real`, see Modes). Holds no keys to funds. Plain Node 24 ESM,
 `node:http`, @noble/curves + @noble/hashes 2.4.0 (pinned).
+
+## The app key, by network
+
+| network | `app_pk` | verifier of the attestation |
+|---|---|---|
+| `r` (regtest) | 32-byte X25519 public key | the mock key service, `POST /release` |
+| `t`, `m` (NEAR) | 144 bytes: `pk1 = a·G1` (48 B compressed) ‖ `pk2 = a·G2` (96 B compressed), as `packages/seal` `ckdAppKey()` makes it | the gate contract's `claim` (`attestation_message`), called by the relayer |
+
+The length is fixed by the network (a wrong length is 400 `bad_app_pk`), and the network letter inside the identity
+fixes it again when the message is built, so a key for one path is never signed for the other. A 144-byte key is
+checked before anything is signed or a sign-in is started (`src/appkey.js`, all curve code @noble/curves): `pk1` a
+valid G1 point and `pk2` a valid G2 point (on the curve, in the prime-order subgroup, not the identity, canonical
+compressed bytes), and `e(pk1, G2) == e(G1, pk2)` (the same scalar). A malformed key would waste the relayer's gas; an
+inconsistent pair would make the MPC answer impossible to unmask. Cost: about 25 ms per check.
+
+The signed bytes for `t`/`m` equal `contracts/gate` `attestation_message` and `packages/seal` `nearAttestationMessage`:
+`test/near-appkey.test.mjs` pins a fixed vector (the gate's own test inputs; signature cross-checked with an independent
+Ed25519) and, when `packages/seal/dist` is built, verifies a live attestation with the seal's function.
 
 ```
 npm install
-npm test                                   # 15 tests: mock, real-mode lockout, OAuth PKCE + state cookie, mode tag,
-                                           # bind guard, X id < 2^64, trusted proxy, rate limits
+npm test                                   # 25 tests: mock, real-mode lockout, OAuth PKCE + state cookie, mode tag,
+                                           # bind guard, X id < 2^64, trusted proxy, rate limits, lookup, NEAR app key
+                                           # checks + gate/seal byte vector, /health, the bin as a container runs it
 ATTESTOR_MODE=mock npm start               # 127.0.0.1:8787; or `node ../dev.mjs` for attestor + keyservice
 ```
 
@@ -16,9 +35,10 @@ ATTESTOR_MODE=mock npm start               # 127.0.0.1:8787; or `node ../dev.mjs
 
 | Endpoint | Does |
 |---|---|
-| `GET /pubkey` | `{ pubkey, mode }` — hex Ed25519 key; give it to the key service as `ATTESTOR_PUBKEY` |
-| `POST /attest { x_access_token, x_id, salt, network, app_pk }` | **Mock mode only** (real mode: 403 `attest_disabled_in_real_mode`). → `{ identity, attestation, expiry }`. `salt` 16 B hex, `network` `m`/`t`/`r`, `app_pk` 32 B hex, `x_id` decimal < 2^64. 403 `x_id_mismatch` when the token is for someone else |
-| `GET /oauth/start?return_to=&app_pk=&network=&salts=<hex>[,<hex>]` | 302 to `https://x.com/i/oauth2/authorize` (PKCE S256, scopes `users.read tweet.read`, one-time `state`, 10 min) and sets cookie `zcard_oauth_state = base64url(SHA-256(state))`: `HttpOnly; SameSite=Lax; Secure; Path=<OAUTH_REDIRECT_URI path>; Max-Age=600` (`Secure` dropped only when the redirect URI is on loopback) |
+| `GET /pubkey` | `{ pubkey, mode }` — hex Ed25519 key; give it to the key service as `ATTESTOR_PUBKEY`, and to the gate contract as `attestor_public_key` at deploy |
+| `GET /health` | `{ ok: true, mode }` (for the server's health timer) |
+| `POST /attest { x_access_token, x_id, salt, network, app_pk }` | **Mock mode only** (real mode: 403 `attest_disabled_in_real_mode`). → `{ identity, attestation, expiry }`. `salt` 16 B hex, `network` `m`/`t`/`r`, `app_pk` lowercase hex of the network's app key (table above; else 400 `bad_app_pk`), `x_id` decimal < 2^64. 403 `x_id_mismatch` when the token is for someone else |
+| `GET /oauth/start?return_to=&app_pk=&network=&salts=<hex>[,<hex>]` | `app_pk` checked as for `/attest` before any state or cookie is made. 302 to `https://x.com/i/oauth2/authorize` (PKCE S256, scopes `users.read tweet.read`, one-time `state`, 10 min) and sets cookie `zcard_oauth_state = base64url(SHA-256(state))`: `HttpOnly; SameSite=Lax; Secure; Path=<OAUTH_REDIRECT_URI path>; Max-Age=600` (`Secure` dropped only when the redirect URI is on loopback) |
 | `GET /oauth/callback?code=&state=` | requires that cookie to match H(state) (else 400 `state_not_bound_to_browser`, nothing consumed, no code exchange), exchanges the code at `https://api.x.com/2/oauth2/token`, calls `/2/users/me` with that token, attests each salt (recipient and sender envelopes), revokes the token, clears the cookie, 302 to `return_to#x_id=&expiry=&i0=&a0=[&i1=&a1=]`. The X token never reaches the browser |
 
 Expiry is now + 300 s. Rate limits: 20 attestations per X id per hour, 60 requests per IP per minute (in memory).
@@ -39,6 +59,15 @@ open a card on a real-mode key service, even if a signing key were reused.
   `/oauth/start` so the state cookie comes back), `OAUTH_RETURN_ORIGINS` (allowlist of claim-page origins), and
   `X_CLIENT_SECRET` only for a confidential client (adds HTTP Basic). Without `X_CLIENT_ID` the OAuth routes return 501
   (so real mode without it attests no one).
+- **In a container** (real mode): `ATTESTOR_HOST=0.0.0.0` (mock refuses it), `ATTESTOR_KEY_PATH` on a persistent
+  volume (the seed is created there on first start, 0600, and reused after), and read the key from the start line
+  `attestor (real) on http://0.0.0.0:8787  pubkey=<hex>` or `GET /pubkey`. Without `X_CLIENT_ID` it still starts
+  (a warning on stderr) and serves `/pubkey`, `/health` and `/lookup` (503 `lookup_not_configured` until
+  `X_BEARER_TOKEN` is set), so it can be deployed before the X app exists. SIGTERM closes the server and exits 0.
+- **Under `/api/attestor/` behind a proxy** that strips the prefix (the dev server and the deploy's Envoy both do): set
+  `OAUTH_REDIRECT_URI=https://<host>/api/attestor/oauth/callback` and `OAUTH_RETURN_ORIGINS=https://<host>`. The state
+  cookie's `Path` is the redirect URI's path, i.e. the browser-facing `/api/attestor/oauth/callback`, so it comes back
+  on the callback even though the attestor itself sees `/oauth/callback`. The proxy must pass `Cookie` / `Set-Cookie`.
 - **Behind a reverse proxy**: `TRUSTED_PROXY=<ip>[,<ip>]`. `X-Forwarded-For` is read only when the TCP peer is one of
   these, and then only its rightmost entry (the address that proxy saw; one trusted hop). Otherwise the per-IP limit
   keys on the socket peer and the header is ignored. Default: no proxy trusted.
@@ -50,6 +79,6 @@ open a card on a real-mode key service, even if a signing key were reused.
 - Signing seed is a dev file (`.dev-data/attestor-key.json`, 0600); production wants a TEE/HSM key.
 - OAuth `state` store and rate limits are in memory (single process). One state cookie per browser: starting a second
   sign-in in another tab replaces the first one's cookie, and the first then fails with `state_not_bound_to_browser`.
-- A proxy in front of the attestor must pass `Cookie` / `Set-Cookie` through (the web dev server's `/api/attestor/*`
-  proxy forwards neither as of 2026-12-04; it only runs mock mode, which does not use OAuth).
+- ~~A proxy in front of the attestor must pass `Cookie` / `Set-Cookie` through (the web dev server's `/api/attestor/*`
+  proxy forwards neither as of 2026-12-04)~~: it forwards both now (web/README).
 - The claim page reads the callback fragment; that page is not built here.

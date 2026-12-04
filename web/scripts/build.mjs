@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Assembles a static deploy in web/dist/: the pages, their scripts, the seal bundle and the card WASM, plus
 // _headers / _redirects files (Netlify / Cloudflare Pages syntax) carrying the CSP and the /s, /c routes.
-// The host must also route /api/attestor/* and /api/keyservice/* to the services, and /api/lightwalletd/* to a gRPC-web
-// light-wallet server (claiming in the browser), all same origin (connect-src 'self').
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+// The host must also route /api/attestor/* to the attestor, /api/near/* to the claim relayer (testnet cards),
+// /api/lightwalletd/* to a gRPC-web light-wallet server (claiming in the browser), and serve /api/config (README),
+// all same origin (connect-src 'self'). /api/keyservice/* is needed only for regtest cards.
+// The NEAR GATE and MPK are pinned in js/near-constants.js; js/dev-flag.js must ship `false` (checked below), so no
+// /api/config can swap them in a deploy.
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CSP } from '../dev-server.mjs';
@@ -17,6 +20,10 @@ mkdirSync(path.join(OUT, 'lib/card'), { recursive: true });
 mkdirSync(path.join(OUT, 'lib/engine'), { recursive: true });
 for (const f of ['index.html', 'send.html', 'claim.html']) cpSync(path.join(WEB, f), path.join(OUT, f));
 cpSync(path.join(WEB, 'js'), path.join(OUT, 'js'), { recursive: true });
+if (!/^export const DEV_SERVER = false;$/m.test(readFileSync(path.join(OUT, 'js/dev-flag.js'), 'utf8'))) {
+  rmSync(OUT, { recursive: true, force: true });
+  throw new Error('js/dev-flag.js must export DEV_SERVER = false in a static build');
+}
 cpSync(path.join(WEB, 'css'), path.join(OUT, 'css'), { recursive: true });
 cpSync(path.join(ROOT, 'packages/seal/dist/seal.browser.js'), path.join(OUT, 'lib/seal.browser.js'));
 for (const f of ['zcard.js', 'zcard_bg.wasm']) cpSync(path.join(ROOT, 'packages/card/pkg', f), path.join(OUT, 'lib/card', f));
@@ -26,6 +33,8 @@ writeFileSync(path.join(OUT, '_redirects'), '/s /send.html 200\n/c /claim.html 2
 writeFileSync(
   path.join(OUT, '_headers'),
   `/*\n  Content-Security-Policy: ${CSP}\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n  Cross-Origin-Opener-Policy: same-origin\n` +
+    // no-transform: a CDN must not rewrite the pages (Cloudflare's analytics auto-injection adds a third-party script).
+    `  Cache-Control: no-transform\n` +
     `/lib/card/zcard_bg.wasm\n  Content-Type: application/wasm\n/lib/engine/zcard_engine_bg.wasm\n  Content-Type: application/wasm\n`,
 );
 console.log(`built ${OUT}`);

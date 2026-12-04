@@ -1,5 +1,6 @@
 // Attestor / sign-in checker (FORMAT-v1 section 5).
-//   GET  /pubkey                                            -> { pubkey, mode }   (hex Ed25519; the key service is configured with it)
+//   GET  /pubkey                                            -> { pubkey, mode }   (hex Ed25519; key service / gate are configured with it)
+//   GET  /health                                            -> { ok: true, mode }
 //   POST /attest { x_access_token, x_id, salt, network, app_pk } -> { identity, attestation, expiry }   MOCK MODE ONLY
 //   GET  /oauth/start?return_to=&app_pk=&network=&salts=<hex>[,<hex>]   -> 302 to X's authorize page (PKCE S256)
 //                                                              + HttpOnly cookie holding H(state)
@@ -8,11 +9,14 @@
 // (our client id, our PKCE verifier), so it was issued to this app for this sign-in. POST /attest would trust any
 // bearer token the caller holds, e.g. one minted for some other X app the victim once authorised, so it is 403.
 // The OAuth path never hands the X access token to the browser: the attestor uses it once and revokes it.
+// app_pk: 32-byte X25519 key for network r; 144-byte NEAR CKD key for t and m, checked (points + pairing) before
+// anything is signed or a sign-in is started (src/appkey.js).
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { appPkLength, isAppPkFor } from './appkey.js';
 import { signAttestation } from './attestation.js';
 import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
 import { NETWORKS, computeIdentity, isXId } from './identity.js';
@@ -90,6 +94,13 @@ export function createAttestor({
     return n;
   }
 
+  /** app_pk for `network` (already parsed): right length for the network, and for t/m a valid CKD key pair. */
+  function parseAppPk(v, network) {
+    const pk = hexField(v, appPkLength(network), 'app_pk');
+    if (!isAppPkFor(network, pk)) throw new HttpError(400, 'bad_app_pk');
+    return pk;
+  }
+
   /** Core: the X id is already proven; build signed attestations for each salt. */
   function attestFor(xId, salts, network, appPk) {
     if (!xidLimiter.hit(xId)) throw new HttpError(429, 'rate_limited');
@@ -107,7 +118,6 @@ export function createAttestor({
     const b = await readJson(req);
     if (!isXId(b.x_id)) throw new HttpError(400, 'bad_x_id');
     const salt = hexField(b.salt, 16, 'salt');
-    const appPk = hexField(b.app_pk, 32, 'app_pk');
     const network = parseNetwork(b.network);
     let provenId;
     try {
@@ -117,6 +127,7 @@ export function createAttestor({
       throw e;
     }
     if (provenId !== b.x_id) throw new HttpError(403, 'x_id_mismatch');
+    const appPk = parseAppPk(b.app_pk, network); // after the cheap checks: the pairing check costs ~25 ms
     const [out] = attestFor(provenId, [salt], network, appPk);
     log({ event: 'attest', x_id: provenId, identity: out.identity });
     return out;
@@ -140,11 +151,11 @@ export function createAttestor({
     if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
     const q = url.searchParams;
     const returnTo = returnTarget(q.get('return_to'));
-    const appPk = hexField(q.get('app_pk'), 32, 'app_pk');
     const network = parseNetwork(q.get('network'));
     const saltsRaw = (q.get('salts') || '').split(',');
     if (saltsRaw.length < 1 || saltsRaw.length > 2) throw new HttpError(400, 'bad_salts');
     const salts = saltsRaw.map((s) => hexField(s, 16, 'salt'));
+    const appPk = parseAppPk(q.get('app_pk'), network);
     const { verifier, challenge } = newPkce();
     const state = pending.put({ verifier, returnTo, appPk, network, salts });
     return {
@@ -207,7 +218,7 @@ export function createAttestor({
         return res.end();
       }
       if (req.method === 'GET' && url.pathname === '/pubkey') return sendJson(res, 200, { pubkey, mode }, cors);
-      if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true }, cors);
+      if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true, mode }, cors);
       if (req.method === 'GET' && url.pathname === '/lookup') {
         if (!lookup) throw new HttpError(503, 'lookup_not_configured');
         if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');

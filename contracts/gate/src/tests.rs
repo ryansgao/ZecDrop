@@ -23,9 +23,13 @@ fn app_pk() -> [u8; 144] {
 }
 
 fn set_context(prepaid_tgas: u64) {
+    set_context_from("relayer.testnet", prepaid_tgas);
+}
+
+fn set_context_from(predecessor: &str, prepaid_tgas: u64) {
     let ctx = VMContextBuilder::new()
         .current_account_id("gate.testnet".parse().unwrap())
-        .predecessor_account_id("relayer.testnet".parse().unwrap())
+        .predecessor_account_id(predecessor.parse().unwrap())
         .block_timestamp(NOW_S * 1_000_000_000)
         .prepaid_gas(Gas::from_tgas(prepaid_tgas))
         .build();
@@ -237,4 +241,87 @@ fn init_rejects_regtest_network() {
 fn init_rejects_bad_attestor_key() {
     set_context(300);
     let _ = Gate::new("00".into(), SIGNER.parse().unwrap(), 2, "t".into());
+}
+
+fn new_attestor() -> SigningKey {
+    SigningKey::from_bytes(&[9u8; 32])
+}
+
+#[test]
+fn owner_can_rotate_the_attestor_key() {
+    let mut g = gate();
+    set_context_from("gate.testnet", 300);
+    let new_hex = hex::encode(new_attestor().verifying_key().to_bytes());
+    g.set_attestor_public_key(new_hex.clone());
+    assert_eq!(g.config().attestor_public_key, new_hex);
+    let logs = near_sdk::test_utils::get_logs();
+    let old_hex = hex::encode(attestor().verifying_key().to_bytes());
+    assert_eq!(logs, vec![format!("attestor_public_key changed from {old_hex} to {new_hex}")]);
+
+    // A claim signed by the new key goes through.
+    set_context(300);
+    let e = NOW_S + 300;
+    let sig = sign(ATTEST_TAG, IDENTITY, &app_pk(), e, &new_attestor());
+    let _ = g.claim(IDENTITY.into(), e, sig, hex::encode(app_pk()));
+    assert_eq!(get_created_receipts().len(), 1);
+}
+
+#[test]
+#[should_panic(expected = "attestation signature is not valid")]
+fn old_attestor_key_is_refused_after_rotation() {
+    let mut g = gate();
+    set_context_from("gate.testnet", 300);
+    g.set_attestor_public_key(hex::encode(new_attestor().verifying_key().to_bytes()));
+    set_context(300);
+    let e = NOW_S + 300;
+    let _ = g.claim(IDENTITY.into(), e, good_sig(e), hex::encode(app_pk()));
+}
+
+#[test]
+#[should_panic(expected = "Method set_attestor_public_key is private")]
+fn other_accounts_cannot_rotate_the_attestor_key() {
+    let mut g = gate();
+    set_context_from("relayer.testnet", 300);
+    g.set_attestor_public_key(hex::encode(new_attestor().verifying_key().to_bytes()));
+}
+
+#[test]
+#[should_panic(expected = "Method set_attestor_public_key is private")]
+fn signer_contract_cannot_rotate_the_attestor_key() {
+    let mut g = gate();
+    set_context_from(SIGNER, 300);
+    g.set_attestor_public_key(hex::encode(new_attestor().verifying_key().to_bytes()));
+}
+
+#[test]
+#[should_panic(expected = "attestor_public_key must be 32 bytes of lowercase hex")]
+fn rotation_rejects_short_key() {
+    let mut g = gate();
+    set_context_from("gate.testnet", 300);
+    g.set_attestor_public_key("00".into());
+}
+
+#[test]
+#[should_panic(expected = "attestor_public_key must be 32 bytes of lowercase hex")]
+fn rotation_rejects_uppercase_hex() {
+    let mut g = gate();
+    set_context_from("gate.testnet", 300);
+    g.set_attestor_public_key(hex::encode(new_attestor().verifying_key().to_bytes()).to_uppercase());
+}
+
+#[test]
+#[should_panic(expected = "attestor_public_key must be 32 bytes of lowercase hex")]
+fn rotation_rejects_non_hex() {
+    let mut g = gate();
+    set_context_from("gate.testnet", 300);
+    g.set_attestor_public_key("zz".repeat(32));
+}
+
+#[test]
+fn refused_rotation_keeps_the_old_key() {
+    let mut g = gate();
+    set_context_from("gate.testnet", 300);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.set_attestor_public_key("00".into())));
+    assert!(r.is_err());
+    assert_eq!(g.config().attestor_public_key, hex::encode(attestor().verifying_key().to_bytes()));
 }

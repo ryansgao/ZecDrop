@@ -1,0 +1,20 @@
+{
+  "name": "@zcard/relayer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claim relayer: checks a claim like the gate would, sends gate.claim on NEAR (paying the gas) and returns the MPC's { big_y, big_c }.",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node bin/relayer.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "live-testnet": "node scripts/live-testnet.mjs"
+  },
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@scure/base": "2.4.0",
+    "near-api-js": "7.5.3"
+  }
+}

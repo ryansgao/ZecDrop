@@ -36,7 +36,7 @@ const json = (body) => ({ method: 'POST', headers: { 'content-type': 'applicatio
 
 async function claim(token, xId, salt, appSk, keyservice = K) {
   const app_pk = bytesToHex(x25519.getPublicKey(appSk));
-  const at = await fetch(`${A}/attest`, json({ x_access_token: token, x_id: xId, salt: bytesToHex(salt), network: 't', app_pk }));
+  const at = await fetch(`${A}/attest`, json({ x_access_token: token, x_id: xId, salt: bytesToHex(salt), network: 'r', app_pk }));
   if (at.status !== 200) return { status: at.status };
   const a = await at.json();
   const rel = await fetch(`${keyservice}/release`, json({ identity: a.identity, attestation: a.attestation, app_pk, expiry: a.expiry }));
@@ -48,7 +48,7 @@ test('recipient #1234 opens the card; #999 cannot', async () => {
   const mpk = hexToBytes((await (await fetch(`${K}/mpk`)).json()).mpk);
   const salt = randomBytes(16);
   const secret = randomBytes(32);
-  const envelope = sealEnvelope({ mpk, identity: computeIdentity('1234', salt, 't'), salt, secret });
+  const envelope = sealEnvelope({ mpk, identity: computeIdentity('1234', salt, 'r'), salt, secret });
 
   const ok = await claim('mock:1234', '1234', salt, x25519.utils.randomSecretKey());
   assert.equal(ok.status, 200);

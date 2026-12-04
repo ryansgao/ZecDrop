@@ -1,6 +1,7 @@
-// End to end: dev server + mock attestor + mock key service + system Chromium.
-// Send page makes a card for X id 1234 -> claim page opens it as mock:1234 -> the copied gift.zodl.com link carries
-// the same 32-byte secret. mock:9999 must fail. X's in-app viewer gets the "Open in Safari" hint.
+// End to end: dev server + mock attestor + mock relayer (NEAR gate + MPC stand-in) + mock key service + system Chromium.
+// Send page makes a testnet card for X id 1234 (sealed with the NEAR CKD mapping) -> claim page opens it as mock:1234
+// through /api/near/claim (d = C − a·Y) -> the copied gift.zodl.com link carries the same 32-byte secret. mock:9999
+// must fail. One regtest card goes through the key service instead. X's in-app viewer gets the "Open in Safari" hint.
 import { bech32m } from '@scure/base';
 import { expect, test } from '@playwright/test';
 
@@ -52,11 +53,15 @@ async function waitMade(page, resultSel = '#result') {
  * Makes a card on /s from a bot-style send link (Post mode). A reclaim id that came from the link must be confirmed
  * with the "This is my own X account" tick. Returns the sealed link, the backup's secret, and the card address.
  */
-async function makeCard(page, { to = '1234', amount = '0.05', from = '5678' } = {}) {
+async function makeCard(page, { to = '1234', amount = '0.05', from = '5678', network = null } = {}) {
   await page.goto(`/s#to=${to}&a=${amount}&from=${from}`);
   await expect(page.locator('#mode-x')).toBeChecked();
   await expect(page.locator('#to')).toHaveValue(to);
   await expect(page.locator('#height')).not.toHaveValue('');
+  if (network) {
+    await page.locator('details summary').click();
+    await page.locator('#network').selectOption(network);
+  }
   if (from) await page.locator('#from-confirm').check();
   await page.locator('#make').click();
   await waitMade(page);
@@ -64,7 +69,17 @@ async function makeCard(page, { to = '1234', amount = '0.05', from = '5678' } = 
   const address = (await page.locator('#address').textContent()).trim();
   await page.locator('#copy-backup').click();
   const backup = await clipboard(page);
-  return { sealed, address, backup, secret: giftSecret(backup).hex };
+  return { sealed, address, backup, secret: giftSecret(backup, network || 't').hex };
+}
+
+/** Records the paths of every /api/ request a page (or context) makes. */
+function apiCalls(target) {
+  const calls = [];
+  target.on('request', (r) => {
+    const p = new URL(r.url()).pathname;
+    if (p.startsWith('/api/')) calls.push(p);
+  });
+  return calls;
 }
 
 async function signIn(page, xId) {
@@ -77,9 +92,13 @@ test.beforeEach(async ({ context, baseURL }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
 });
 
-test('card for X id 1234: sealed on /s, opened on /c as mock:1234, same secret in the Zodl link', async ({ page, baseURL }) => {
+test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as mock:1234 through the relayer, same secret in the Zodl link', async ({ page, baseURL }) => {
   const problems = guard(page, baseURL);
+  const sendCalls = apiCalls(page);
   const card = await makeCard(page);
+  // Sealed offline with the dev relayer's gate and MPK (the dev server's override): no key service request at all.
+  await expect(page.locator('#sealed-to')).toHaveText('Sealed to the dev key network (gate zcard-gate-dev.test), not NEAR testnet: dev only.');
+  expect(sendCalls.filter((p) => p.startsWith('/api/keyservice') || p.startsWith('/api/near'))).toEqual([]);
 
   // Send page: the recipient lookup, the WASM path, the post intent, funding amount, sealed link shape.
   await expect(page.locator('#to-info')).toContainText('@alice');
@@ -98,6 +117,7 @@ test('card for X id 1234: sealed on /s, opened on /c as mock:1234, same secret i
   // Claim page as the recipient.
   const claim = await page.context().newPage();
   const claimProblems = guard(claim, baseURL);
+  const claimCalls = apiCalls(claim);
   await claim.goto(card.sealed);
   await expect(claim.locator('#card')).toBeVisible();
   await expect(claim.locator('#inapp')).toBeHidden();
@@ -113,7 +133,27 @@ test('card for X id 1234: sealed on /s, opened on /c as mock:1234, same secret i
   expect(got.hex).toBe(card.secret); // the same 32-byte card secret, decoded independently
   expect(got.height).toBe(new URL(card.sealed).hash.match(/&h=(\d+)/)[1]);
   expect(got.amount).toBeNull(); // the advisory amount is not authenticated, so it is not copied into the card
+  // The NEAR path: one attestation, one relayer claim (the recipient's envelope opened first), no key service.
+  expect(claimCalls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/attest', '/api/near/claim']);
 
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
+});
+
+test('regtest card: sealed with the key service MPK, opened through /api/keyservice/release, never the relayer', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const card = await makeCard(page, { network: 'r' });
+  await expect(page.locator('#sealed-to')).toHaveText('Sealed with the regtest key service (dev only).');
+  expect(card.sealed).toContain('#v=1&n=r&');
+  const claim = await page.context().newPage();
+  const claimProblems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await claim.locator('#copy-gift').click();
+  expect(giftSecret(await clipboard(claim), 'r').hex).toBe(giftSecret(card.backup, 'r').hex);
+  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/keyservice/mpk', '/api/attestor/attest', '/api/keyservice/release']);
   expect(problems).toEqual([]);
   expect(claimProblems).toEqual([]);
 });
@@ -123,8 +163,11 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   const claim = await page.context().newPage();
   const problems = guard(claim, baseURL);
   await claim.goto(card.sealed);
+  const calls = apiCalls(claim);
   await signIn(claim, '9999');
   await expect(claim.locator('#claim-error')).toHaveText("X account #9999 can't open this card: it was sealed to a different account.", { timeout: 30_000 });
+  // Both envelopes were tried through the NEAR path: d is released for 9999's own identities, which open neither.
+  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/attest', '/api/near/claim', '/api/attestor/attest', '/api/near/claim']);
   await expect(claim.locator('#opened')).toBeHidden();
 
   // The sender's reclaim envelope opens for 5678, with the same secret.
@@ -192,7 +235,7 @@ test('typing a @handle (mock resolver) with no bot link and no reclaim copy', as
 });
 
 test('pages ship the strict CSP header; a damaged link is refused', async ({ page, request }) => {
-  for (const p of ['/s', '/c', '/js/claim.js', '/lib/seal.browser.js']) {
+  for (const p of ['/s', '/c', '/js/claim.js', '/js/near-constants.js', '/js/dev-flag.js', '/lib/seal.browser.js']) {
     const r = await request.get(p);
     expect(r.status()).toBe(200);
     const csp = r.headers()['content-security-policy'];
@@ -343,40 +386,152 @@ test('X sign-in error return (#error=…) restores the card and shows the error;
   expect(problems).toEqual([]);
 });
 
-test('X sign-in success return (#x_id=&i0=&a0=…) with the stash opens the card and replaces the fragment', async ({ page, context, baseURL }) => {
+// The stash the sign-in button writes: for a testnet card the CKD scalar a and the 144-byte app key it attested
+// (opened through the relayer); for a regtest card the X25519 key pair (opened through the key service).
+for (const [network, opened] of [['t', ['/api/near/claim']], ['r', ['/api/keyservice/mpk', '/api/keyservice/release']]]) {
+  test(`X sign-in success return (#x_id=&i0=&a0=…) with the stash opens the card and replaces the fragment (network ${network})`, async ({ page, context, baseURL }) => {
+    const card = await makeCard(page, { network: network === 't' ? null : network });
+    const frag = card.sealed.split('#')[1];
+    const claim = await context.newPage();
+    const problems = guard(claim, baseURL);
+    await claim.goto('/s');
+    // What the attestor's OAuth callback returns for X account 1234, built from the mock attestor's /attest.
+    const ret = await claim.evaluate(async (frag) => {
+      const seal = await import('/lib/seal.browser.js');
+      const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      const link = seal.parseSealedLink(`#${frag}`);
+      let pk;
+      let stash;
+      if (link.network === 'r') {
+        const app = seal.appKeypair();
+        pk = app.pkHex;
+        stash = { appSk: hex(app.sk), pk };
+      } else {
+        const app = seal.ckdAppKey();
+        pk = app.appPkHex;
+        stash = { kind: 'ckd', a: app.aHex, pk };
+      }
+      const params = new URLSearchParams({ x_id: '1234' });
+      const envs = [link.recipient, link.sender].filter(Boolean);
+      for (let i = 0; i < envs.length; i++) {
+        const r = await fetch('/api/attestor/attest', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ x_access_token: 'mock:1234', x_id: '1234', salt: hex(seal.envelopeSalt(envs[i])), network: link.network, app_pk: pk }),
+        });
+        const att = await r.json();
+        if (i === 0) params.set('expiry', String(att.expiry));
+        params.set(`i${i}`, att.identity);
+        params.set(`a${i}`, att.attestation);
+      }
+      sessionStorage.setItem('zcard-claim-pending', JSON.stringify({ frag, ...stash }));
+      return params.toString();
+    }, frag);
+    const calls = apiCalls(claim);
+    await claim.goto(`/c#${ret}`);
+    await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+    await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+    expect(new URL(claim.url()).hash).toBe(`#${frag}`); // the attestations are gone from the address bar
+    expect(await claim.evaluate(() => sessionStorage.getItem('zcard-claim-pending'))).toBeNull(); // the app key is wiped
+    await claim.locator('#copy-gift').click();
+    expect(giftSecret(await clipboard(claim), network).hex).toBe(card.secret);
+    expect(calls.filter((p) => p !== '/api/config')).toEqual(opened); // the recipient's i0 opened: one key request
+    expect(problems).toEqual([]);
+  });
+}
+
+test('X sign-in return with a stash that does not fit the card (an X25519 key for a testnet card) is refused', async ({ page, context, baseURL }) => {
   const card = await makeCard(page);
   const frag = card.sealed.split('#')[1];
   const claim = await context.newPage();
   const problems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
   await claim.goto('/s');
-  // What the attestor's OAuth callback returns for X account 1234, built from the mock attestor's /attest.
-  const ret = await claim.evaluate(async (frag) => {
-    const seal = await import('/lib/seal.browser.js');
-    const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-    const link = seal.parseSealedLink(`#${frag}`);
-    const app = seal.appKeypair();
-    const params = new URLSearchParams({ x_id: '1234' });
-    const envs = [link.recipient, link.sender].filter(Boolean);
-    for (let i = 0; i < envs.length; i++) {
-      const r = await fetch('/api/attestor/attest', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ x_access_token: 'mock:1234', x_id: '1234', salt: hex(seal.envelopeSalt(envs[i])), network: link.network, app_pk: app.pkHex }),
-      });
-      const att = await r.json();
-      if (i === 0) params.set('expiry', String(att.expiry));
-      params.set(`i${i}`, att.identity);
-      params.set(`a${i}`, att.attestation);
-    }
-    sessionStorage.setItem('zcard-claim-pending', JSON.stringify({ frag, appSk: hex(app.sk), pk: app.pkHex }));
-    return params.toString();
-  }, frag);
-  await claim.goto(`/c#${ret}`);
-  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
-  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
-  expect(new URL(claim.url()).hash).toBe(`#${frag}`); // the attestations are gone from the address bar
-  await claim.locator('#copy-gift').click();
-  expect(giftSecret(await clipboard(claim)).hex).toBe(card.secret);
+  await stashForSignIn(claim, frag, '11'.repeat(32), '22'.repeat(32));
+  await claim.goto(`/c#x_id=1234&expiry=${Math.floor(Date.now() / 1000) + 300}&i0=${'zcard:v1:t:x:' + 'a'.repeat(64)}&a0=${'b'.repeat(128)}`);
+  await expect(claim.locator('#claim-error')).toContainText('the sign-in key in this tab does not fit this card');
+  await expect(claim.locator('#opened')).toBeHidden();
+  expect(calls.filter((p) => p.startsWith('/api/near'))).toEqual([]); // refused before any relayer call
   expect(problems).toEqual([]);
+});
+
+test('real sign-in button (testnet card): 144-byte CKD app key to /oauth/start, scalar stashed in this tab only', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, mode: 'real' } });
+  });
+  let start = null;
+  await claim.route('**/api/attestor/oauth/start?*', async (route) => {
+    start = new URL(route.request().url());
+    await route.fulfill({ status: 200, contentType: 'text/plain', body: 'stop here' });
+  });
+  await claim.goto(card.sealed);
+  await claim.locator('#signin-btn').click();
+  await expect.poll(() => start).not.toBeNull();
+  expect(start.searchParams.get('network')).toBe('t');
+  expect(start.searchParams.get('app_pk')).toMatch(/^[0-9a-f]{288}$/);
+  expect(start.searchParams.get('salts')).toMatch(/^[0-9a-f]{32},[0-9a-f]{32}$/);
+  expect(start.searchParams.get('return_to')).toBe(`${baseURL}/c`);
+  const stash = JSON.parse(await claim.evaluate(() => sessionStorage.getItem('zcard-claim-pending')));
+  expect(stash.frag).toBe(card.sealed.split('#')[1]);
+  expect(stash.kind).toBe('ckd');
+  expect(stash.pk).toBe(start.searchParams.get('app_pk'));
+  // The stashed scalar rebuilds exactly the attested key (what the return half checks before any relayer call).
+  expect(await claim.evaluate(async (a) => (await import('/lib/seal.browser.js')).ckdAppKeyFromScalar(a).appPkHex, stash.a)).toBe(stash.pk);
+  expect(problems).toEqual([]);
+});
+
+test('relayer errors are shown in plain words, and the sign-in can be retried', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  let fail = 'daily_cap_reached';
+  await claim.route('**/api/near/claim', async (route) => {
+    if (!fail) return route.continue();
+    const status = { daily_cap_reached: 429, attestation_expired: 401, near_timeout: 504 }[fail];
+    await route.fulfill({ status, json: { error: fail, ...(status === 504 ? { tx: 'abc' } : {}) } });
+  });
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#claim-error')).toContainText("as many cards today as it pays network fees for", { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toContainText('the card stays sealed and safe');
+  fail = 'attestation_expired';
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: Your sign-in expired before the key network answered (it lasts 5 minutes). Sign in again.');
+  fail = 'near_timeout';
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#claim-error')).toContainText('took too long');
+  fail = null;
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
+test('a static deploy ignores /api/config NEAR overrides: pinned gate + MPK, and a swapped key is refused', async ({ context, page, baseURL, request }) => {
+  // The dev server alone answers /js/dev-flag.js with true; the file every deploy ships says false.
+  expect(await (await request.get('/js/dev-flag.js')).text()).toContain('DEV_SERVER = true');
+  const { readFileSync } = await import('node:fs');
+  const shipped = readFileSync(new URL('../js/dev-flag.js', import.meta.url), 'utf8');
+  expect(shipped).toMatch(/^export const DEV_SERVER = false;$/m);
+  await context.route('**/js/dev-flag.js', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: shipped }));
+  const problems = guard(page, baseURL);
+  const sendCalls = apiCalls(page);
+  const card = await makeCard(page);
+  // /api/config still carries devNear, but the page sealed with the pinned NEAR testnet constants.
+  await expect(page.locator('#sealed-to')).toHaveText('Sealed to the NEAR testnet key network (gate zcard-gate-fd10ef.testnet).');
+  expect(sendCalls.filter((p) => p.startsWith('/api/keyservice') || p.startsWith('/api/near'))).toEqual([]);
+  // The claim page also uses the pinned MPK, so the dev relayer's answer (d under the dev msk) fails the pairing check
+  // before anything is decrypted: a relayer or /api/config that swaps the master key opens nothing.
+  const claim = await context.newPage();
+  const claimProblems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#claim-error')).toContainText('does not belong to this card, so nothing was opened', { timeout: 30_000 });
+  await expect(claim.locator('#opened')).toBeHidden();
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
 });
 
 // ---- Send by message (bearer mode) ----

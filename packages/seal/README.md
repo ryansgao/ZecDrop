@@ -92,7 +92,8 @@ this package's to change without a `v` bump.
 **Steps 1, 2 and 5 are done** (2026-12-04): `src/near.ts`, tests in `test/near.test.ts`, and one real testnet run
 through the gate contract in `contracts/gate` (accounts, transactions and results in `docs/NEAR.md`). Step 3 is done
 for testnet only with a provisional domain (2) and an unlocked test gate; step 4 works in the end-to-end script
-(`scripts/near-testnet-e2e.ts`) but not yet in the claim page; step 6 is still open. The text below is the original
+(`scripts/near-testnet-e2e.ts`) and in the pages (`web/`, through `services/relayer`; tested against the relayer's
+mock backend); step 6 is still open. The text below is the original
 plan, kept for its sources.
 
 Facts read from `near/mpc` `main@40479822b889` (2026-12-03) on 2026-12-04, with file paths and line numbers, are in

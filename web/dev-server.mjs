@@ -2,16 +2,21 @@
 // Dev server for the send (/s) and claim (/c) pages. DEV ONLY: it mocks X lookups and the chain tip, and can run the
 // `zcard` CLI for pages whose WASM failed to load (which sends the card key to this server).
 //
-//   node web/dev-server.mjs                     start services/dev.mjs (mock attestor + key service) and serve web/
-//   node web/dev-server.mjs --no-services       proxy to already-running services (ATTESTOR_URL, KEYSERVICE_URL)
+//   node web/dev-server.mjs                     start services/dev.mjs (mock attestor, key service, relayer) and serve web/
+//   node web/dev-server.mjs --no-services       proxy to already-running services (ATTESTOR_URL, KEYSERVICE_URL,
+//                                               RELAYER_URL)
 //
-// Env: WEB_PORT (8790; 0 = free port), WEB_HOST (127.0.0.1), ATTESTOR_URL / KEYSERVICE_URL (with --no-services),
+// Env: WEB_PORT (8790; 0 = free port), WEB_HOST (127.0.0.1), ATTESTOR_URL / KEYSERVICE_URL / RELAYER_URL (with --no-services),
 // ZCARD_TIP_HEIGHT (mocked birthday height, default 3900000), ZCARD_CLI (default packages/card/target/release/zcard),
 // LIGHTWALLETD_URL (a gRPC-web CompactTxStreamer, e.g. Envoy in front of Zebra; unset = claiming in the browser is off),
 // CONFIRM_POLL_MS (how often the claim page polls for confirmations, default 5000).
 // Routes: /s -> send.html, /c -> claim.html, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
-// /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /api/attestor/* and /api/keyservice/* -> the
-// services, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config, /api/dev/*.
+// /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /api/attestor/*, /api/keyservice/* and
+// /api/near/* (the claim relayer) -> the services, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config,
+// /api/dev/*.
+// NEAR overrides (dev only): when the relayer is the MOCK backend, its GET /config carries its dev gate and MPK; this
+// server puts them in /api/config as `devNear: { t: { gate, mpk } }` and answers /js/dev-flag.js with
+// `DEV_SERVER = true`, the only way the pages accept them (js/dev-flag.js ships `false`; a static deploy cannot flip it).
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -150,10 +155,26 @@ function proxyLightwalletd(req, res, base, rest) {
   req.pipe(up);
 }
 
-export function createDevServer({ attestorUrl, keyserviceUrl, mode = 'mock', network = 't', lightwalletdUrl = LIGHTWALLETD }) {
+/** The dev-only flag module: lets the pages take the dev relayer's GATE/MPK from /api/config (see js/dev-flag.js). */
+export const DEV_FLAG_JS = 'export const DEV_SERVER = true; // served by web/dev-server.mjs only\n';
+
+/**
+ * The `devNear` override for /api/config from the relayer's GET /config: only a mock relayer reports an `mpk`; a real
+ * (near) relayer gets none, so the pages keep the pinned constants.
+ */
+export async function devNearFrom(relayerUrl) {
+  if (!relayerUrl) return null;
+  const c = await (await fetch(`${relayerUrl}/config`)).json();
+  return c.mpk && c.gate && c.network ? { [c.network]: { gate: c.gate, mpk: c.mpk } } : null;
+}
+
+export function createDevServer({
+  attestorUrl, keyserviceUrl, relayerUrl = null, devNear = null, mode = 'mock', network = 't', lightwalletdUrl = LIGHTWALLETD,
+}) {
   const config = {
     mode, network, devCardCli: existsSync(CLI), devResolver: true, devTip: true,
     lightwalletd: !!lightwalletdUrl, confirmPollMs: Number(env.CONFIRM_POLL_MS || 5000),
+    ...(devNear ? { devNear } : {}),
   };
   return http.createServer(async (req, res) => {
     try {
@@ -161,6 +182,7 @@ export function createDevServer({ attestorUrl, keyserviceUrl, mode = 'mock', net
       const p = url.pathname;
       if (p.startsWith('/api/attestor/')) return await proxy(req, res, attestorUrl, p.slice('/api/attestor'.length) + url.search);
       if (p.startsWith('/api/keyservice/')) return await proxy(req, res, keyserviceUrl, p.slice('/api/keyservice'.length) + url.search);
+      if (p.startsWith('/api/near/') && relayerUrl) return await proxy(req, res, relayerUrl, p.slice('/api/near'.length) + url.search);
       if (p.startsWith('/api/lightwalletd/') && lightwalletdUrl) return proxyLightwalletd(req, res, lightwalletdUrl, p.slice('/api/lightwalletd'.length));
       if (p === '/api/config') return json(res, 200, config);
       if (p === '/api/dev/tip') return json(res, 200, { height: TIP, source: 'mocked placeholder, not read from a node' });
@@ -179,6 +201,7 @@ export function createDevServer({ attestorUrl, keyserviceUrl, mode = 'mock', net
       if (p.startsWith('/api/')) return json(res, 404, { error: 'not_found' });
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '');
 
+      if (p === '/js/dev-flag.js') return send(res, 200, DEV_FLAG_JS, { 'content-type': TYPES['.js'] });
       let file = STATIC.get(p) ?? STATIC.get(p.replace(/\.html$/, ''));
       if (!file && /^\/(js|css)\/[A-Za-z0-9._-]+$/.test(p)) file = path.join(WEB, p);
       if (!file || !existsSync(file)) return send(res, 404, 'not found', { 'content-type': 'text/plain' });
@@ -189,11 +212,11 @@ export function createDevServer({ attestorUrl, keyserviceUrl, mode = 'mock', net
   });
 }
 
-/** Starts services/dev.mjs as a child and reads the two service URLs from its output. */
+/** Starts services/dev.mjs as a child and reads the three service URLs from its output. */
 function startServices() {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(ROOT, 'services/dev.mjs')], {
-      env: { ...env, ATTESTOR_PORT: env.ATTESTOR_PORT ?? '0', KEYSERVICE_PORT: env.KEYSERVICE_PORT ?? '0' },
+      env: { ...env, ATTESTOR_PORT: env.ATTESTOR_PORT ?? '0', KEYSERVICE_PORT: env.KEYSERVICE_PORT ?? '0', RELAYER_PORT: env.RELAYER_PORT ?? '0' },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     let buf = '';
@@ -204,12 +227,12 @@ function startServices() {
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
-        const m = /^(attestor|keyservice)\s.*?(http:\/\/[^\s]+)/.exec(line);
+        const m = /^(attestor|keyservice|relayer)\s.*?(http:\/\/[^\s]+)/.exec(line);
         if (m) urls[m[1]] = m[2];
         else if (line.startsWith('{')) process.stdout.write(line + '\n'); // service request logs
-        if (urls.attestor && urls.keyservice && !urls.done) {
+        if (urls.attestor && urls.keyservice && urls.relayer && !urls.done) {
           urls.done = true;
-          resolve({ child, attestorUrl: urls.attestor, keyserviceUrl: urls.keyservice });
+          resolve({ child, attestorUrl: urls.attestor, keyserviceUrl: urls.keyservice, relayerUrl: urls.relayer });
         }
       }
     });
@@ -221,13 +244,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   let child = null;
   let attestorUrl = env.ATTESTOR_URL;
   let keyserviceUrl = env.KEYSERVICE_URL;
-  if (!process.argv.includes('--no-services')) ({ child, attestorUrl, keyserviceUrl } = await startServices());
-  if (!attestorUrl || !keyserviceUrl) throw new Error('set ATTESTOR_URL and KEYSERVICE_URL with --no-services');
-  const srv = createDevServer({ attestorUrl, keyserviceUrl });
+  let relayerUrl = env.RELAYER_URL || null;
+  if (!process.argv.includes('--no-services')) ({ child, attestorUrl, keyserviceUrl, relayerUrl } = await startServices());
+  if (!attestorUrl || !keyserviceUrl) throw new Error('set ATTESTOR_URL and KEYSERVICE_URL (and RELAYER_URL for testnet claims) with --no-services');
+  const devNear = await devNearFrom(relayerUrl);
+  const srv = createDevServer({ attestorUrl, keyserviceUrl, relayerUrl, devNear });
   srv.listen(PORT, HOST, () => {
     const base = `http://${HOST}:${srv.address().port}`;
     console.log(`web dev server  ${base}   send ${base}/s   claim ${base}/c#…`);
-    console.log(`  services: attestor ${attestorUrl}  keyservice ${keyserviceUrl}  (mock)`);
+    console.log(`  services: attestor ${attestorUrl}  keyservice ${keyserviceUrl}  relayer ${relayerUrl || 'not set (RELAYER_URL)'}`);
+    console.log(`  testnet cards seal to: ${devNear?.t ? `the dev relayer's mock key network (gate ${devNear.t.gate})` : 'the pinned NEAR testnet gate'}`);
     console.log(`  card CLI fallback: ${existsSync(CLI) ? CLI : 'not built'}`);
     console.log(`  light-wallet server (gRPC-web): ${LIGHTWALLETD || 'not set (LIGHTWALLETD_URL): claiming in the browser is off'}`);
   });

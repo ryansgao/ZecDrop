@@ -136,6 +136,56 @@ export function oauthErrorText(code) {
   return `${known || 'X sign-in failed.'} Try signing in again.${known ? '' : ` (${safe})`}`;
 }
 
+// NEAR account id rules (same regex as packages/seal): 2..64 chars, lowercase alphanumeric parts joined by - _ or .
+const NEAR_ACCOUNT_RE = /^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/;
+
+/**
+ * Which key network opens a sealed card of `network` (FORMAT-v1 §3): `{ kind: 'near', gate, mpk, dev }` for t and m,
+ * `{ kind: 'keyservice' }` for r (the mock key service, its MPK from /api/keyservice/mpk).
+ * GATE and MPK come from `pinned` (js/near-constants.js). `devNear` (the dev server's /api/config field,
+ * `{ t: { gate, mpk } }`) replaces them only when `devServer` is true, which only the running dev server can make so
+ * (js/dev-flag.js); a static deploy ships false, so a backend serving /api/config can never swap the master key.
+ */
+export function keyNetworkFor(network, { pinned, devNear = null, devServer = false }) {
+  if (network === 'r') return { kind: 'keyservice' };
+  const p = Object.hasOwn(pinned, network) ? pinned[network] : null;
+  if (!p) throw new Error(network === 'm' ? 'Mainnet cards are not available yet (testnet first).' : `unknown network ${network}`);
+  const o = devServer && devNear && Object.hasOwn(devNear, network) ? devNear[network] : null;
+  if (!o) return { kind: 'near', gate: p.gate, mpk: p.mpk, dev: false };
+  if (!NEAR_ACCOUNT_RE.test(o.gate || '') || !/^[0-9a-f]{192}$/.test(o.mpk || '')) throw new Error('dev server sent a malformed NEAR override');
+  return { kind: 'near', gate: o.gate, mpk: o.mpk, dev: true };
+}
+
+// The claim relayer's error codes (services/relayer README), in words. The card stays sealed in every case.
+const RELAYER_ERRORS = {
+  attestation_expired: 'Your sign-in expired before the key network answered (it lasts 5 minutes). Sign in again.',
+  attestation_ttl_too_long: "The sign-in checker's clock is ahead of the key network's. Wait a minute, then sign in again.",
+  bad_attestation: 'The key network did not accept the sign-in proof. Sign in again.',
+  bad_identity: 'The sign-in proof does not fit this card. Sign in again.',
+  bad_app_public_key: 'This browser sent a malformed one-time key. Reload the page and sign in again.',
+  bad_expiry: 'The sign-in proof was malformed. Sign in again.',
+  invalid_json: 'This page sent a malformed request. Reload it and sign in again.',
+  rate_limited: 'Too many tries from this connection. Wait a minute, then try again.',
+  daily_cap_reached: 'This site has opened as many cards today as it pays network fees for. Try again tomorrow; the card stays sealed and safe until then.',
+  relayer_unfunded: "This site's claim service has run out of network fees. Try again later; the card stays sealed and safe until then.",
+  near_timeout: 'The key network took too long to answer. Sign in again to retry.',
+  ckd_failed: 'The key network did not answer this time. Sign in again to retry.',
+  near_unavailable: 'Could not reach the key network (NEAR). Try again in a minute.',
+  near_failed: 'The key network refused the request. Try again in a minute.',
+  near_rejected: 'The key network refused the request. Try again in a minute.',
+  near_bad_response: 'The key network sent an answer this page cannot read. Try again in a minute.',
+  gas_too_low: "This site's claim service is misconfigured. Try again later.",
+  internal: "This site's claim service had a problem. Try again in a minute.",
+};
+
+/** One line for a failed relayer call (POST /api/near/claim). Unknown codes are shown as a sanitised code only. */
+export function relayerErrorText(code) {
+  const known = Object.hasOwn(RELAYER_ERRORS, code) ? RELAYER_ERRORS[code] : null;
+  if (known) return known;
+  const safe = /^[A-Za-z0-9_ ]{1,40}$/.test(code || '') ? code : 'unknown';
+  return `The key network request failed (${safe}). Try again in a minute.`;
+}
+
 /** The unsealed card link the send page hands out in "Send by message" mode: Zodl's gift.zodl.com form only. */
 export function isGiftLink(link) {
   return typeof link === 'string' && /^https:\/\/gift\.zodl\.com\/#v=1&key=z[a-z0-9]+&height=[0-9]+(&|$)/.test(link);

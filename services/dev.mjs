@@ -1,16 +1,21 @@
 #!/usr/bin/env node
-// Dev launcher: attestor (mock X mode) + key service on localhost, wired together.
-//   node services/dev.mjs              start both and keep running (Ctrl-C to stop)
-//   node services/dev.mjs --selftest   start both, run one mock claim round trip over HTTP, exit 0/1
-// Env: ATTESTOR_PORT (8787), KEYSERVICE_PORT (8788), DEV_HOST (127.0.0.1, loopback only: mock mode). Ports 0 = free ports.
-// Keys persist in services/attestor/.dev-data and services/keyservice/.dev-data (gitignored, dev only).
-// Run `npm install` in services/attestor and services/keyservice first.
+// Dev launcher: attestor (mock X mode), key service (network r) and the claim relayer with its MOCK backend (networks t:
+// emulates the NEAR gate + MPC network with a local msk), on localhost, wired to the attestor's key.
+//   node services/dev.mjs              start all three and keep running (Ctrl-C to stop)
+//   node services/dev.mjs --selftest   start them, run one mock claim round trip per path over HTTP, exit 0/1
+// Env: ATTESTOR_PORT (8787), KEYSERVICE_PORT (8788), RELAYER_PORT (8789), DEV_HOST (127.0.0.1, loopback only: mock
+// mode), DEV_GATE_ACCOUNT_ID (the mock gate's name, default zcard-gate-dev.test). Ports 0 = free ports.
+// Keys persist in services/{attestor,keyservice,relayer}/.dev-data (gitignored, dev only).
+// Run `npm install` in services/attestor, services/keyservice and services/relayer first.
 import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress } from './attestor/src/http.js';
 import { loadOrCreateSigningKey } from './attestor/src/keystore.js';
 import { createAttestor } from './attestor/src/server.js';
 import { loadOrCreateMsk } from './keyservice/src/msk-store.js';
 import { createKeyService } from './keyservice/src/server.js';
+import { createMockBackend } from './relayer/src/mock-backend.js';
+import { loadOrCreateMsk as loadOrCreateCkdMsk } from './relayer/src/msk-store.js';
+import { createRelayer } from './relayer/src/server.js';
 
 const env = process.env;
 const host = env.DEV_HOST || '127.0.0.1';
@@ -33,47 +38,84 @@ const keyservice = createKeyService({
   attestorMode: 'mock',
   log: log('keyservice'),
 });
+// Network t claims: the relayer's mock backend stands in for gate.claim + v1.signer (FORMAT-v1 section 4, NEAR
+// version). Its MPK and gate name are dev values: the pages use them only when served by web/dev-server.mjs.
+const ckd = createMockBackend({
+  msk: loadOrCreateCkdMsk(here('./relayer/.dev-data/msk.json')),
+  gateAccountId: env.DEV_GATE_ACCOUNT_ID || 'zcard-gate-dev.test',
+  network: 't',
+  attestorPublicKey: Uint8Array.from(Buffer.from(attestor.pubkey, 'hex')),
+  attestorMode: 'mock',
+  log: log('relayer'),
+});
+await ckd.init();
+// One browser on loopback makes every e2e claim, so the per-IP limit is raised; per-identity and daily limits stay.
+const relayer = createRelayer({ backend: ckd, perIp: { limit: 1000, windowMs: 60_000 }, log: log('relayer') });
+
 const aSrv = attestor.server();
 const kSrv = keyservice.server();
+const rSrv = relayer.server();
 const aPort = await listen(aSrv, Number(env.ATTESTOR_PORT ?? 8787));
 const kPort = await listen(kSrv, Number(env.KEYSERVICE_PORT ?? 8788));
+const rPort = await listen(rSrv, Number(env.RELAYER_PORT ?? 8789));
 const A = `http://${host}:${aPort}`;
 const K = `http://${host}:${kPort}`;
+const R = `http://${host}:${rPort}`;
 
 console.log(`attestor   (mock X: token "mock:<id>")  ${A}   pubkey ${attestor.pubkey}`);
-console.log(`keyservice (mock NEAR CKD)              ${K}   mpk ${keyservice.mpk.slice(0, 24)}…`);
+console.log(`keyservice (mock key service, r)        ${K}   mpk ${keyservice.mpk.slice(0, 24)}…`);
+console.log(`relayer    (mock NEAR gate + MPC, t)    ${R}   gate ${ckd.config.gate}  mpk ${ckd.config.mpk.slice(0, 24)}…`);
 console.log(`  POST ${A}/attest   { x_access_token, x_id, salt, network, app_pk }`);
 console.log(`  GET  ${K}/mpk     POST ${K}/release { identity, attestation, app_pk, expiry }`);
+console.log(`  GET  ${R}/config  POST ${R}/claim { identity, expiry, attestation, app_public_key }`);
 
 if (process.argv.includes('--selftest')) {
   const { x25519 } = await import('./keyservice/node_modules/@noble/curves/ed25519.js');
   const { openD } = await import('./keyservice/src/release.js');
   const { bls12_381, identityPoint } = await import('./keyservice/src/bls.js');
-  const appSk = x25519.utils.randomSecretKey();
-  const app_pk = Buffer.from(x25519.getPublicKey(appSk)).toString('hex');
-  const salt = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('hex');
-  const post = (u, b) => fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  // Each service has its own @noble install, so points are checked with the library instance that made them.
+  const { bls12_381: blsR } = await import('./relayer/node_modules/@noble/curves/bls12-381.js');
+  const { nearHashPoint, parseG1String, randomScalar } = await import('./relayer/src/ckd.js');
+  const hex = (b) => Buffer.from(b).toString('hex');
+  const fromHex = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
+  const pairs = (bls, d, Q, mpk) => bls.fields.Fp12.eql(bls.pairing(d, bls.G2.Point.BASE), bls.pairing(Q, mpk));
+  const salt = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+  const post = async (u, b) => (await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })).json();
   let ok = false;
   try {
-    const a = await (await post(`${A}/attest`, { x_access_token: 'mock:1234', x_id: '1234', salt, network: 't', app_pk })).json();
-    const r = await (await post(`${K}/release`, { identity: a.identity, attestation: a.attestation, app_pk, expiry: a.expiry })).json();
-    const d = openD(Uint8Array.from(Buffer.from(r.encrypted_d, 'hex')), appSk);
-    // d is msk·Q for this identity iff e(d, G2) == e(Q, MPK)
+    // Network r: X25519 app key -> key service /release -> d sealed to it.
+    const appSk = x25519.utils.randomSecretKey();
+    const app_pk = hex(x25519.getPublicKey(appSk));
+    const a = await post(`${A}/attest`, { x_access_token: 'mock:1234', x_id: '1234', salt: salt(), network: 'r', app_pk });
+    const r = await post(`${K}/release`, { identity: a.identity, attestation: a.attestation, app_pk, expiry: a.expiry });
+    const d = openD(fromHex(r.encrypted_d), appSk);
     const mpk = bls12_381.G2.Point.fromHex((await (await fetch(`${K}/mpk`)).json()).mpk);
-    const D = bls12_381.G1.Point.fromBytes(d);
-    ok = bls12_381.fields.Fp12.eql(bls12_381.pairing(D, bls12_381.G2.Point.BASE), bls12_381.pairing(identityPoint(a.identity), mpk));
-    console.log(`selftest: identity ${a.identity}  d ${Buffer.from(d).toString('hex').slice(0, 24)}…  ${ok ? 'OK' : 'FAIL'}`);
+    const okR = pairs(bls12_381, bls12_381.G1.Point.fromBytes(d), identityPoint(a.identity), mpk);
+    console.log(`selftest r: identity ${a.identity}  d ${hex(d).slice(0, 24)}…  ${okR ? 'OK' : 'FAIL'}`);
+
+    // Network t: CKD app key (a·G1 || a·G2) -> relayer /claim -> d = C − a·Y (FORMAT-v1 section 3.1).
+    const s = randomScalar();
+    const app144 = hex(new Uint8Array([...blsR.G1.Point.BASE.multiply(s).toBytes(true), ...blsR.G2.Point.BASE.multiply(s).toBytes(true)]));
+    const at = await post(`${A}/attest`, { x_access_token: 'mock:1234', x_id: '1234', salt: salt(), network: 't', app_pk: app144 });
+    const c = await post(`${R}/claim`, { identity: at.identity, expiry: at.expiry, attestation: at.attestation, app_public_key: app144 });
+    const cfg = await (await fetch(`${R}/config`)).json();
+    const dT = parseG1String(c.big_c).subtract(parseG1String(c.big_y).multiply(s));
+    const okT = pairs(blsR, dT, nearHashPoint(fromHex(cfg.mpk), cfg.gate, at.identity), blsR.G2.Point.fromHex(cfg.mpk));
+    console.log(`selftest t: identity ${at.identity}  tx ${c.tx}  ${okT ? 'OK' : 'FAIL'}`);
+    ok = okR && okT;
   } catch (e) {
     console.error('selftest FAILED:', e.message);
   }
   aSrv.close();
   kSrv.close();
+  rSrv.close();
   process.exit(ok ? 0 : 1);
 }
 
 const stop = () => {
   aSrv.close();
   kSrv.close();
+  rSrv.close();
   process.exit(0);
 };
 process.on('SIGINT', stop);

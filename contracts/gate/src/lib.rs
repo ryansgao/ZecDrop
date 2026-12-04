@@ -20,9 +20,13 @@
 //!
 //! `expiry` is unix seconds; it must be in the future and at most 600 s ahead of the block time.
 //!
-//! The contract holds no secrets and has no owner methods: no way to change the attestor key, the signer or the
-//! domain after `new`. Whoever holds a full-access key to this account can still redeploy it, so a production gate
-//! must have its keys removed (FORMAT-v1 section 3.1, "What must hold").
+//! The contract holds no secrets. Its one owner method is `set_attestor_public_key`, which only this account itself
+//! can call (`#[private]`: predecessor must equal the contract account, so a transaction signed with a full-access key
+//! of this account). It rotates the attestor key on testnet without changing the gate account, which would strand every
+//! card sealed to it (the account id is part of the identity point mapping). Nothing can change the signer, the domain
+//! or the network after `new`. A locked gate (no access keys) can never call `set_attestor_public_key`, nor be
+//! redeployed; until it is locked, whoever holds a full-access key can do both, so a production gate must have its keys
+//! removed (FORMAT-v1 section 3.1, "What must hold").
 
 use near_sdk::serde_json::json;
 use near_sdk::{env, near, require, AccountId, Gas, GasWeight, NearToken, PanicOnDefault, Promise};
@@ -101,6 +105,25 @@ impl Gate {
             domain_id,
             network,
         }
+    }
+
+    /// Replace the attestor key (32-byte Ed25519 key, lowercase hex, checked like in `new`). Callable only by this
+    /// contract account itself; claims signed by the old key are refused from the next call on.
+    #[private]
+    pub fn set_attestor_public_key(&mut self, attestor_public_key: String) {
+        // `#[private]` makes the exported wasm entry point refuse other callers; the same check here keeps it true for
+        // direct (unit-test) calls and documents the rule next to the code.
+        require!(
+            env::predecessor_account_id() == env::current_account_id(),
+            "Method set_attestor_public_key is private"
+        );
+        let key = decode_hex::<32>(&attestor_public_key, "attestor_public_key");
+        env::log_str(&format!(
+            "attestor_public_key changed from {} to {}",
+            hex::encode(self.attestor_public_key),
+            attestor_public_key
+        ));
+        self.attestor_public_key = key;
     }
 
     pub fn config(&self) -> GateConfig {

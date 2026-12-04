@@ -1,17 +1,22 @@
-// Claim page (/c). Parses the sealed link, signs the visitor in with X, gets d for their identity from the key service
-// (sealed to a one-time X25519 app key), opens the envelope, and re-emits the card as Zodl's gift.zodl.com link.
+// Claim page (/c). Parses the sealed link, signs the visitor in with X, gets d for their identity, opens the envelope,
+// and re-emits the card as Zodl's gift.zodl.com link. Where d comes from depends on the card's network:
+//  - t (testnet): NEAR CKD. A one-time app key A = (a·G1, a·G2) is attested with the identity; the claim relayer
+//    (/api/near/claim) sends gate.claim on NEAR and returns the MPC network's { big_y, big_c }; d = C − a·Y, checked
+//    against the pinned MPK (js/near-constants.js) before use (FORMAT-v1 §3.1 and §4, NEAR version).
+//  - r (regtest): the mock key service's /release, d sealed to a one-time X25519 app key (FORMAT-v1 §4).
 // A plain card link (/c#v=1&key=…&height=…, FORMAT-v1 §7) opens directly, with no sign-in.
 // Either way the card can then be claimed right here (packages/engine in a Web Worker): "Send to my Zcash address"
 // sweeps it to a unified address, "Pass it on" sweeps it into a brand-new card and hands out that card's link.
 // Design: docs/design.html sections 2, 2b and 4. Format: docs/FORMAT-v1.md sections 1-5 and 7.
 import {
-  appKeypair, envelopeIdentity, envelopeSalt, openEnvelope, openWithAppKey, parseSealedLink,
+  appKeypair, ckdAppKey, ckdAppKeyFromScalar, ckdCheckKey, ckdUnmask, envelopeIdentity, envelopeSalt, identityPoint,
+  openEnvelope, openWithAppKey, parseSealedLink,
 } from '/lib/seal.browser.js';
-import { $, copyText, flash, getJSON, loadCardModule, loadConfig, postJSON, setText, show } from './common.js';
+import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, setText, show } from './common.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
   bearerLinkFromFragment, bearerShareText, claimHereLink, errorLine, fromClaimText, inXViewer, isIOS, normXId,
-  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, safariLink, toHex, zatsToZec,
+  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, relayerErrorText, safariLink, toHex, zatsToZec,
 } from './util.js';
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
@@ -113,22 +118,80 @@ function envelopes() {
 }
 
 /**
- * One envelope: d from the key service for an attested identity, then open. Returns the secret, or null when this
- * envelope is sealed to someone else (the key matched the identity, but the envelope does not open with it).
+ * The one-time app key for a sign-in, by network. t: a CKD key (scalar `a`, A = a·G1 || a·G2, 144 bytes) for the
+ * NEAR relayer. r: an X25519 key pair for the key service's release blob. `pk` is what the attestor signs as app_pk.
+ * `stash()` is what survives the X redirect (sessionStorage, this tab only); `wipe()` drops the secret after use.
  */
-async function openOne(env, xId, att, appSk, mpk) {
+function newAppKey(kn) {
+  if (kn.kind === 'near') {
+    const k = ckdAppKey();
+    return { kind: 'ckd', pk: k.appPkHex, a: k.a, stash: () => ({ kind: 'ckd', a: k.aHex, pk: k.appPkHex }), wipe() { this.a = null; } };
+  }
+  const k = appKeypair();
+  return { kind: 'x25519', pk: k.pkHex, sk: k.sk, stash: () => ({ appSk: toHex(k.sk), pk: k.pkHex }), wipe() { k.sk.fill(0); } };
+}
+
+/** The app key back from the stash; refused if it does not fit the card's key network or its public half. */
+function appKeyFromStash(stash, kn) {
+  if (kn.kind === 'near') {
+    if (stash.kind !== 'ckd' || !/^[0-9a-f]{64}$/.test(stash.a || '')) throw new Error('the sign-in key in this tab does not fit this card. Sign in again');
+    const k = ckdAppKeyFromScalar(stash.a);
+    if (k.appPkHex !== stash.pk) throw new Error('the sign-in key in this tab is damaged. Sign in again');
+    return { kind: 'ckd', pk: k.appPkHex, a: k.a, wipe() { this.a = null; } };
+  }
+  if (!/^[0-9a-f]{64}$/.test(stash.appSk || '')) throw new Error('the sign-in key in this tab does not fit this card. Sign in again');
+  const sk = Uint8Array.from(stash.appSk.match(/../g), (h) => parseInt(h, 16));
+  return { kind: 'x25519', pk: stash.pk, sk, wipe: () => sk.fill(0) };
+}
+
+/** POST /api/near/claim; relayer error codes become plain sentences (util.js relayerErrorText). */
+async function relayerClaim(body) {
+  try {
+    return await postJSON('/api/near/claim', body);
+  } catch (e) {
+    throw new Error(relayerErrorText(e.message));
+  }
+}
+
+/** d for an attested identity, as 48-byte G1 hex, from the card's key network. Checked against MPK before it is used. */
+async function getKey(att, app, kn) {
+  if (kn.kind === 'near') {
+    progress('Asking the key network for your key. This takes 5 to 15 seconds…');
+    const resp = await relayerClaim({ identity: att.identity, expiry: att.expiry, attestation: att.attestation, app_public_key: app.pk });
+    const d = ckdUnmask(resp, app.a);
+    // e(d, G2) == e(Q, MPK): the answer is the key for THIS identity under the pinned master key, whoever relayed it.
+    if (!ckdCheckKey(d, identityPoint(att.identity, kn.hashToG1), kn.mpk)) {
+      throw new Error('The key network answered with a key that does not belong to this card, so nothing was opened. Try again later.');
+    }
+    return d;
+  }
+  progress('Getting your key from the key service…');
+  const { encrypted_d } = await postJSON('/api/keyservice/release', {
+    identity: att.identity, attestation: att.attestation, app_pk: app.pk, expiry: att.expiry,
+  });
+  return toHex(openWithAppKey(encrypted_d, app.sk));
+}
+
+/**
+ * One envelope: d for an attested identity, then open. Returns the secret, or null when this envelope is sealed to
+ * someone else (the key matched the identity, but the envelope does not open with it).
+ */
+async function openOne(env, xId, att, app, kn) {
   const n = state.link.network;
   if (att.identity !== envelopeIdentity(env, xId, n)) throw new Error('the sign-in checker attested a different identity');
-  const { encrypted_d } = await postJSON('/api/keyservice/release', {
-    identity: att.identity, attestation: att.attestation, app_pk: att.app_pk, expiry: att.expiry,
-  });
-  const d = openWithAppKey(encrypted_d, appSk);
+  const d = await getKey(att, app, kn);
   try {
-    return openEnvelope(env, toHex(d), xId, n, { mpkG2Hex: mpk });
+    return openEnvelope(env, d, xId, n, { mpkG2Hex: kn.mpk, ...(kn.hashToG1 ? { hashToG1: kn.hashToG1 } : {}) });
   } catch (e) {
     if (e.code === 'decrypt-failed') return null;
-    throw e; // key-mismatch: the key service returned a key for another identity
+    throw e; // key-mismatch: the key network returned a key for another identity
   }
+}
+
+/** The card's key network with its MPK: pinned (t) or fetched from the mock key service (r). */
+async function cardKeyNetwork() {
+  const kn = keyNetwork(state.link.network, config);
+  return kn.kind === 'near' ? kn : { ...kn, mpk: (await getJSON('/api/keyservice/mpk')).mpk };
 }
 
 async function unsealed(secret, xId, role) {
@@ -313,33 +376,33 @@ async function watchConfirmations(txid, endpoint, kind) {
 
 async function mockClaim(xId) {
   const n = state.link.network;
-  const app = appKeypair(); // one-time X25519 key; d comes back sealed to it
-  progress('Checking your X account…');
-  const { mpk } = await getJSON('/api/keyservice/mpk');
-  for (const { role, env } of envelopes()) {
-    const salt = toHex(envelopeSalt(env));
-    const att = await postJSON('/api/attestor/attest', {
-      x_access_token: `mock:${xId}`, x_id: xId, salt, network: n, app_pk: app.pkHex,
-    });
-    progress('Getting your key from the key network…');
-    const secret = await openOne(env, xId, { ...att, app_pk: app.pkHex }, app.sk, mpk);
-    if (secret) {
-      app.sk.fill(0);
-      return unsealed(secret, xId, role);
+  const kn = await cardKeyNetwork();
+  const app = newAppKey(kn); // one-time key; d comes back encrypted to it
+  try {
+    for (const { role, env } of envelopes()) {
+      progress('Checking your X account…');
+      const salt = toHex(envelopeSalt(env));
+      const att = await postJSON('/api/attestor/attest', {
+        x_access_token: `mock:${xId}`, x_id: xId, salt, network: n, app_pk: app.pk,
+      });
+      const secret = await openOne(env, xId, att, app, kn);
+      if (secret) return unsealed(secret, xId, role);
     }
+  } finally {
+    app.wipe();
   }
-  app.sk.fill(0);
   showClaimError(`X account #${xId} can't open this card: it was sealed to a different account.`);
 }
 
 // ---- real sign-in: X OAuth 2.0 through the attestor (never tested against live X; see README) ----
 
-function startOAuth() {
-  const app = appKeypair();
+async function startOAuth() {
+  const kn = keyNetwork(state.link.network, config); // throws for a network with no key network (mainnet)
+  const app = newAppKey(kn);
   const salts = envelopes().map(({ env }) => toHex(envelopeSalt(env)));
-  sessionStorage.setItem(STASH, JSON.stringify({ frag: state.frag, appSk: toHex(app.sk), pk: app.pkHex }));
+  sessionStorage.setItem(STASH, JSON.stringify({ frag: state.frag, ...app.stash() }));
   const q = new URLSearchParams({
-    return_to: `${location.origin}/c`, app_pk: app.pkHex, network: state.link.network, salts: salts.join(','),
+    return_to: `${location.origin}/c`, app_pk: app.pk, network: state.link.network, salts: salts.join(','),
   });
   location.assign(`/api/attestor/oauth/start?${q}`); // runs only inside the sign-in button's click handler
 }
@@ -349,16 +412,20 @@ async function finishOAuth({ stash, params }) {
   const xId = normXId(params.get('x_id'));
   const expiry = Number(params.get('expiry'));
   if (!xId || !Number.isSafeInteger(expiry)) throw new Error('sign-in returned no X account');
-  progress('Getting your key from the key network…');
-  const { mpk } = await getJSON('/api/keyservice/mpk');
-  const appSk = Uint8Array.from(stash.appSk.match(/../g), (h) => parseInt(h, 16));
+  const kn = await cardKeyNetwork();
+  const app = appKeyFromStash(stash, kn);
   const list = envelopes();
-  for (let i = 0; i < list.length; i++) {
-    const identity = params.get(`i${i}`);
-    const attestation = params.get(`a${i}`);
-    if (!identity || !attestation) continue;
-    const secret = await openOne(list[i].env, xId, { identity, attestation, expiry, app_pk: stash.pk }, appSk, mpk);
-    if (secret) return unsealed(secret, xId, list[i].role);
+  try {
+    // Recipient first, then the sender's reclaim copy: on NEAR each try is one transaction, so stop at the first that opens.
+    for (let i = 0; i < list.length; i++) {
+      const identity = params.get(`i${i}`);
+      const attestation = params.get(`a${i}`);
+      if (!identity || !attestation) continue;
+      const secret = await openOne(list[i].env, xId, { identity, attestation, expiry }, app, kn);
+      if (secret) return unsealed(secret, xId, list[i].role);
+    }
+  } finally {
+    app.wipe();
   }
   showClaimError(`X account #${xId} can't open this card: it was sealed to a different account.`);
 }
@@ -371,7 +438,7 @@ $('signin-btn').addEventListener('click', () => {
     show('mock-signin', true);
     $('mock-id').focus();
   } else {
-    startOAuth();
+    startOAuth().catch(showClaimError);
   }
 });
 

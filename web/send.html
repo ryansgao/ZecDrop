@@ -13,7 +13,7 @@
 <main>
 <p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. The App Store and Play Store Zodl is mainnet-only, so fund and redeem with a testnet wallet. Unaudited: do not use real money. <a href="https://github.com/ryansgao/x.com-zec" rel="noopener noreferrer">Source on GitHub</a></p>
   <h1>Send ZEC</h1>
-  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in, X account lookup and the key service are mocked. Testnet only.</p>
+  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in, X account lookup and the key network (NEAR on testnet, the key service on regtest) are mocked.</p>
   <p id="cli-banner" class="banner warn" hidden>Dev only: the card module (WASM) did not load, so this card was made by the <code>zcard</code> CLI on the dev server. The dev server saw the card key. Never use this mode with real money.</p>
 
   <section id="form">
@@ -75,6 +75,7 @@
 
   <section id="result" hidden>
     <p class="ok">Card made. <span id="made-by" class="made-by"></span></p>
+    <p id="sealed-to" class="small"></p>
 
     <h2>1. Post it</h2>
     <p class="small">Post first, then fund: the public post carries your sealed reclaim copy, so funded money can't be stranded if this page is closed.</p>
