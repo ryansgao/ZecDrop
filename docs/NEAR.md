@@ -48,6 +48,10 @@ account itself can call it, so a locked gate can never change its key. A product
 | `set_attestor_public_key` signed by the caller account | `FraBBmkyqPyLggyMhshd5kW7HEhYQEcgdPxxfqvYgYfp` | 280545573 | refused: `Smart contract panicked: Method set_attestor_public_key is private` |
 | Function-call key for the relayer on the caller account (`claim` on the gate only, 1 NEAR allowance; `add-relayer-key.sh`) | `EujrqKGqrnNnWCtkDony3bpffcSBwMxRBwSe9ZpVQj2s` | 280549662 | success: key `ed25519:E9242GHG…` |
 | **End-to-end `claim` through the relayer** (`services/relayer` `npm run live-testnet`: `bin/relayer.mjs` with the NEAR backend, `FailoverRpcProvider`, that function-call key) | `FiotpzmFtR4UcJcdJshb63eizpKzd7uxVUWp3eiPMdw8` | 280549697 | **success**: HTTP 200 in 10.5 s, unmasked, `ckdCheckKey` passes, envelope opens |
+| Function-call key for the deployed relayer (made on the API host, never left it; `claim` on the gate only, 5 NEAR allowance) | `EDnEnU1iFArLbF7JdUNiHiS4qRMbqsA9dm4Xui43YQnV` | — | success: key `ed25519:BrihgXyX…` |
+| **End-to-end `claim` through the deployed site** (`RELAYER_URL=https://passnote.ships.sh/api/near npm run live-testnet`) | `Ha1ifWUXsN8ZfLMj9h2n6bVv4xPF1rWBGrTHecUfV6gb` | — | **success**: HTTP 200 in 9.4 s, `ckdCheckKey` passes, envelope opens |
+| `set_attestor_public_key` to the deployed attestor's key `5cc0874b…bf85` | `Psne7rhVjJB8d8D8D9iuy1NkgC2iFoc3vAeBaiwpSNs` | — | success: logs `changed from 8e0e…df02 to 5cc0…bf85`; from here the test key is refused |
+| Test-key claim after the rotation (relayer's copy of the key still old) | `9gR9m3DsuJ3PhYsyDdt4V5Ge9Zeswoz4TtxhJmLijnNh` | — | refused on chain: `bad_attestation` (one wasted transaction; the relayer now re-reads the key after such a refusal) |
 
 ## The end-to-end run, step by step
 
