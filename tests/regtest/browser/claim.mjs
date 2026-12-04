@@ -33,6 +33,8 @@ const to = arg('--to');
 const expectError = arg('--expect-error');
 const proveTimeout = Number(arg('--prove-timeout-ms', 600_000));
 const live = process.argv.includes('--live');
+// --resolve <ip>: send the site's hostname to this address (a machine whose DNS still caches a fresh name as missing).
+const resolveIp = arg('--resolve');
 const confirmTimeout = Number(arg('--confirm-timeout-ms', live ? 900_000 : 60_000));
 const report = (step, ok, detail = {}) => console.log(JSON.stringify({ step, ok, detail }));
 
@@ -57,7 +59,8 @@ async function main() {
   if (!oldLink.startsWith('https://gift.zodl.com/#') || !fragment) throw new Error('expected a gift.zodl.com card link on stdin');
   const origin = new URL(base).origin;
 
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true });
+  const args = resolveIp ? [`--host-resolver-rules=MAP ${new URL(base).hostname} ${resolveIp}`] : [];
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true, args });
   const problems = [];
   try {
     const context = await browser.newContext();

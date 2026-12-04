@@ -24,6 +24,8 @@ const arg = (name, def) => {
 const base = arg('--base');
 const to = arg('--to', '1234');
 const from = arg('--from', '5678');
+// --resolve <ip>: send the site's hostname to this address (a machine whose DNS still caches a fresh name as missing).
+const resolveIp = arg('--resolve');
 let failed = false;
 const report = (step, ok, detail = {}) => {
   if (!ok) failed = true;
@@ -33,7 +35,8 @@ const report = (step, ok, detail = {}) => {
 async function main() {
   if (!base) throw new Error('--base is required');
   const origin = new URL(base).origin;
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true });
+  const args = resolveIp ? [`--host-resolver-rules=MAP ${new URL(base).hostname} ${resolveIp}`] : [];
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true, args });
   const problems = [];
   try {
     const context = await browser.newContext();
