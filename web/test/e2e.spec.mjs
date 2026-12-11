@@ -1974,6 +1974,26 @@ test('a pass-on refused as a conflict hides the new card: Pass it on starts over
   expect(problems).toEqual([]);
 });
 
+test('a broadcast refused by the site\'s rate limit is not "may still go through": nothing moved, nothing is watched, Send works again (F9)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: [{ result: summary() }],
+    sweep: [sweepAnswer(TX_A, { error: "server: SendTransaction: code: 'The service is currently unavailable', message: \"local_rate_limited\"" })],
+  });
+  await openStubbedCard(page, 14);
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  const err = page.locator('#here-error');
+  await expect(err).toHaveText("This site's connection to the Zcash network is busy. Nothing moved. Try again in a minute, or use Copy link for Zodl above.");
+  await expect(page.locator('#send-go')).toBeEnabled();
+  await expect(page.locator('#tx')).toBeHidden();
+  await page.waitForTimeout(300); // the confirmation poll runs every 30 ms here: none may start
+  expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'status')).toHaveLength(0);
+  expect(problems).toEqual([]);
+});
+
 test('a refusal for another reason (Zebra answers -25 for all) is not called a race: the money is still on the card (F4)', async ({ page, baseURL }) => {
   await claimConfig(page);
   await stubEngine(page, {

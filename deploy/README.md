@@ -73,7 +73,11 @@ a header the pages host sets from the visitor's `cf-connecting-ip` instead (`doc
 attestor and relayer are in memory and reset on restart. The light-wallet routes have two buckets per method in
 `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a request
 without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their own
-bucket, and the site-wide ceiling still held.
+bucket, and the site-wide ceiling still held. A visitor here is an IP, so a room behind one NAT (a demo room, venue
+Wi-Fi) shares one 120: a page watching a claim it sent polls about once a block (25 s), roughly 2.4 calls a minute per
+method, so about 50 pages watching at once from one IP fill a method's bucket, sooner when scans come in bursts. Those
+pages then say the connection is busy and keep polling; nothing is lost. Before an event in one room, raise
+`max_tokens` / `tokens_per_fill` of the per-visitor bucket (the 600 site-wide ceiling still holds).
 
 ## Checked
 

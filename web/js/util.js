@@ -372,12 +372,14 @@ const RATE_LIMIT_RE = /local_rate_limited|rate.?limit|resource.?exhausted|\b429\
 /**
  * The kind of an engine error ("<kind>: <message>", packages/engine): 'lost' (the broadcast's answer never came: it may
  * have gone out), 'conflict' (refused because another transaction spends the card's money), 'refused' (refused for
- * another reason: nothing went out), 'busy' (rate limited), 'chain' (the server is on another network), 'unreachable'
- * (any other server or scan failure), or 'user' (a message already written for the person: link, address, funds…).
+ * another reason: nothing went out), 'busy' (rate limited; a broadcast turned away never reached the node), 'chain'
+ * (the server is on another network), 'unreachable' (any other server or scan failure), or 'user' (a message already
+ * written for the person: link, address, funds…).
  */
 export function engineErrorKind(message) {
   const m = String(message ?? '');
-  if (/^server: SendTransaction\b/.test(m)) return 'lost';
+  // A broadcast the site's edge (or the server) refused for its rate limit never reached the node: busy, not lost.
+  if (/^server: SendTransaction\b/.test(m)) return RATE_LIMIT_RE.test(m) ? 'busy' : 'lost';
   if (/^server: transaction rejected\b/.test(m)) return SPEND_CONFLICT_RE.test(m) ? 'conflict' : 'refused';
   if (/^(server|scan|chain): /.test(m) && RATE_LIMIT_RE.test(m)) return 'busy';
   if (/^chain: /.test(m)) return 'chain';

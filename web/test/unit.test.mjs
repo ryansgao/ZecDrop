@@ -649,6 +649,11 @@ test('engine errors in words: no raw gRPC text, "nothing moved" only when true, 
   assert.match(engineErrorText(RATE_LIMITED, { amountRow: true }), /^could not read the Zcash network just now: this site's connection to it is busy\./);
   // A lost broadcast answer is never "nothing moved": the transaction may have gone out.
   assert.equal(engineErrorKind(LOST), 'lost');
+  // A broadcast the edge refused for its rate limit never reached the node: busy, not lost (F9).
+  const SEND_LIMITED = "server: SendTransaction: code: 'The service is currently unavailable', message: \"local_rate_limited\"";
+  assert.equal(engineErrorKind(SEND_LIMITED), 'busy');
+  assert.match(engineErrorText(SEND_LIMITED), /^This site's connection to the Zcash network is busy\. Nothing moved\./);
+  assert.equal(engineErrorKind("server: SendTransaction: the Zcash network server is not answering"), 'lost'); // the page's own deadline
   assert.doesNotMatch(engineErrorText(LOST), /[Nn]othing moved/);
   assert.match(engineErrorText(LOST), /may still go through/);
   assert.equal(engineErrorKind('chain: the server is on `main`, the card is for `test`'), 'chain');

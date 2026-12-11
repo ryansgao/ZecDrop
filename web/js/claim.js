@@ -649,8 +649,9 @@ async function claimHere(kind, to) {
     for (const n of ['scan', 'prove', 'send']) if ($(`step-${n}`).dataset.state === 'active') step(n, 'failed');
     const message = String(e?.message ?? e);
     const cls = refusal ? 'refusal' : engineErrorKind(message);
-    // A refused broadcast never entered the mempool: this try is not on the network (an earlier one may be).
-    if (attempt && (cls === 'conflict' || cls === 'refused')) here.sent = here.sent.filter((c) => c !== attempt);
+    // A refused broadcast never entered the mempool, nor did one turned away by a rate limit: this try is not on the
+    // network (an earlier one may be).
+    if (attempt && (cls === 'conflict' || cls === 'refused' || cls === 'busy')) here.sent = here.sent.filter((c) => c !== attempt);
     // The node's refusal text is not proof of a race (Zebra gives every refusal one code): read the card again.
     let rescan = null;
     if ((cls === 'conflict' || cls === 'refused') && !here.sent.length) {
