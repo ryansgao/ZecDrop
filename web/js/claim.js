@@ -214,7 +214,8 @@ async function relayerClaim(body) {
   try {
     return await postJSON('/api/near/claim', body);
   } catch (e) {
-    throw new Error(relayerErrorText(e.message));
+    // No status: fetch itself failed (offline, connection dropped), so no service answered.
+    throw new Error(relayerErrorText(e.message, { status: e.status ?? 0, retryAfterS: e.body?.retry_after_s }));
   }
 }
 
@@ -444,9 +445,12 @@ async function claimHere(kind, to) {
       setText('here-balance', `This card also holds ${zatsToZec(BigInt(sum.unsupportedOrchardZats))} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`);
     }
     if (sum.spendableZats === 0) {
+      // Checking again from this page is free; a sealed card reopened by reload costs a sign-in and one of its few
+      // opens an hour (relayer per-identity limit), so say to stay.
+      const reopen = state.link ? ' Reloading or reopening the link means signing in again, and a card can be opened only a few times an hour.' : '';
       throw new Error(sum.balanceZats > 0
-        ? `The money on this card is not confirmed yet. Try again in about ${sum.blocksToWait} blocks (${Math.ceil(sum.blocksToWait * 25 / 60)} min).`
-        : 'This card is empty: it was already claimed, or it has not been funded yet.');
+        ? `The money on this card is not confirmed yet. Keep this page open and press the button again in about ${sum.blocksToWait} blocks (${Math.ceil(sum.blocksToWait * 25 / 60)} min).${reopen}`
+        : `This card is empty: it was already claimed, or it has not been funded yet. If it is still being funded, keep this page open and press the button again in a few minutes.${reopen}`);
     }
     setText('here-balance', `The card holds ${zatsToZec(BigInt(sum.spendableZats))} ZEC. ` +
       `Moving ${zatsToZec(BigInt(sum.sweepZats))} ZEC after the ${zatsToZec(BigInt(sum.feeZats))} ZEC network fee.`);
@@ -623,7 +627,8 @@ async function sessionClaim() {
 
 /** A failed /session/attest in plain words: never a raw code, never advice to sign in with X again. */
 function sessionErrorText(e) {
-  if (e.message === 'rate_limited') return 'This account has opened many cards in the last hour. Try again later.';
+  if (e.message === 'xid_rate_limited') return 'This X account was used to open cards many times in the last hour. Try again in an hour; the card stays sealed and safe.';
+  if (e.message === 'rate_limited') return 'Too many tries from this network just now. Wait a minute, then try again.';
   if (e.status === undefined || e.status >= 500) return 'Could not reach the sign-in checker just now. Try again in a minute.';
   return 'Could not open the card with your sign-in on this browser. Try again, or sign out and sign in with X.';
 }

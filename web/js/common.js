@@ -92,6 +92,7 @@ export async function postJSON(url, data) {
     const err = new Error(body.error ? `${body.error}` : `HTTP ${r.status}`);
     err.status = r.status;
     err.service = url;
+    err.body = body; // the service's other fields (e.g. the relayer's retry_after_s)
     throw err;
   }
   return body;

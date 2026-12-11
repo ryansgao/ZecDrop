@@ -794,6 +794,57 @@ test('relayer errors are shown in plain words, and the sign-in can be retried', 
   expect(problems).toEqual([]);
 });
 
+test('relayer limits and outages: the per-card hour with its real wait, the service down or unreachable, the edge timeout; then a retry opens', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  let fail = 'identity_rate_limited';
+  await claim.route('**/api/near/claim', async (route) => {
+    if (fail === 'identity_rate_limited') return route.fulfill({ status: 429, json: { error: fail, retry_after_s: 1499 } });
+    if (fail === 'down') return route.fulfill({ status: 503, contentType: 'text/plain', body: 'no healthy upstream' });
+    if (fail === 'edge_timeout') return route.fulfill({ status: 504, contentType: 'text/plain', body: 'upstream request timeout' });
+    if (fail === 'offline') return route.abort('failed');
+    return route.continue();
+  });
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  const err = claim.locator('#claim-error');
+  await expect(err).toContainText('tried many times with your X account in the last hour. Try again in 25 minutes', { timeout: 30_000 });
+  await expect(err).not.toContainText('connection');
+  fail = 'down';
+  await claim.locator('#mock-go').click();
+  await expect(err).toHaveText("Could not open the card: This site's claim service is not answering right now. Try again in a few minutes; the card stays sealed and safe.");
+  fail = 'offline';
+  await claim.locator('#mock-go').click();
+  await expect(err).toHaveText("Could not open the card: Could not reach this site's claim service. Check your connection, then try again in a minute; the card stays sealed and safe.");
+  fail = 'edge_timeout';
+  await claim.locator('#mock-go').click();
+  await expect(err).toHaveText('Could not open the card: The key network took too long to answer. Sign in again to retry.');
+  fail = null;
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
+test("returning visitor over a limit: the X account's hour and the network's minute read differently", async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '9999');
+  await expect(claim.locator('#claim-error')).toBeVisible({ timeout: 30_000 });
+  await claim.reload();
+  await expect(claim.locator('#session-open')).toBeVisible();
+  let code = 'xid_rate_limited';
+  await claim.route('**/api/attestor/session/attest', (r) => r.fulfill({ status: 429, json: { error: code } }));
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#claim-error')).toContainText('This X account was used to open cards many times in the last hour. Try again in an hour; the card stays sealed and safe.');
+  code = 'rate_limited';
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#claim-error')).toContainText('Too many tries from this network just now. Wait a minute, then try again.');
+  expect(problems).toEqual([]);
+});
+
 test('a static deploy ignores /api/config NEAR overrides: pinned gate + MPK, and a swapped key is refused', async ({ context, page, baseURL, request }) => {
   // The dev server alone answers /js/dev-flag.js with true; the file every deploy ships says false.
   expect(await (await request.get('/js/dev-flag.js')).text()).toContain('DEV_SERVER = true');
@@ -941,6 +992,34 @@ test('plain card link on /c opens with no sign-in; claiming here is off without 
   await expect(page.locator('#wallets')).toContainText('Put it in Zodl first');
   await expect(page.locator('#wallets')).toContainText('it starts with utest1). This card is on testnet');
   await expect(page.locator('#send-to')).toHaveAttribute('placeholder', 'utest1…');
+  expect(problems).toEqual([]);
+});
+
+test('money not confirmed yet, or not there yet: the page says to keep it open and press again (checking here is free)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  // A stand-in claim engine: every scan answers with the balance set here; nothing reaches a light-wallet server.
+  let balance = 100_000;
+  await page.route('**/js/engine-worker.js', (route) => route.fulfill({
+    contentType: 'text/javascript',
+    body: `const sum = { balanceZats: ${balance}, spendableZats: 0, blocksToWait: 3, unsupportedOrchardZats: 0 };
+      self.onmessage = ({ data: m }) => self.postMessage({ id: m.id, result: m.op === 'scan' ? sum : {} });`,
+  }));
+  await page.goto(`/c#${bearerFragment('t', 9)}`);
+  await expect(page.locator('#here-actions')).toBeVisible();
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#here-error')).toHaveText('The money on this card is not confirmed yet. Keep this page open and press the button again in about 3 blocks (2 min).');
+  await expect(page.locator('#pass-start')).toBeEnabled(); // pressing again re-checks from this page
+
+  balance = 0;
+  await page.goto('/');
+  await page.goto(`/c#${bearerFragment('t', 9)}`);
+  await expect(page.locator('#here-actions')).toBeVisible();
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#here-error')).toHaveText('This card is empty: it was already claimed, or it has not been funded yet. If it is still being funded, keep this page open and press the button again in a few minutes.');
   expect(problems).toEqual([]);
 });
 

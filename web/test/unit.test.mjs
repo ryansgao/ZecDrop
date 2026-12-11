@@ -123,6 +123,13 @@ test('X sign-in returns: success, error, and plain card fragments told apart', (
   assert.match(oauthErrorText('x_token_rejected'), /would not share your account id\. .*suspended, locked or restricted/);
   assert.match(oauthErrorText('weird_code'), /^X sign-in failed\. Try signing in again\. \(weird_code\)$/);
   assert.match(oauthErrorText('<script>'), /\(unknown\)$/); // codes from the URL are never echoed raw
+  // Limits say the true wait (the per-X-id window is an hour), with no raw code and no "sign in again" right away.
+  for (const c of ['rate_limited', 'xid_rate_limited']) {
+    const t = oauthErrorText(c);
+    assert.match(t, /in the last hour\. Try again in an hour; the card stays sealed and safe\.$/, c);
+    assert.ok(!/minute|Try signing in again|_/.test(t), `${c}: ${t}`);
+  }
+  assert.equal(oauthErrorText('x_rate_limited'), 'X is limiting sign-ins right now. Wait a few minutes, then sign in again.');
 });
 
 test('send mode: bot links open in Post mode, everything else in Send by message', () => {
@@ -331,7 +338,7 @@ test('key network per card network: t pinned, dev override only from the dev ser
 
 test('relayer error codes become plain sentences; unknown codes are not echoed raw', () => {
   const codes = ['bad_identity', 'bad_attestation', 'bad_app_public_key', 'bad_expiry', 'invalid_json', 'attestation_expired',
-    'attestation_ttl_too_long', 'rate_limited', 'daily_cap_reached', 'gas_too_low', 'internal', 'ckd_failed', 'near_failed',
+    'attestation_ttl_too_long', 'rate_limited', 'identity_rate_limited', 'upstream_unavailable', 'daily_cap_reached', 'gas_too_low', 'internal', 'ckd_failed', 'near_failed',
     'near_bad_response', 'near_rejected', 'near_unavailable', 'relayer_unfunded', 'near_timeout'];
   for (const c of codes) {
     const t = relayerErrorText(c);
@@ -341,6 +348,34 @@ test('relayer error codes become plain sentences; unknown codes are not echoed r
   assert.equal(relayerErrorText('HTTP 404'), 'The key network request failed (HTTP 404). Try again in a minute.');
   assert.equal(relayerErrorText('<b>x</b>'), 'The key network request failed (unknown). Try again in a minute.');
   assert.equal(relayerErrorText('constructor'), 'The key network request failed (constructor). Try again in a minute.');
+});
+
+test('relayer limits: per-network minute vs per-card hour, with the real wait when the relayer gives it', () => {
+  assert.match(relayerErrorText('rate_limited'), /from this network just now\. Wait a minute/);
+  const hour = relayerErrorText('identity_rate_limited');
+  assert.match(hour, /many times with your X account in the last hour\. Try again within the hour; the card stays sealed and safe/);
+  assert.ok(!/minute|connection/.test(hour), hour);
+  assert.match(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 1499 }), /Try again in 25 minutes; the card stays sealed and safe/);
+  assert.match(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 30 }), /Try again in 1 minute;/);
+  for (const bad of [0, -5, 1.5, '600', null]) assert.equal(relayerErrorText('identity_rate_limited', { retryAfterS: bad }), hour);
+});
+
+test('relayer unreachable or edge-only answers: the claim service, not the key network, and the card is safe', () => {
+  // fetch rejected (offline; "Failed to fetch", Safari "Load failed", Firefox's dotted NetworkError): status 0.
+  for (const m of ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.']) {
+    assert.equal(relayerErrorText(m, { status: 0 }), "Could not reach this site's claim service. Check your connection, then try again in a minute; the card stays sealed and safe.");
+  }
+  // Envoy / tunnel 5xx with a text body: no relayer code.
+  const down = "This site's claim service is not answering right now. Try again in a few minutes; the card stays sealed and safe.";
+  for (const st of [502, 503, 530]) assert.equal(relayerErrorText(`HTTP ${st}`, { status: st }), down);
+  assert.equal(relayerErrorText('upstream_unavailable', { status: 502 }), down); // the dev server's proxy
+  // The edge's own 504 (route timeout): the plain timeout sentence, never "HTTP 504".
+  assert.equal(relayerErrorText('HTTP 504', { status: 504 }), relayerErrorText('near_timeout'));
+  // A relayer code at 5xx keeps its own text.
+  assert.equal(relayerErrorText('relayer_unfunded', { status: 503 }), relayerErrorText('relayer_unfunded'));
+  assert.equal(relayerErrorText('near_timeout', { status: 504 }), relayerErrorText('near_timeout'));
+  // 4xx without a code is still shown as a sanitised code.
+  assert.equal(relayerErrorText('HTTP 404', { status: 404 }), 'The key network request failed (HTTP 404). Try again in a minute.');
 });
 
 test('dev server: /api/near/* goes to the relayer, its mock gate + MPK reach /api/config, /js/dev-flag.js says true', async () => {
