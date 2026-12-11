@@ -405,7 +405,7 @@ async function openBearer(giftLink) {
 // ---- claim right here: packages/engine in a Web Worker ----
 
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
-const here = { engine: null, busy: false, done: false, newCard: null, scan: null, scanAt: 0, amountRow: null, passing: false };
+const here = { engine: null, busy: false, done: false, newCard: null, moveStarted: false, scan: null, scanAt: 0, amountRow: null, passing: false };
 
 const canReadChain = () => state.net !== 'm' && config.lightwalletd !== false;
 
@@ -522,6 +522,8 @@ function onEngineProgress(p) {
 async function claimHere(kind, to) {
   if (here.busy || here.done) return;
   const clickedAt = Date.now();
+  // A move into the new card was started before this tap (here, or in an earlier visit): money may already be there.
+  const movedBefore = here.moveStarted;
   here.busy = true;
   hereButtons(false);
   show('here-error', false);
@@ -550,8 +552,10 @@ async function claimHere(kind, to) {
         ? `The money on this card is not confirmed yet. Keep this page open and press the button again in about ${sum.blocksToWait} blocks (${Math.ceil(sum.blocksToWait * 25 / 60)} min).${reopen}`
         : `This card is empty: it was already claimed, or it has not been funded yet. If it is still being funded, keep this page open and press the button again in a few minutes.${reopen}`);
     }
-    setText('here-balance', `The card holds ${zatsToZec(BigInt(sum.spendableZats))} ZEC. ` +
-      `Moving ${zatsToZec(BigInt(sum.sweepZats))} ZEC after the ${zatsToZec(BigInt(sum.feeZats))} ZEC network fee.`);
+    const holds = `The card holds ${zatsToZec(BigInt(sum.spendableZats))} ZEC.`;
+    const moving = `${zatsToZec(BigInt(sum.sweepZats))} ZEC`;
+    const fee = `${zatsToZec(BigInt(sum.feeZats))} ZEC network fee`;
+    setText('here-balance', `${holds} Moving ${moving} after the ${fee}.`);
     show('here-balance', true);
     if (kind === 'pass') {
       // Two taps. The first makes the new card and shows its link; the money moves into it only once the link is saved
@@ -563,10 +567,13 @@ async function claimHere(kind, to) {
       if (!$('new-saved').checked) {
         hereButtons(true);
         passOnGate();
-        setText('here-balance', `${$('here-balance').textContent} Save the new card's link first, then move the money.`);
+        setText('here-balance', `${holds} Will move ${moving} (after the ${fee}) once the new card's link is saved.`);
         return;
       }
       to = here.newCard.address;
+      // Recorded before the broadcast, so a closed tab or a later failure knows the money may be in the new card.
+      here.moveStarted = true;
+      keepPassOn(here.newCard);
       here.passing = true;
     }
     step('prove', 'active');
@@ -583,7 +590,14 @@ async function claimHere(kind, to) {
     show('here-actions', false);
     show('send-form', false);
     show('new-saved-row', false);
-    if (kind === 'send') forgetPassOn(); // the money went to the user's address: a new card made earlier stays empty
+    if (kind === 'send') {
+      // The money went to the user's address: a new card made earlier stays empty, so it is no longer shown or kept.
+      forgetPassOn();
+      here.newCard = null;
+      here.moveStarted = false;
+      show('new-card', false);
+      show('new-card-restored', false);
+    }
     watchConfirmations(sweep.txid, endpoint, kind).catch(() => {});
   } catch (e) {
     // A retry scans again (the failure may come from chain state that has moved on), unless it failed before the scan
@@ -592,11 +606,16 @@ async function claimHere(kind, to) {
     here.passing = false;
     for (const n of ['scan', 'prove', 'send']) if ($(`step-${n}`).dataset.state === 'active') step(n, 'failed');
     const raced = /already spent|-25\b/.test(String(e && e.message));
-    setText('here-error', (raced
-      ? 'Someone else claimed this card a moment before you, so nothing moved from your side.'
-      : engineMessage(e)) + (!raced && here.newCard
-      ? ' Keep the new card link above anyway until this card shows as empty: if the money did move, it is there.'
-      : ''));
+    // Only a move into the new card that was started (now or before) can have put money there.
+    const mayBeInNewCard = here.newCard && here.moveStarted;
+    setText('here-error', raced && movedBefore && mayBeInNewCard
+      ? 'The money on this card was already spent: by the earlier move into the new card above, or by someone else. ' +
+        'Keep the new card link: if that move went through, the money is there.'
+      : (raced
+        ? 'Someone else claimed this card a moment before you, so nothing moved from your side.'
+        : engineMessage(e)) + (!raced && mayBeInNewCard
+        ? ' Keep the new card link above: if the money did move, it is there.'
+        : ''));
     show('here-error', true);
     show('here-progress', false);
     hereButtons(true);
@@ -613,14 +632,15 @@ function passOnGate() {
   $('pass-start').disabled = !$('new-saved').checked;
 }
 
-// The new card made for "Pass it on", kept in this browser (localStorage) under the old card's address until the old
-// card is reopened here: a closed tab or a crash after the money moved must not lose the only copy of its key. It is
-// readable by anyone using this browser, like the old card's link in its history.
+// The new card made for "Pass it on", kept in this browser (localStorage) under the old card's address with no expiry:
+// a closed tab or a crash after the money moved must not lose the only copy of its key. It is removed only after a
+// successful send to the user's own address (the new card then stays empty). It is readable by anyone using this
+// browser, like the old card's link in its history.
 const PASS_ON_KEY = () => `zecdrop-pass-on:${$('card-address').textContent.trim()}`;
 
 function keepPassOn(card) {
   try {
-    localStorage.setItem(PASS_ON_KEY(), JSON.stringify({ link: card.link, address: card.address, amount: card.amount ?? null, saved: $('new-saved').checked }));
+    localStorage.setItem(PASS_ON_KEY(), JSON.stringify({ link: card.link, address: card.address, amount: card.amount ?? null, saved: $('new-saved').checked, moveStarted: here.moveStarted }));
   } catch {
     // storage full or blocked: the link on screen and the save step still hold
   }
@@ -645,7 +665,11 @@ function restorePassOn() {
   if (!kept || typeof kept.link !== 'string' || !kept.link.startsWith('https://gift.zodl.com/#') || typeof kept.address !== 'string' || !kept.address) return;
   here.newCard = { link: kept.link, address: kept.address, amount: kept.amount };
   $('new-saved').checked = kept.saved === true;
+  here.moveStarted = kept.moveStarted === true;
   showNewCard(here.newCard);
+  setText('new-card-restored', here.moveStarted
+    ? 'This browser made this new card earlier, to pass the card on, and started moving the money into it. If that move went through, the money is in this new card.'
+    : 'This browser made this new card earlier, to pass the card on, and did not start moving the money into it.');
   show('new-card-restored', true);
   passOnGate();
 }

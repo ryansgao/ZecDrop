@@ -93,7 +93,8 @@ ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and
   makes the new card and shows its link; **Move the money into the new card** stays off until the link is copied,
   shared, or the "I have saved this link" box is ticked. The new card is also kept in this browser's localStorage under
   the old card's address, so reopening the old link here shows it again (after a closed tab, a reload or a crash), and a
-  retry reuses it instead of minting another. Anyone using this browser can read that copy, as they can the old link
+  retry reuses it instead of minting another. A successful send to the user's own address removes it from the page and
+  the browser (that new card then stays empty). Anyone using this browser can read that copy, as they can the old link
   in its history. A `beforeunload` prompt asks before leaving while the money moves (desktop only).
 
 ## Choices made where the spec is silent

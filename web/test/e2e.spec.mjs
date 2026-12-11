@@ -1412,10 +1412,11 @@ test('send page, live tip: a plausible tip sets the birthday; a failed or implau
   expect(problems).toEqual([]);
 });
 
-test('send page, live tip slower than 5 s: "Making card…" shows while waiting, the card uses the clock, and the late tip changes nothing', async ({ page, baseURL }) => {
+test('send page, live tip slower than 5 s: "Making card…" shows while waiting, the card uses the clock, the late tip leaves it alone and goes to the next card', async ({ page, baseURL }) => {
   const problems = guard(page, baseURL);
   const { safeBirthdayHeight } = await import('../js/util.js');
-  const answered = await sendWithTip(page, { tip: safeBirthdayHeight('t', Date.now()) + 12_000, delayMs: 7_000 });
+  const tip = safeBirthdayHeight('t', Date.now()) + 12_000;
+  const answered = await sendWithTip(page, { tip, delayMs: 7_000 });
   const clock = await page.locator('#height').inputValue();
   const note = await page.locator('#height-note').textContent();
   expect(note).toContain('Estimated from the clock');
@@ -1432,6 +1433,12 @@ test('send page, live tip slower than 5 s: "Making card…" shows while waiting,
   await page.waitForTimeout(500);
   await expect(page.locator('#height')).toHaveValue(clock);
   await expect(page.locator('#height-note')).toHaveText(note);
+  // The next card made on this page uses the tip that arrived late.
+  await page.locator('#make').click();
+  await waitMade(page, '#bearer-result');
+  await expect(page.locator('#height')).toHaveValue(String(tip - 5));
+  await expect(page.locator('#height-note')).toHaveText(`From the latest block (${tip}), 5 blocks back.`);
+  expect(new URLSearchParams((await page.locator('#bearer-link').inputValue()).split('#')[1]).get('height')).toBe(String(tip - 5));
   expect(problems).toEqual([]);
 });
 
@@ -1477,7 +1484,7 @@ test('Pass it on: no money moves until the new link is copied, shared or ticked;
   await expect(page.locator('#pass-start')).toHaveText('Move the money into the new card');
   await expect(page.locator('#pass-start')).toBeDisabled();
   await expect(page.locator('#new-saved')).not.toBeChecked();
-  await expect(page.locator('#here-balance')).toContainText("Save the new card's link first, then move the money.");
+  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.5 ZEC. Will move 0.4999 ZEC (after the 0.0001 ZEC network fee) once the new card's link is saved.");
   await page.waitForTimeout(300);
   expect(ops.map((o) => o.op)).not.toContain('sweep');
   await expect(page.locator('#tx')).toBeHidden();
@@ -1489,7 +1496,7 @@ test('Pass it on: no money moves until the new link is copied, shared or ticked;
   const problems2 = guard(again, baseURL);
   await again.goto(`/c#${old}`);
   await expect(again.locator('#new-card')).toHaveAttribute('data-link', NEW.link);
-  await expect(again.locator('#new-card-restored')).toBeVisible();
+  await expect(again.locator('#new-card-restored')).toHaveText('This browser made this new card earlier, to pass the card on, and did not start moving the money into it.');
   await expect(again.locator('#pass-start')).toHaveText('Move the money into the new card');
   await expect(again.locator('#pass-start')).toBeDisabled();
   // The tick by hand (for a browser that cannot copy) enables the move; untick and it is off again.
@@ -1546,4 +1553,57 @@ test('Pass it on: the native share sheet also counts as saving the new link', as
   await expect(page.locator('#here-error')).toContainText('Keep the new card link above');
   await expect(page.locator('#pass-start')).toBeEnabled();
   expect(problems).toEqual([]);
+  // Opened again in this browser: the kept card says a move into it was started.
+  const again = await context.newPage();
+  await again.goto(`/c#${bearerFragment('t', 13)}`);
+  await expect(again.locator('#new-card')).toHaveAttribute('data-link', NEW.link);
+  await expect(again.locator('#new-card-restored')).toContainText('started moving the money into it. If that move went through, the money is in this new card.');
+});
+
+test('Pass it on, then Send to my address: the unused new card is not shown as holding money, and a failed send does not point at it', async ({ context, page, baseURL }) => {
+  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 16, '0.4999')}`, address: 'utest1stubunusedcard', amount: '0.4999' };
+  const TXID = 'cd'.repeat(32);
+  // Stand-in engine worker; a send to an address containing "fail" is refused by the network.
+  const worker = `
+    self.onmessage = ({ data: m }) => {
+      const reply = (o) => self.postMessage({ id: m.id, ...o });
+      if (m.op === 'checkAddress') return reply({ result: true });
+      if (m.op === 'scan') return reply({ result: { balanceZats: 50000000, spendableZats: 50000000, sweepZats: 49990000, feeZats: 10000, unsupportedOrchardZats: 0, blocksToWait: 0 } });
+      if (m.op === 'passOnCard') return reply({ result: ${JSON.stringify(NEW)} });
+      if (m.op === 'sweep') return m.to.includes('fail') ? reply({ error: 'server: the network server refused it' }) : reply({ result: { txid: '${TXID}', valueZats: 49990000, feeZats: 10000 } });
+      if (m.op === 'status') return reply({ result: { confirmations: 10, height: 100, tip: 109 } });
+      if (m.op === 'forget') return reply({ result: true });
+      reply({ error: 'unknown op ' + m.op });
+    };`;
+  await context.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true, confirmPollMs: 200 } });
+  });
+  await context.route('**/js/engine-worker.js', (route) => route.fulfill({ contentType: 'text/javascript', body: worker }));
+  const problems = guard(page, baseURL);
+  const old = bearerFragment('t', 15);
+  await page.goto(`/c#${old}`);
+  // Tap 1 of Pass it on: the new card is made and kept, no money moves.
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toHaveAttribute('data-link', NEW.link);
+  // The user switches to Send; the first send fails: the error does not send them to the unused new card.
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill('utest1failaddress');
+  await page.locator('#send-go').click();
+  await expect(page.locator('#here-error')).toContainText('the network server refused it');
+  await expect(page.locator('#here-error')).not.toContainText('new card');
+  // The second send goes through: the new card that never got money is gone from the page and from this browser.
+  await page.locator('#send-to').fill('utest1myownaddress');
+  await page.locator('#send-go').click();
+  await expect(page.locator('#tx')).toHaveAttribute('data-txid', TXID);
+  await expect(page.locator('#tx-line')).toContainText('Sent 0.4999 ZEC to your address');
+  await expect(page.locator('#new-card')).toBeHidden();
+  await expect(page.locator('#new-card-restored')).toBeHidden();
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('zecdrop-pass-on:')))).toEqual([]);
+  await expect(page.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
+  expect(problems).toEqual([]);
+  const again = await context.newPage();
+  await again.goto(`/c#${old}`);
+  await expect(again.locator('#here-actions')).toBeVisible();
+  await expect(again.locator('#new-card')).toBeHidden();
 });

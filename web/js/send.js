@@ -81,9 +81,12 @@ if (signInReturn?.kind === 'error') {
 // TIP_WAIT_MS: a card made on the clock estimate starts its scan ~50,000 testnet blocks early, which made a live claim
 // scan for over 3 minutes (2026-12-11) instead of seconds. 5 s: GetLatestBlock answers in under 1 s live, so the wait
 // only runs out when the light-wallet server is down, and then the clock estimate is only slower to scan, never wrong.
-// Once "Make card" stops waiting (tipClosed), a tip that arrives later changes nothing: the card uses the height it saw.
+// Once "Make card" stops waiting (tipClosed), a tip that arrives later leaves the card being made, and the field and note
+// it was made from, alone: it is held (lateTip) and applied when "Make card" is pressed again, for the next card.
 let tipReady = Promise.resolve();
 let tipClosed = false;
+let lateTip = null;
+let applyTip = () => {};
 const TIP_WAIT_MS = 5000;
 if (config.devTip) {
   getJSON('/api/dev/tip')
@@ -104,17 +107,21 @@ if (config.devTip) {
   // the days the clock estimate leaves. Only for the network that server serves, and only if nobody typed a height.
   if (config.lightwalletd && $('network').value === (config.network || 't')) {
     const shown = $('height').value;
+    applyTip = (tip) => {
+      if (!tip || $('height').value !== shown || $('network').value !== (config.network || 't')) return;
+      const birthday = tipBirthday($('network').value, tip, Date.now());
+      if (birthday === null) {
+        setText('height-note', `The Zcash network server's latest block (${tip}) is further ahead than the clock allows, so this page kept ` +
+          'the clock estimate (a few days early on purpose: claiming may take a few minutes longer to find the money). Change it if you know the current block.');
+        return;
+      }
+      $('height').value = String(birthday);
+      setText('height-note', `From the latest block (${tip}), ${TIP_BIRTHDAY_MARGIN} blocks back.`);
+    };
     tipReady = latestTip()
       .then((tip) => {
-        if (tipClosed || !tip || $('height').value !== shown || $('network').value !== (config.network || 't')) return;
-        const birthday = tipBirthday($('network').value, tip, Date.now());
-        if (birthday === null) {
-          setText('height-note', `The Zcash network server's latest block (${tip}) is further ahead than the clock allows, so this page kept ` +
-            'the clock estimate (a few days early on purpose: claiming only scans a little longer). Change it if you know the current block.');
-          return;
-        }
-        $('height').value = String(birthday);
-        setText('height-note', `From the latest block (${tip}), ${TIP_BIRTHDAY_MARGIN} blocks back.`);
+        if (tipClosed) lateTip = tip;
+        else applyTip(tip);
       })
       .catch(() => {});
   }
@@ -479,6 +486,10 @@ $('make').addEventListener('click', async () => {
   try {
     await Promise.race([tipReady, new Promise((r) => setTimeout(r, TIP_WAIT_MS))]);
     tipClosed = true;
+    if (lateTip !== null) {
+      applyTip(lateTip); // a tip that missed an earlier card's wait: this card can use it
+      lateTip = null;
+    }
     await (mode() === 'x' ? makeSealed() : makeBearer());
   } catch (e) {
     fail(`Could not make the card: ${errorLine(e)}`);
