@@ -7,9 +7,11 @@
 //      Handle lookup (enables GET /lookup?handle=): X_BEARER_TOKEN (the product's own X app, app-only), X_LOOKUP_CAP_USD (default 2/month)
 //      OAuth (enables /oauth/*; the only way to attest in real mode): X_CLIENT_ID, X_CLIENT_SECRET (confidential
 //      clients only), OAUTH_REDIRECT_URI (must match the X app's registered callback), OAUTH_RETURN_ORIGINS (comma list)
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress, parseTrustedProxies } from '../src/http.js';
 import { loadOrCreateSigningKey } from '../src/keystore.js';
+import { SessionCutoffs } from '../src/session.js';
 import { createAttestor } from '../src/server.js';
 import { createLookup } from '../src/lookup.js';
 
@@ -50,6 +52,8 @@ const a = createAttestor({
   signingKey: loadOrCreateSigningKey(keyPath),
   oauth,
   trustedProxies,
+  // Sign-out cutoffs live next to the key (the same persistent volume), so a restart does not revive ended sessions.
+  sessionCutoffs: new SessionCutoffs({ path: join(dirname(keyPath), 'session-cutoffs.json') }),
   allowedOrigins: (env.ALLOWED_ORIGINS || '*').split(','),
   log: (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'attestor', ...e })),
 });

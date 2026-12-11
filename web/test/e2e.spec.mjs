@@ -156,13 +156,15 @@ test('an edited amount (the 11 Dec report: &a=10000000) is shown only as the lin
   await expect(claim.locator('#claim-error')).toContainText('the link was changed after it was made', { timeout: 30_000 });
   await expect(claim.locator('#opened')).toBeHidden();
   // Removing the amount is an edit too (other fields: packages/seal link tests). This browser is signed in now, so the
-  // next visits open through the session (B2) with no tap: the edit is refused on that path too.
+  // next visits open through the session (B2) with one tap: the edit is refused on that path too.
   await claim.goto('about:blank');
   await claim.goto(card.sealed.replace('&a=0.05', ''));
+  await claim.locator('#session-open').click();
   await expect(claim.locator('#claim-error')).toContainText('the link was changed after it was made', { timeout: 30_000 });
   // The unedited link still opens.
   await claim.goto('about:blank');
   await claim.goto(card.sealed);
+  await claim.locator('#session-open').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   expect(problems).toEqual([]);
 });
@@ -207,7 +209,7 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   expect(problems).toEqual([]);
 });
 
-test('returning visitor (B2): after one sign-in the next card opens with no tap and no trip to X; Not you? Sign out ends it', async ({ page, baseURL }) => {
+test('returning visitor (B2): after one sign-in the next card opens with one tap and no trip to X; Not you? Sign out ends it', async ({ page, baseURL }) => {
   const first = await makeCard(page);
   const second = await makeCard(page);
   const claim = await page.context().newPage();
@@ -221,24 +223,32 @@ test('returning visitor (B2): after one sign-in the next card opens with no tap 
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
 
-  // Second card, same browser: opens by itself through the session; no sign-in request, no click.
+  // Second card, same browser: the X sign-in is replaced by "Open the card as …"; nothing is claimed before the tap.
   const again = await page.context().newPage();
   const againProblems = guard(again, baseURL);
   const calls = apiCalls(again);
   await again.goto(second.sealed);
+  await expect(again.locator('#session')).toContainText('Signed in as X account #1234 on this browser.');
+  await expect(again.locator('#session-open')).toHaveText('Open the card as X account #1234');
+  await expect(again.locator('#signin')).toBeHidden();
+  await again.waitForTimeout(300);
+  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session']);
+  await again.locator('#session-open').click();
   await expect(again.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(again.locator('#opened-as')).toHaveText('Opened as X account #1234.');
-  await expect(again.locator('#session')).toContainText('Signed in as X account #1234 on this browser.');
+  await expect(again.locator('#session-open')).toBeHidden();
   await again.locator('#copy-gift').click();
   expect(giftSecret(await clipboard(again)).hex).toBe(second.secret);
   expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/attestor/session/attest', '/api/near/claim']);
 
-  // Sign out: the line goes, and the next visit waits for a sign-in again.
+  // Sign out: the line goes, and the next visit offers the X sign-in again.
   await again.locator('#signout-btn').click();
   await expect(again.locator('#session')).toBeHidden();
+  await expect(again.locator('#signin')).toBeHidden(); // already opened: nothing to sign in for
   const third = await page.context().newPage();
   const thirdCalls = apiCalls(third);
   await third.goto(first.sealed);
+  await expect(third.locator('#signin-btn')).toBeVisible();
   await expect(third.locator('#signin-btn')).toBeEnabled();
   await expect(third.locator('#session')).toBeHidden();
   await third.waitForTimeout(500);
@@ -250,7 +260,7 @@ test('returning visitor (B2): after one sign-in the next card opens with no tap 
   expect(againProblems).toEqual([]);
 });
 
-test('returning visitor signed in as another account: the card does not open, and the page offers sign out', async ({ page, baseURL }) => {
+test('returning visitor signed in as another account: the card does not open, and the page offers another sign-in', async ({ page, baseURL }) => {
   const card = await makeCard(page);
   const claim = await page.context().newPage();
   const problems = guard(claim, baseURL);
@@ -258,8 +268,11 @@ test('returning visitor signed in as another account: the card does not open, an
   await signIn(claim, '9999');
   await expect(claim.locator('#claim-error')).toContainText("X account #9999 can't open this card", { timeout: 30_000 });
   await claim.reload();
-  await expect(claim.locator('#claim-error')).toContainText('If you have another X account, sign out below and sign in with that one.', { timeout: 30_000 });
   await expect(claim.locator('#session')).toContainText('X account #9999');
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#claim-error')).toContainText('If you have another X account, sign in with that one below.', { timeout: 30_000 });
+  await expect(claim.locator('#session-open')).toBeHidden();
+  await expect(claim.locator('#signin-btn')).toBeVisible();
   await expect(claim.locator('#signin-btn')).toBeEnabled();
   await expect(claim.locator('#opened')).toBeHidden();
   // Signing in as the right account from here still works (the mock sign-in replaces the session).

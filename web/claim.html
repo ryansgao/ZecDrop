@@ -38,7 +38,7 @@
         <p>The money is locked to one X account. Signing in with X is how this page checks that you are that account.</p>
         <p>X will ask you to let <b>ZecDrop</b> access your account, and list "All the posts you can view" and "Any account you can view". That is X's fixed wording for its smallest read-only permission. ZecDrop reads only your numeric account id, once, then cancels the permission at once. It can never post, read your messages, or follow anyone.</p>
         <p id="signin-inapp" hidden>You're in X's built-in viewer, which does not share the X app's login: X asks you to sign in once in this window.</p>
-        <p>After that, this browser stays signed in to ZecDrop for 30 days, so your next card opens with no trip to X.</p>
+        <p>After that, this browser stays signed in to ZecDrop for 30 days: your next card opens with one tap and no trip to X. Signing out on any browser ends it everywhere.</p>
       </div>
       <button id="signin-btn" class="primary" type="button">Sign in with X</button>
       <div id="mock-signin" hidden>
@@ -47,7 +47,10 @@
         <button id="mock-go" class="primary" type="button">Continue as this account</button>
       </div>
     </div>
-    <p id="session" class="small" hidden>Signed in as <b id="session-name"></b> on this browser. <button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></p>
+    <div id="session" hidden>
+      <p class="small">Signed in as <b id="session-name"></b> on this browser. <button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></p>
+      <button id="session-open" class="primary" type="button" hidden>Open the card</button>
+    </div>
     <p id="progress" class="small" aria-live="polite" hidden></p>
     <div id="claim-error" class="error" role="alert" hidden></div>
   </section>

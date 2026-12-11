@@ -30,11 +30,14 @@ import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTru
 import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { RateLimiter } from './ratelimit.js';
-import { SESSION_TTL_SEC, mintSession, readSession, sessionKeyFrom } from './session.js';
+import { SESSION_TTL_SEC, SessionCutoffs, mintSession, readSession, sessionKeyFrom } from './session.js';
 import { XAuthError, mockWhoAmI, realMe } from './x-identity.js';
 
-/** Cookie binding an OAuth `state` to the browser that started the sign-in (login-CSRF defence). */
-export const STATE_COOKIE = 'zcard_oauth_state';
+/** Cookie binding an OAuth `state` to the browser that started the sign-in (login-CSRF defence). `__Host-` (host-only,
+ *  Secure, Path=/) except on a loopback callback: a sibling subdomain must not be able to plant one, or it could finish
+ *  its own X sign-in in the victim's browser and leave a session for its own id there. */
+export const STATE_COOKIE = '__Host-zcard_oauth_state';
+export const STATE_COOKIE_LOOPBACK = 'zcard_oauth_state';
 const STATE_COOKIE_MAX_AGE = 600; // = PendingStore TTL
 const stateHash = (state) => Buffer.from(sha256(utf8ToBytes(state))).toString('base64url');
 
@@ -83,6 +86,7 @@ export function createAttestor({
   allowedOrigins = ['*'],
   trustedProxies = [],
   sessionTtlSec = SESSION_TTL_SEC,
+  sessionCutoffs = null,
   log = () => {},
 }) {
   if (mode !== 'mock' && mode !== 'real') throw new Error('mode must be mock or real');
@@ -93,16 +97,17 @@ export function createAttestor({
   // (plain-http local dev; Safari drops Secure cookies on http://localhost).
   const cbUrl = oauth?.redirectUri ? new URL(oauth.redirectUri) : null;
   const loopbackCb = cbUrl ? isLoopbackAddress(cbUrl.hostname.replace(/^\[|\]$/g, '')) : false;
-  const cookieAttrs = cbUrl ? `Path=${cbUrl.pathname}; HttpOnly; SameSite=Lax${loopbackCb ? '' : '; Secure'}` : '';
+  const stateName = loopbackCb ? STATE_COOKIE_LOOPBACK : STATE_COOKIE;
+  const cookieAttrs = cbUrl ? (loopbackCb ? `Path=${cbUrl.pathname}; HttpOnly; SameSite=Lax` : 'Path=/; HttpOnly; SameSite=Lax; Secure') : '';
   // Session cookie: __Host- (host-only, Secure, Path=/: a sibling subdomain cannot set or overwrite it) except on a
   // loopback callback or in mock mode without OAuth, where pages are plain http and Secure cookies are dropped.
   const sessionSecure = cbUrl ? !loopbackCb : mode === 'real';
   const SESSION_COOKIE = sessionSecure ? '__Host-zecdrop_session' : 'zecdrop_session';
   const sessionAttrs = `Path=/; HttpOnly; SameSite=Strict${sessionSecure ? '; Secure' : ''}`;
   const sessionKey = sessionKeyFrom(signingKey);
-  const nowSec = () => Math.floor(now() / 1000);
+  const cutoffs = sessionCutoffs ?? new SessionCutoffs({ ttlSec: sessionTtlSec, now });
   const sessionCookie = (xId, handle) =>
-    `${SESSION_COOKIE}=${mintSession(sessionKey, { xId, handle, nowSec: nowSec(), ttlSec: sessionTtlSec })}; Max-Age=${sessionTtlSec}; ${sessionAttrs}`;
+    `${SESSION_COOKIE}=${mintSession(sessionKey, { xId, handle, nowMs: now(), ttlSec: sessionTtlSec })}; Max-Age=${sessionTtlSec}; ${sessionAttrs}`;
   const clearSessionCookie = `${SESSION_COOKIE}=; Max-Age=0; ${sessionAttrs}`;
   const xidLimiter = new RateLimiter({ ...perXId, now });
   const ipLimiter = new RateLimiter({ ...perIp, now });
@@ -172,7 +177,7 @@ export function createAttestor({
 
   function currentSession(req) {
     for (const v of readCookies(req, SESSION_COOKIE)) {
-      const s = readSession(sessionKey, v, nowSec());
+      const s = readSession(sessionKey, v, now(), (id) => cutoffs.get(id));
       if (s) return s;
     }
     return null;
@@ -182,10 +187,17 @@ export function createAttestor({
     requirePageOrigin(req);
     if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
     const b = await readJson(req);
-    if (path === '/session/end') return { body: { signed_in: false }, cookie: clearSessionCookie };
     const s = currentSession(req);
+    if (path === '/session/end') {
+      // Ends every session of this id issued until now, on every browser (a copied cookie dies too).
+      if (s) {
+        cutoffs.bump(s.xId);
+        log({ event: 'session_end', x_id: s.xId });
+      }
+      return { body: { signed_in: false }, cookie: clearSessionCookie };
+    }
     if (path === '/session') {
-      return { body: s ? { signed_in: true, x_id: s.xId, handle: s.handle, expires: s.exp } : { signed_in: false } };
+      return { body: s ? { signed_in: true, x_id: s.xId, handle: s.handle, expires: Math.floor(s.exp / 1000) } : { signed_in: false } };
     }
     // /session/attest
     if (!s) throw new HttpError(401, 'no_session');
@@ -225,7 +237,7 @@ export function createAttestor({
     const state = pending.put({ verifier, returnTo, appPk, network, salts });
     return {
       location: buildAuthorizeUrl({ clientId: oauth.clientId, redirectUri: oauth.redirectUri, state, challenge, authorizeUrl }),
-      cookie: `${STATE_COOKIE}=${stateHash(state)}; Max-Age=${STATE_COOKIE_MAX_AGE}; ${cookieAttrs}`,
+      cookie: `${stateName}=${stateHash(state)}; Max-Age=${STATE_COOKIE_MAX_AGE}; ${cookieAttrs}`,
     };
   }
 
@@ -237,14 +249,14 @@ export function createAttestor({
     // The state must come back to the browser that started it. Checked before take(), so a forged callback (someone
     // else's code + state, no cookie) neither attests nor burns the pending entry.
     const h = stateHash(state);
-    if (!readCookies(req, STATE_COOKIE).some((c) => sameString(c, h))) {
+    if (!readCookies(req, stateName).some((c) => sameString(c, h))) {
       // Not this browser's sign-in (or the cookie was lost, e.g. an app hand-off on a phone). Do not attest and do not
       // burn the entry; if the state is known, send the browser back to its card page with a readable error.
       const known = pending.peek(state);
       if (known) return `${known.returnTo}#${new URLSearchParams({ error: 'state_not_bound_to_browser' })}`;
       throw new HttpError(400, 'state_not_bound_to_browser');
     }
-    const cookies = [`${STATE_COOKIE}=; Max-Age=0; ${cookieAttrs}`];
+    const cookies = [`${stateName}=; Max-Age=0; ${cookieAttrs}`];
     res.setHeader('set-cookie', cookies);
     const p = pending.take(state);
     if (!p) throw new HttpError(400, 'bad_state');

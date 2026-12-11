@@ -231,16 +231,19 @@ All binary values in JSON are lowercase hex.
   attestor's own PKCE code exchange (its client id and verifier). The callback calls X `GET /2/users/me`, requires the
   id to be canonical decimal and at most 2^64−1, recomputes the identity for each salt, signs the section 4 message
   with tag `real`, and returns `return_to#x_id=…&expiry=…&i0=…&a0=…`. The start sets an HttpOnly cookie
-  `zcard_oauth_state = base64url(SHA-256(state))`; a callback without it is refused (redirected to
+  `__Host-zcard_oauth_state = base64url(SHA-256(state))` (`Secure; Path=/`, so a sibling subdomain cannot plant one;
+  `zcard_oauth_state` scoped to the callback path only for a loopback callback); a callback without it is refused (redirected to
   `return_to#error=state_not_bound_to_browser` when the state is known, otherwise HTTP 400). `POST /attest` returns 403.
 - **Sign-in session** (since 2026-12-11; X never skips its consent screen for a returning user): a callback whose
   `/2/users/me` succeeded also sets `__Host-zecdrop_session = base64url(P) "." base64url(HMAC-SHA256(K,
-  "zecdrop-session-v1\0" || base64url(P)))`, `P = JSON {v:1, x:<id>, u:<handle>, iat, exp}`, `K = SHA-256(
+  "zecdrop-session-v1\0" || base64url(P)))`, `P = JSON {v:1, x:<id>, u:<handle>, iat, exp}` (unix ms), `K = SHA-256(
   "zecdrop-session-key-v1\0" || attestor Ed25519 seed)`; `HttpOnly; Secure; SameSite=Strict; Path=/`, 30 days (the
   name drops `__Host-` and the cookie drops `Secure` only for a loopback callback or mock mode). Then
   `POST /session` → `{signed_in, x_id, handle, expires}`, `POST /session/attest {network, salts:[≤2 hex], app_pk}` →
   `{x_id, expiry, attestations:[{identity, attestation}]}` (same checks, rate limit and signed message as the
-  callback), `POST /session/end` clears it. All three answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS`
+  callback), `POST /session/end` clears it and ends every session of that id issued until then, on every browser (a
+  per-id cutoff kept next to the attestor key; a session with `iat` ≤ its id's cutoff is refused). The claim page
+  never opens a card by itself through a session: one tap, because each try is a key-network claim recorded on NEAR. All three answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS`
   (mock mode: a loopback origin) and `Sec-Fetch-Site`, if sent, is `same-origin`; they send no CORS headers. What a
   session proves: this browser completed X sign-in as that id within 30 days.
 - **Mock mode** (loopback only): `POST /attest { x_access_token: "mock:<id>", x_id, salts, network, app_pk }` signs with

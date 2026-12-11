@@ -144,7 +144,7 @@ test('GET /oauth/start on t/m: a valid CKD key starts the sign-in; a bad one is 
   for (const network of ['t', 'm']) {
     const ok = await start_({ network, app_pk: ckdKeyHex(scalar()) });
     assert.equal(ok.status, 302, network);
-    assert.match(ok.headers.get('set-cookie'), /Path=\/api\/attestor\/oauth\/callback/);
+    assert.match(ok.headers.get('set-cookie'), /^__Host-zcard_oauth_state=[^;]+; Max-Age=600; Path=\/; HttpOnly; SameSite=Lax; Secure$/);
   }
   for (const [what, params] of [
     ['inconsistent pair', { network: 't', app_pk: ckdKeyHex(5n, 6n) }],

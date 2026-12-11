@@ -97,14 +97,11 @@ if (state.link) {
   show('card', true);
   if (oauthError) showClaimError(oauthError);
   if (oauthDone) {
-    finishOAuth(oauthDone).catch(showClaimError);
-    readSessionInfo().then(showSession);
+    // After the X round trip the attestor also set a session; name it once the card has opened (or failed to).
+    finishOAuth(oauthDone).catch(showClaimError).finally(() => readSessionInfo().then((s) => showSession(s, { offerOpen: false })));
   } else if (l.network !== 'm') {
-    // Returning visitor (BACKLOG B2): signed in on this browser before, so the card opens with no tap and no trip to X.
-    readSessionInfo().then((s) => {
-      showSession(s);
-      if (s) return sessionClaim();
-    }).catch(showClaimError);
+    // Returning visitor (BACKLOG B2): signed in on this browser before, so one tap opens the card, with no trip to X.
+    readSessionInfo().then((s) => showSession(s, { offerOpen: true }));
   }
 }
 
@@ -117,8 +114,7 @@ function showClaimError(e) {
   progress('');
   setText('claim-error', typeof e === 'string' ? e : `Could not open the card: ${errorLine(e)}`);
   show('claim-error', true);
-  $('signin-btn').disabled = false;
-  $('mock-go').disabled = false;
+  for (const id of ['signin-btn', 'mock-go', 'signout-btn']) $(id).disabled = false;
 }
 
 /** The envelopes to try, in order: the recipient's, then the sender's reclaim copy. */
@@ -493,15 +489,35 @@ async function readSessionInfo() {
   }
 }
 
-function showSession(s) {
-  if (s) setText('session-name', s.handle ? `@${s.handle} (X account #${s.x_id})` : `X account #${s.x_id}`);
+const isOpened = () => $('opened').dataset.ready === '1';
+
+/**
+ * The session block: "Signed in as … · Not you? Sign out", and with `offerOpen` (card not opened yet) an "Open the card
+ * as …" button that replaces the X sign-in. Not opened automatically: each try is a claim on the key network, recorded
+ * on NEAR as a hash of (X id, card) that anyone holding the link can test, so a visitor who is not the recipient must not
+ * send one just by viewing the page; and a page elsewhere could otherwise make a signed-in browser spend its quota.
+ */
+function showSession(s, { offerOpen }) {
+  if (s) {
+    const name = s.handle ? `@${s.handle}` : `X account #${s.x_id}`;
+    setText('session-name', s.handle ? `@${s.handle} (X account #${s.x_id})` : `X account #${s.x_id}`);
+    setText('session-open', `Open the card as ${name}`);
+  }
+  const offer = !!s && offerOpen && !isOpened();
   show('session', !!s);
+  show('session-open', offer);
+  if (offer) show('signin', false);
+}
+
+function signedOut() {
+  show('session', false);
+  if (!isOpened()) show('signin', true);
 }
 
 async function sessionClaim() {
-  $('signin-btn').disabled = true;
+  for (const id of ['session-open', 'signout-btn', 'signin-btn']) $(id).disabled = true;
   show('claim-error', false);
-  progress('You are signed in on this browser. Opening the card…');
+  progress('Opening the card with your sign-in on this browser…');
   const kn = await cardKeyNetwork();
   const app = newAppKey(kn);
   const list = envelopes();
@@ -512,18 +528,33 @@ async function sessionClaim() {
         network: state.link.network, salts: list.map(({ env }) => toHex(envelopeSalt(env))), app_pk: app.pk,
       });
     } catch (e) {
-      if (e.status !== 401) throw new Error(oauthErrorText(e.message));
-      showSession(null); // the session ended in the meantime: back to the sign-in button
-      progress('');
-      $('signin-btn').disabled = false;
-      return;
+      if (e.status === 401) {
+        // The session ended in the meantime (signed out elsewhere, or expired): back to the X sign-in.
+        progress('');
+        signedOut();
+        for (const id of ['signin-btn', 'signout-btn']) $(id).disabled = false;
+        return;
+      }
+      throw new Error(sessionErrorText(e));
     }
     const xId = normXId(r.x_id);
     if (!xId || !Number.isSafeInteger(r.expiry) || !Array.isArray(r.attestations)) throw new Error('the sign-in checker gave an incomplete answer');
     await openAttested(xId, r.expiry, list.map((_, i) => r.attestations[i] ?? null), app, kn, true);
   } finally {
     app.wipe();
+    $('session-open').disabled = false;
+    $('signout-btn').disabled = false;
   }
+  show('session-open', false);
+  // This account cannot open it: offer the X sign-in for another account (it replaces the session).
+  if (!isOpened()) show('signin', true);
+}
+
+/** A failed /session/attest in plain words: never a raw code, never advice to sign in with X again. */
+function sessionErrorText(e) {
+  if (e.message === 'rate_limited') return 'This account has opened many cards in the last hour. Try again later.';
+  if (e.status === undefined || e.status >= 500) return 'Could not reach the sign-in checker just now. Try again in a minute.';
+  return 'Could not open the card with your sign-in on this browser. Try again, or sign out and sign in with X.';
 }
 
 /**
@@ -538,15 +569,17 @@ async function openAttested(xId, expiry, atts, app, kn, fromSession = false) {
     const secret = await openOne(list[i].env, xId, { identity: a.identity, attestation: a.attestation, expiry }, app, kn);
     if (secret) return unsealed(secret, xId, list[i].role);
   }
-  showClaimError(cannotOpenText(xId) + (fromSession ? ' If you have another X account, sign out below and sign in with that one.' : ''));
+  showClaimError(cannotOpenText(xId) + (fromSession ? ' If you have another X account, sign in with that one below.' : ''));
 }
+
+$('session-open').addEventListener('click', () => sessionClaim().catch(showClaimError));
 
 $('signout-btn').addEventListener('click', async () => {
   $('signout-btn').disabled = true;
   try {
     await postJSON('/api/attestor/session/end', {});
-    showSession(null);
-    show('claim-error', false);
+    signedOut();
+    if (!isOpened()) show('claim-error', false);
   } catch {
     flash($('signout-btn'), 'Could not sign out just now. Try again');
   } finally {

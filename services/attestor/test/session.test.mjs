@@ -7,7 +7,10 @@ import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js';
 import { attestationMessage } from '../src/attestation.js';
 import { computeIdentity } from '../src/identity.js';
 import { createAttestor } from '../src/server.js';
-import { SESSION_TTL_SEC, mintSession, readSession, sessionKeyFrom } from '../src/session.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SESSION_TTL_SEC, SessionCutoffs, mintSession, readSession, sessionKeyFrom } from '../src/session.js';
 
 const T0 = Date.UTC(2026, 11, 11, 12, 0, 0);
 const G1 = bls12_381.G1.Point;
@@ -62,7 +65,7 @@ test('sign-in sets a __Host- session cookie: HttpOnly, Secure, SameSite=Strict, 
   assert.match(attrs[0], /^__Host-zecdrop_session=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   for (const x of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', `Max-Age=${SESSION_TTL_SEC}`]) assert.ok(attrs.includes(x), x);
   assert.ok(!attrs.some((x) => /^domain=/i.test(x)), 'host-only');
-  assert.ok(cb.headers.getSetCookie().some((c) => /^zcard_oauth_state=; Max-Age=0/.test(c)), 'state cookie still cleared');
+  assert.ok(cb.headers.getSetCookie().some((c) => /^__Host-zcard_oauth_state=; Max-Age=0/.test(c)), 'state cookie still cleared');
   assert.equal(SESSION_TTL_SEC, 30 * 24 * 3600);
 });
 
@@ -122,7 +125,7 @@ test('forged, expired, foreign-key and missing session cookies attest nothing', 
   const [payload, mac] = value.split('.');
   const p = JSON.parse(Buffer.from(payload, 'base64url').toString());
   const forged = Buffer.from(JSON.stringify({ ...p, x: '9999' })).toString('base64url');
-  const other = mintSession(sessionKeyFrom(ed25519.utils.randomSecretKey()), { xId: '1234', nowSec: T0 / 1000 });
+  const other = mintSession(sessionKeyFrom(ed25519.utils.randomSecretKey()), { xId: '1234', nowMs: T0 });
   const body = { network: 't', salts: [salt], app_pk: ckdPk };
   for (const [why, c] of [
     ['no cookie', ''],
@@ -211,10 +214,71 @@ test('mock mode (loopback dev only): a mock sign-in sets the session; only loopb
 
 test('readSession: unit edges (iat in the future, oversize, non-canonical id)', () => {
   const key = sessionKeyFrom(new Uint8Array(32).fill(7));
-  const now = T0 / 1000;
-  assert.equal(readSession(key, mintSession(key, { xId: '42', nowSec: now }), now).xId, '42');
-  assert.equal(readSession(key, mintSession(key, { xId: '42', nowSec: now + 3600 }), now), null, 'issued in the future');
+  const now = T0;
+  assert.equal(readSession(key, mintSession(key, { xId: '42', nowMs: now }), now).xId, '42');
+  assert.equal(readSession(key, mintSession(key, { xId: '42', nowMs: now + 3600_000 }), now), null, 'issued in the future');
   assert.equal(readSession(key, 'a'.repeat(600) + '.b', now), null);
-  assert.throws(() => mintSession(key, { xId: '042', nowSec: now }));
-  assert.equal(readSession(key, mintSession(key, { xId: '42', handle: 'a b<script>', nowSec: now }), now).handle, '', 'odd handles dropped');
+  assert.throws(() => mintSession(key, { xId: '042', nowMs: now }));
+  assert.equal(readSession(key, mintSession(key, { xId: '42', handle: 'a b<script>', nowMs: now }), now).handle, '', 'odd handles dropped');
+  const v = mintSession(key, { xId: '42', nowMs: now });
+  assert.equal(readSession(key, v, now + 1, () => now), null, 'issued at the cutoff: dead');
+  assert.equal(readSession(key, v, now + 1, () => now - 1).xId, '42', 'issued after the cutoff: alive');
+});
+
+test('sign-out ends every session of that id, on every browser (a copied cookie dies too); other ids are untouched', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX('1234'), oauth: OAUTH });
+  t.after(s.close);
+  const phone = (await signIn(s)).cookie;
+  s.clock.t += 1000;
+  const laptop = (await signIn(s)).cookie;
+  const body = { network: 't', salts: [salt], app_pk: ckdPk };
+  assert.equal((await sessionPost(s, '/session/attest', body, { cookie: phone })).status, 200);
+  assert.equal((await sessionPost(s, '/session/end', {}, { cookie: laptop })).status, 200);
+  for (const c of [phone, laptop]) {
+    assert.equal((await sessionPost(s, '/session/attest', body, { cookie: c })).status, 401, 'ended everywhere');
+    assert.deepEqual(await (await sessionPost(s, '/session', {}, { cookie: c })).json(), { signed_in: false });
+  }
+  s.clock.t += 1; // a new sign-in after the sign-out works again
+  const fresh = (await signIn(s)).cookie;
+  assert.equal((await sessionPost(s, '/session/attest', body, { cookie: fresh })).status, 200);
+  // sign-out with no live session changes nothing and still clears the cookie
+  const r = await sessionPost(s, '/session/end', {}, {});
+  assert.match(r.headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal((await sessionPost(s, '/session/attest', body, { cookie: fresh })).status, 200);
+});
+
+test('sign-out cutoffs survive a restart (file next to the key), and old entries are pruned', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'zecdrop-cutoffs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'session-cutoffs.json');
+  const sk = ed25519.utils.randomSecretKey();
+  const clock = { t: T0 };
+  const a = await start({ mode: 'real', fetch: fakeX('1234'), oauth: OAUTH, signingKey: sk, sessionCutoffs: new SessionCutoffs({ path, now: () => clock.t }) });
+  a.clock.t = T0;
+  const { cookie } = await signIn(a);
+  // make the attestor's clock and the store's clock move together
+  a.clock.t = clock.t = T0 + 5000;
+  assert.equal((await sessionPost(a, '/session/end', {}, { cookie })).status, 200);
+  a.close();
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { cutoffs: { 1234: T0 + 5000 } });
+  const b = await start({ mode: 'real', fetch: fakeX('1234'), oauth: OAUTH, signingKey: sk, sessionCutoffs: new SessionCutoffs({ path, now: () => clock.t }) });
+  t.after(b.close);
+  b.clock.t = T0 + 6000;
+  assert.equal((await sessionPost(b, '/session/attest', { network: 't', salts: [salt], app_pk: ckdPk }, { cookie })).status, 401, 'still ended after restart');
+  // an entry older than the session lifetime is dropped at the next write
+  const store = new SessionCutoffs({ path, now: () => clock.t });
+  clock.t = T0 + 5000 + SESSION_TTL_SEC * 1000 + 1;
+  store.bump('77');
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, 'utf8')).cutoffs), ['77']);
+});
+
+test('a planted, un-prefixed state cookie (as a sibling subdomain could set) does not finish a sign-in', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX('666', 'attacker'), oauth: OAUTH });
+  t.after(s.close);
+  const st = await fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: `${PAGE}/c`, app_pk: ckdPk, network: 't', salts: salt }), { redirect: 'manual' });
+  const state = new URL(st.headers.get('location')).searchParams.get('state');
+  const value = st.headers.get('set-cookie').split(';')[0].split('=')[1];
+  const cb = await fetch(`${s.base}/oauth/callback?code=the-code&state=${state}`, { redirect: 'manual', headers: { cookie: `zcard_oauth_state=${value}` } });
+  assert.match(cb.headers.get('location'), /error=state_not_bound_to_browser/);
+  assert.ok(!cb.headers.getSetCookie().some((c) => /zecdrop_session=/.test(c)), 'no session planted');
 });

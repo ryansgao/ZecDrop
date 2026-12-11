@@ -190,7 +190,8 @@ test('OAuth state is bound to the starting browser: HttpOnly/SameSite=Lax/Secure
   const victim = await oauthStart(s, q);
   const attrs = victim.setCookie.split(';').map((x) => x.trim());
   assert.equal(attrs[0], `${STATE_COOKIE}=${createHash('sha256').update(victim.state).digest('base64url')}`, 'value is H(state), not state');
-  for (const a of ['HttpOnly', 'SameSite=Lax', 'Secure', 'Path=/oauth/callback', 'Max-Age=600']) assert.ok(attrs.includes(a), a);
+  for (const a of ['HttpOnly', 'SameSite=Lax', 'Secure', 'Path=/', 'Max-Age=600']) assert.ok(attrs.includes(a), a);
+  assert.match(attrs[0], /^__Host-zcard_oauth_state=/, 'a sibling subdomain cannot plant a __Host- cookie');
 
   // Login CSRF: an attacker starts a sign-in, gets X's code for HIS account, and sends the victim the callback URL.
   const attacker = await oauthStart(s, q);
