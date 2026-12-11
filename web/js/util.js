@@ -164,6 +164,8 @@ const OAUTH_ERRORS = {
   token_exchange_failed: 'X sign-in could not be completed (token exchange failed).',
   x_id_mismatch: 'X returned a different account than expected.',
   rate_limited: 'Too many sign-in attempts. Wait a minute.',
+  // X let the account authorize the app but then refused its token on /2/users/me (seen live for a suspended account).
+  x_token_rejected: 'X signed you in but would not share your account id. That happens when the X account is suspended, locked or restricted: check it on x.com.',
 };
 
 /** One line for a failed X sign-in. The code comes from the URL, so only known codes are shown in words. */

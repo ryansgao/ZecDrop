@@ -50,7 +50,8 @@ $('from').value = signedIn || frag.from || '';
 
 // Settles once the live-tip birthday is in the field (or the lookup gave up). "Make card" waits for it, at most
 // TIP_WAIT_MS: a card made on the clock estimate starts its scan ~50,000 testnet blocks early, which made a live claim
-// scan for over 3 minutes (2026-12-11) instead of seconds.
+// scan for over 3 minutes (2026-12-11) instead of seconds. 5 s: GetLatestBlock answers in under 1 s live, so the wait
+// only runs out when the light-wallet server is down, and then the clock estimate is only slower to scan, never wrong.
 let tipReady = Promise.resolve();
 const TIP_WAIT_MS = 5000;
 if (config.devTip) {

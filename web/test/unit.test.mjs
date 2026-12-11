@@ -118,6 +118,7 @@ test('X sign-in returns: success, error, and plain card fragments told apart', (
   assert.equal(oauthReturn('#v=1&n=t&h=5&r=AAAA&from=bob'), null);
   assert.equal(oauthReturn(''), null);
   assert.match(oauthErrorText('x_denied'), /cancelled or refused\. Try signing in again\.$/);
+  assert.match(oauthErrorText('x_token_rejected'), /would not share your account id\. .*suspended, locked or restricted/);
   assert.match(oauthErrorText('weird_code'), /^X sign-in failed\. Try signing in again\. \(weird_code\)$/);
   assert.match(oauthErrorText('<script>'), /\(unknown\)$/); // codes from the URL are never echoed raw
 });

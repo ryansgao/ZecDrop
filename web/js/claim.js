@@ -297,21 +297,25 @@ async function openBearer(giftLink) {
 
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
 const here = { engine: null, busy: false, done: false, newCard: null, scan: null, scanAt: 0, amountRow: null };
-const CLAIM_SCAN_MAX_AGE_MS = 2 * 60 * 1000; // a claim rescans if the last scan is older than this
 
 const canReadChain = () => state.net !== 'm' && config.lightwalletd !== false;
 
 /**
- * Scan the card, reusing a recent scan (the engine keeps the scanned wallet for the sweep). The amount check right
- * after opening and the claim buttons share it: a click during that scan waits for it. A scan older than `maxAgeMs`,
- * a failed one, or one with nothing spendable yet is redone, so a sweep is never built from stale chain state (the
- * transaction's expiry counts from the scanned tip: 120 blocks, about 50 minutes).
+ * Scan the card (the engine keeps the scanned wallet for the sweep). The amount check right after opening and the
+ * claim buttons share one scan queue. `finishedAfter` (ms since epoch) says how fresh the caller needs it:
+ *  - the Amount row takes any scan (0);
+ *  - a sweep passes the moment of the click, so it is always built from a scan that finished after the click: a scan
+ *    still running when the button was pressed is reused, a finished one is redone. Rescanning costs ~2-3 s live
+ *    (birthdays sit a few blocks behind the tip), and an older scan would miss a note that arrived since: the sweep
+ *    would leave it on the card while the page says "now empty". A note spent by someone else since the scan makes the
+ *    broadcast fail as already spent, which the page reports; the sweep's expiry counts from the scanned tip.
+ * A failed scan, or one with nothing spendable yet, is always redone.
  */
-function scanOnce(onProgress, maxAgeMs = Infinity) {
+function scanOnce(onProgress, finishedAfter = 0) {
   const fresh = () => freshScan(onProgress);
   if (!here.scan) return (here.scan = fresh());
   here.scan = here.scan.then(
-    (sum) => (sum.spendableZats > 0 && Date.now() - here.scanAt <= maxAgeMs ? sum : fresh()),
+    (sum) => (sum.spendableZats > 0 && here.scanAt >= finishedAfter ? sum : fresh()),
     fresh,
   );
   return here.scan;
@@ -407,6 +411,7 @@ function onEngineProgress(p) {
 
 async function claimHere(kind, to) {
   if (here.busy || here.done) return;
+  const clickedAt = Date.now();
   here.busy = true;
   hereButtons(false);
   show('here-error', false);
@@ -420,9 +425,9 @@ async function claimHere(kind, to) {
     if (kind === 'send') await here.engine.call('checkAddress', { network: state.net, address: to });
     step('scan', 'active');
     reachedScan = true;
-    // Usually already done by the amount check right after opening; otherwise this scans (or waits for that scan).
+    // A scan that finishes after the click: the amount check's scan if it is still running, else a new one.
     here.progress = onEngineProgress;
-    const sum = await scanOnce(onEngineProgress, CLAIM_SCAN_MAX_AGE_MS);
+    const sum = await scanOnce(onEngineProgress, clickedAt);
     step('scan', 'done');
     if (sum.unsupportedOrchardZats > 0) {
       setText('here-balance', `This card also holds ${zatsToZec(BigInt(sum.unsupportedOrchardZats))} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`);
