@@ -70,7 +70,7 @@ async function main() {
 
     await page.goto(`${base}/s`);
     await page.locator('#amount').fill(amount);
-    await page.locator('details summary').click();
+    await page.locator('details:has(#network) summary').click();
     await page.locator('#network').selectOption('r');
     await page.locator('#height').fill(String(height));
     await page.locator('#make').click();
