@@ -173,22 +173,284 @@ export function amountBeforeOpenText(amount) {
   return amount ? `the link says ${amount} ZEC; the real amount shows once the card opens` : 'shows once the card opens';
 }
 
+// ---- the card's state on the chain, and what a failed claim means (claim page, packages/engine) ----
+
+/** Seconds per block (ZIP 218, NU7). Only for "about N min" wording; never for consensus decisions. */
+export const BLOCK_SECONDS = 25;
+
+/** "about 7 blocks (3 min)", at least 1 min. */
+export function blocksWaitText(blocks) {
+  const n = Math.max(1, Number(blocks) || 0);
+  return `about ${n} block${n === 1 ? '' : 's'} (${Math.max(1, Math.ceil((n * BLOCK_SECONDS) / 60))} min)`;
+}
+
+/** " about 3 minutes ago" for a block `blocks` deep (25 s each); '' when unknown. */
+function agoText(blocks) {
+  if (!Number.isFinite(blocks) || blocks < 0) return '';
+  const min = Math.round(((blocks + 1) * BLOCK_SECONDS) / 60);
+  if (min < 2) return ' a minute ago';
+  if (min < 90) return ` about ${min} minutes ago`;
+  const h = Math.round(min / 60);
+  return h < 48 ? ` about ${h} hours ago` : ` about ${Math.round(h / 24)} days ago`;
+}
+
+/** Older than this, the light-wallet server's newest block means the server is behind (blocks come every ~25 s). */
+export const STALE_TIP_SECONDS = 15 * 60;
+
 /**
- * The Amount row once the card is open and scanned: the chain's balance is the amount. Returns { text, warn }, with
- * warn set when the card holds less than the link stated (or nothing). `stated` is the link's decimal ZEC string.
+ * Whether the light-wallet server looks behind the chain, from a scan summary: its tip is below the card's birthday
+ * (whoever made the card saw a later block), or its newest block is over 15 minutes old. Returns
+ * { minutes } (minutes = null when only the birthday shows it), or null when it looks current or nothing tells.
  */
-export function amountOnChainText({ stated, balanceZats, spendableZats }) {
-  const bal = BigInt(balanceZats);
+export function serverBehind({ birthday, tip, tipTime } = {}, nowMs = Date.now()) {
+  if (Number.isFinite(birthday) && Number.isFinite(tip) && birthday > tip) return { minutes: null };
+  if (Number.isFinite(tipTime) && tipTime > 0 && nowMs / 1000 - tipTime > STALE_TIP_SECONDS) {
+    return { minutes: Math.round((nowMs / 1000 - tipTime) / 60) };
+  }
+  return null;
+}
+
+/**
+ * What a scan of the card means for the person holding it: { state, text, warn }.
+ *  - 'claimed':  nothing left, and the scan saw the card's money leave it (spentZats > 0);
+ *  - 'behind':   nothing seen, but the light-wallet server is behind the chain, so it may not see the money yet;
+ *  - 'unfunded': nothing has arrived (the sender has not paid yet, or the payment is not in a block yet);
+ *  - 'pending' / 'partial': money is there but (some of it) has fewer confirmations than a sweep needs;
+ *  - 'ready':    all of it can be moved now.
+ * `text` is the Amount row, `warn` the banner under it ('' for none). `stated` is the link's decimal ZEC string. The
+ * other fields are the engine's Summary (packages/engine lib.rs); missing ones count as unknown.
+ */
+export function cardChainState({
+  stated, balanceZats, spendableZats, blocksToWait = 0, spentZats = 0, lastSpentHeight = null, tip, tipTime = null,
+  birthday, minConfirmations = 10,
+} = {}, nowMs = Date.now()) {
+  const bal = BigInt(balanceZats ?? 0);
+  const spendable = BigInt(spendableZats ?? 0);
   if (bal === 0n) {
+    if (BigInt(spentZats ?? 0) > 0n) {
+      const ago = Number.isFinite(lastSpentHeight) && Number.isFinite(tip) ? agoText(tip - lastSpentHeight) : '';
+      return {
+        state: 'claimed',
+        text: 'already claimed: nothing is left on this card',
+        warn: `${stated ? `The link says ${stated} ZEC, but this` : 'This'} card was already claimed${ago}: the money was moved out of it. ` +
+          'If you claimed it yourself (here or in a wallet), the money is in your wallet, or in the new card link you were shown then. ' +
+          'If not, the sender may have taken it back, or someone else had the link: ask the sender.',
+      };
+    }
+    const behind = serverBehind({ birthday, tip, tipTime }, nowMs);
+    if (behind) {
+      return {
+        state: 'behind',
+        text: 'not visible yet: the Zcash network server this page uses is behind',
+        warn: `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
+          "so it cannot see this card's money yet. Nothing has moved. Try again later, or use Copy link for Zodl above.",
+      };
+    }
+    const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
     return {
-      text: 'the card is empty on the Zcash network',
-      warn: `${stated ? `The link says ${stated} ZEC, but the` : 'The'} card is empty: it was already claimed, or it has not been funded yet.`,
+      state: 'unfunded',
+      text: 'nothing on the Zcash network yet',
+      warn: `${stated ? `The link says ${stated} ZEC, but nothing` : 'Nothing'} has arrived on this card yet. ` +
+        `If it was just sent, the money shows up within a block or two (about a minute) and can be moved about ${confirmMin} minutes after that: ` +
+        'keep this page open and try again then. If it stays empty, ask the sender: they may not have paid it yet.',
     };
   }
-  const pending = BigInt(spendableZats) < bal ? ' (some of it is not confirmed yet)' : '';
-  const out = { text: `${zatsToZec(bal)} ZEC on the Zcash network${pending}`, warn: '' };
-  if (stated && bal < zecToZats(stated)) out.warn = `The link says ${stated} ZEC, but the card holds only ${zatsToZec(bal)} ZEC.`;
-  return out;
+  const wait = blocksToWait > 0 ? `in ${blocksWaitText(blocksToWait)}` : 'in a few minutes';
+  let state = 'ready';
+  let text = `${zatsToZec(bal)} ZEC on the Zcash network`;
+  if (spendable === 0n) {
+    state = 'pending';
+    text += `, not confirmed yet: it can be moved ${wait}`;
+  } else if (spendable < bal) {
+    state = 'partial';
+    text += `: ${zatsToZec(spendable)} ZEC confirmed now, all of it ${wait}`;
+  }
+  const warn = stated && bal < zecToZats(stated) ? `The link says ${stated} ZEC, but the card holds only ${zatsToZec(bal)} ZEC.` : '';
+  return { state, text, warn };
+}
+
+/** The Amount row once the card is open and scanned: { text, warn } of cardChainState. */
+export function amountOnChainText(args, nowMs = Date.now()) {
+  const { text, warn } = cardChainState(args, nowMs);
+  return { text, warn };
+}
+
+/**
+ * Why "Send" / "Pass it on" will not sweep this scan, in words with a next step, or null when it can. A card with any
+ * unconfirmed money is not swept at all: a sweep takes only confirmed notes, and the rest would stay on a card the page
+ * had just called empty.
+ */
+export function sweepRefusalText(sum, nowMs = Date.now(), { sealed = false } = {}) {
+  const st = cardChainState(sum, nowMs);
+  if (st.state === 'claimed') return st.warn;
+  // The answer to every other refusal is to wait. On a sealed card that means waiting here: trying again from this page
+  // is free, while each reopen of the link counts against the card's few opens an hour (relayer per-identity limit).
+  const stay = sealed ? ` ${SEALED_STAY}` : '';
+  if (st.state === 'behind' || st.state === 'unfunded') return `${st.warn}${stay}`;
+  const wait = sum.blocksToWait > 0 ? `in ${blocksWaitText(sum.blocksToWait)}` : 'in a few minutes';
+  if (st.state === 'pending') return `The money on this card is not confirmed yet, so nothing moved. Try again ${wait}.${stay}`;
+  if (st.state === 'partial') {
+    const pending = BigInt(sum.balanceZats) - BigInt(sum.spendableZats);
+    return `${zatsToZec(pending)} ZEC of the ${zatsToZec(BigInt(sum.balanceZats))} ZEC on this card is not confirmed yet, so nothing moved. ` +
+      `Try again ${wait} to move all of it in one go.${stay}`;
+  }
+  return null;
+}
+
+/** Why to wait on this page rather than reopen a sealed card's link (sweepRefusalText). */
+export const SEALED_STAY = 'Try again from this page: reloading or reopening the link opens the card again, and a card can be opened only a few times an hour.';
+
+// Zebra answers every mempool refusal with one code (-25), so the code says nothing; only these texts mean that
+// another transaction already spends the card's money (zebra-rpc mempool errors; consensus double-spend errors).
+const SPEND_CONFLICT_RE = /already spent|spent some of its inputs|nullifier|double.?spend|conflict/i;
+const RATE_LIMIT_RE = /local_rate_limited|rate.?limit|resource.?exhausted|\b429\b|too many requests/i;
+
+/**
+ * The kind of an engine error ("<kind>: <message>", packages/engine): 'lost' (the broadcast's answer never came: it may
+ * have gone out), 'conflict' (refused because another transaction spends the card's money), 'refused' (refused for
+ * another reason: nothing went out), 'busy' (rate limited), 'chain' (the server is on another network), 'unreachable'
+ * (any other server or scan failure), or 'user' (a message already written for the person: link, address, funds…).
+ */
+export function engineErrorKind(message) {
+  const m = String(message ?? '');
+  if (/^server: SendTransaction\b/.test(m)) return 'lost';
+  if (/^server: transaction rejected\b/.test(m)) return SPEND_CONFLICT_RE.test(m) ? 'conflict' : 'refused';
+  if (/^(server|scan|chain): /.test(m) && RATE_LIMIT_RE.test(m)) return 'busy';
+  if (/^chain: /.test(m)) return 'chain';
+  if (/^(server|scan): /.test(m)) return 'unreachable';
+  return 'user';
+}
+
+const NEXT_ZODL = 'Try again in a minute, or use Copy link for Zodl above.';
+
+/** Why the network refused a transaction, in words: ' because …', or the server's own words without its code. */
+function refusalReason(m) {
+  const said = m.replace(/^server: transaction rejected \(-?\d+\):\s*/, '').trim();
+  if (/expir/i.test(said)) return ' because it expired before reaching a block';
+  if (/mempool is disabled|behind|not synced|syncing/i.test(said)) return ' because its server is still catching up with the chain';
+  if (/queue is full|mempool is full|full/i.test(said)) return ' because it is too busy just now';
+  return said ? ` (it said: "${said.slice(0, 160)}")` : '';
+}
+
+/**
+ * One line for an engine error, with a next step, when nothing of this page's may have reached the network. The claim
+ * flow adds what an earlier broadcast means (sweepFailureText); the Amount row uses `{ amountRow: true }`.
+ */
+export function engineErrorText(message, { amountRow = false } = {}) {
+  const m = String(message ?? '');
+  switch (engineErrorKind(m)) {
+    case 'lost':
+      return 'The Zcash network server did not confirm it received the transaction. It may still go through: wait a minute before trying again.';
+    case 'conflict':
+      return "This card's money is already being moved by another transaction (from an earlier visit to this page, the sender " +
+        'taking it back, or someone else with the link). Nothing moved from this try. Wait a minute, then try again: once ' +
+        'that transaction is in a block, this card shows as claimed.';
+    case 'refused':
+      return `The Zcash network refused this transaction${refusalReason(m)}. Nothing moved: the money is still on this card. Try again in a minute.`;
+    case 'busy':
+      return amountRow
+        ? `could not read the Zcash network just now: this site's connection to it is busy. ${NEXT_ZODL}`
+        : `This site's connection to the Zcash network is busy. Nothing moved. ${NEXT_ZODL}`;
+    case 'chain':
+      return amountRow
+        ? 'could not read the Zcash network: the server this site uses is on a different Zcash network. Use Copy link for Zodl above.'
+        : 'The Zcash network server this site uses is on a different Zcash network, so this page cannot move the card. Nothing moved. Use Copy link for Zodl above.';
+    case 'unreachable':
+      return amountRow
+        ? `could not read the Zcash network just now. ${NEXT_ZODL}`
+        : `Could not reach the Zcash network server just now. Nothing moved. ${NEXT_ZODL}`;
+    default:
+      return m.replace(/^(link|server|chain|scan|recipient|funds|build): /, '');
+  }
+}
+
+/**
+ * What the claim page says after a failed "Send" / "Pass it on", and whether the new card's panel must go. Returns
+ * { text, hideNewCard }.
+ *  - `mayHaveSent`: a sweep of this page reached the network and was not refused (its answer was lost, or it is still
+ *    waiting for a block): then nothing may say "nothing moved", the new card's link must stay, and the page watches it.
+ *  - `newCard`: a pass-on card's link is on screen. If nothing of ours went out, it holds nothing: hide it.
+ *  - `refusal`: the page's own reason not to sweep (sweepRefusalText), used when nothing went out.
+ *  - `rescan`: a scan made right after a refused broadcast: an empty card there means another claim was confirmed.
+ */
+export function sweepFailureText({ message, kind, newCard = false, mayHaveSent = false, refusal = null, rescan = null }) {
+  const where = kind === 'pass' ? 'into the new card above' : 'to your address';
+  const cls = refusal ? 'refusal' : engineErrorKind(message);
+  if (mayHaveSent) {
+    const keep = newCard ? ' Keep the new card link above until this page shows the result: if the money moved, it is there.' : '';
+    if (cls === 'lost') {
+      return {
+        text: `The Zcash network server did not confirm it received the transaction. It may still go through, with the money on its way ${where}. ` +
+          `This page keeps checking and shows the result here: wait for it before trying again.${keep}`,
+        hideNewCard: false,
+      };
+    }
+    const why = cls === 'user' ? `${engineErrorText(message)} ` : '';
+    return {
+      text: `${why}An earlier try from this page may already have moved the money ${where}. This page is checking the network for it and shows the result here.${keep}`,
+      hideNewCard: false,
+    };
+  }
+  let text;
+  if ((cls === 'conflict' || cls === 'refused') && rescan && BigInt(rescan.balanceZats ?? 1) === 0n) {
+    text = 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed just before yours, ' +
+      'so nothing moved from your side. This card is now empty.';
+  } else {
+    text = cls === 'refusal' ? refusal : engineErrorText(message);
+  }
+  if (newCard) text += ' Nothing was moved into the new card that was shown, so do not send its link.';
+  return { text, hideNewCard: !!newCard };
+}
+
+/** The line above the transaction id once a sweep is handed to the network: in a block (`confirmed`) or not yet. */
+export function sentText({ kind, zec, confirmed = false, maybe = false }) {
+  const amount = zec ? `${zec} ZEC` : 'the money';
+  const where = kind === 'pass' ? 'into the new card' : 'to your address';
+  if (maybe) return `Checking whether this transaction reached the network (if it did, ${amount} is on its way ${where}):`;
+  if (confirmed) return kind === 'pass' ? `Moved ${amount} into the new card. The old link is now empty.` : `Sent ${amount} to your address. This card is now empty.`;
+  return `Sent to the network: ${amount} on its way ${where}. Keep ${kind === 'pass' ? 'the old link' : 'this link'} until the first confirmation below.`;
+}
+
+/**
+ * The confirmations line while the page watches a sweep. `failures` counts polls in a row that could not reach the
+ * light-wallet server; from 3 on the line says so, and what to expect.
+ */
+export function watchLineText({ confirmations = 0, height = null, kind, failures = 0, wanted = 10 }) {
+  const pass = kind === 'pass';
+  const down = failures >= 3;
+  if (!confirmations) {
+    if (!down) return 'Waiting for the first block (about 25 seconds)…';
+    return "Can't reach the Zcash network server to check on it just now; still trying. If it went out, it shows " +
+      `${pass ? 'on the new card' : 'in your wallet'} within about 20 minutes. If not, open this card link again to check.`;
+  }
+  if (confirmations >= wanted) return `${confirmations} confirmations (mined in block ${height}). Done${pass ? ': the new card can be claimed now.' : '.'}`;
+  return `${confirmations} of ${wanted} confirmations (mined in block ${height}).` + (pass ? ' The new card can be claimed once all are in.' : '') +
+    (down ? " Can't reach the Zcash network server just now to count more; still trying." : '');
+}
+
+/** Another claim of the card is in a block, so the page's own sweep can never be. */
+export function sweepDroppedText({ pass = false } = {}) {
+  return 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed first. ' +
+    `Your transaction was dropped, so nothing reached ${pass ? 'the new card: do not send its link' : 'your address'}.`;
+}
+
+/** The page's sweep passed its expiry height without being mined, and the card still holds the money. */
+export function sweepExpiredText({ newCard = false } = {}) {
+  return 'The transaction expired without going through. Nothing moved: the money is still on this card. Try again.' +
+    (newCard ? ' The new card link above stays the same: a new try moves the money into it.' : '');
+}
+
+/**
+ * The note under an opened sealed card about the other copy: the maker of a card keeps a way to claim it too, and the
+ * first claim in a block wins. '' when there is nothing to add.
+ */
+export function raceNoteText({ role, hasSenderCopy }) {
+  if (role === 'sender') return 'If the recipient claims it at the same time, whichever claim reaches a block first gets the money.';
+  if (role === 'recipient' && hasSenderCopy) {
+    return 'The sender also holds a copy of this card and can take the money back until you claim it. Claim it soon: ' +
+      'whichever claim reaches a block first gets the money.';
+  }
+  return '';
 }
 
 /**

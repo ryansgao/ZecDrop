@@ -17,8 +17,9 @@ import {
 } from './common.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
-  amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, claimHereLink, errorLine, fromCheckedText, fromClaimText, inXViewer, isIOS, normXId,
-  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, relayerErrorText, safariLink, senderCheckedNote, toHex, zatsToZec,
+  amountBeforeOpenText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, cardChainState, claimHereLink, engineErrorKind, engineErrorText, errorLine, fromCheckedText, fromClaimText, inXViewer, isIOS, normXId,
+  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, safariLink, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
+  sweepRefusalText, toHex, watchLineText, zatsToZec,
 } from './util.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
 
@@ -31,7 +32,7 @@ const CARD_KEPT_MS = 15 * 60 * 1000;
 const SIGNIN_DOWN = 'X sign-in is unavailable right now: the sign-in service did not answer. The card is safe on this page; ' +
   'try again in a minute.';
 const config = await loadConfig();
-const state = { link: null, frag: null, gift: null, net: null };
+const state = { link: null, frag: null, gift: null, net: null, role: null };
 let attestorUp = null; // the sign-in service's last health check (checkAttestor): true, false, or not known yet
 
 show('dev-banner', config.mode === 'mock');
@@ -197,7 +198,7 @@ const cardModule = () => (cardModuleP ??= loadCardModule(config).catch((e) => {
 /** While the key network works: fetch the card module, and start the claim engine (its WASM) if this page will scan. */
 function warmUp() {
   cardModule().catch(() => {});
-  if (state.link.network !== 'm' && config.lightwalletd !== false) here.engine ??= createEngine();
+  if (state.link.network !== 'm' && config.lightwalletd !== false) here.engine ??= newEngine();
 }
 
 function showClaimError(e) {
@@ -373,6 +374,11 @@ async function unsealed(secret, xId, role) {
   setText('opened-as', role === 'recipient'
     ? `Opened as X account #${xId}.`
     : `Opened as X account #${xId}, the sender: this is your reclaim copy. Redeeming it takes the money back.`);
+  state.role = role;
+  // Whoever holds the other copy can claim too, and the first claim in a block wins (FORMAT-v1: minter and claimant race).
+  const race = raceNoteText({ role, hasSenderCopy: !!state.link.sender });
+  setText('race-note', race);
+  show('race-note', !!race);
   setText('card-address', card.address);
   progress('');
   openStagesEnd(true);
@@ -405,7 +411,14 @@ async function openBearer(giftLink) {
 // ---- claim right here: packages/engine in a Web Worker ----
 
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
-const here = { engine: null, busy: false, done: false, newCard: null, moveStarted: false, scan: null, scanAt: 0, amountRow: null, passing: false };
+const here = {
+  engine: null, busy: false, done: false, newCard: null, moveStarted: false, scan: null, scanAt: 0, amountRow: null, passing: false,
+  // This page's sweeps that reached the network and were not refused, until one is in a block or none can be any more:
+  // { txid, targetHeight, expiryHeight, valueZats, kind }. While any is here, nothing may say "nothing moved".
+  sent: [], watching: false, kind: null,
+};
+/** The engine, with the deadlines of /api/config (tests shorten them; js/engine.js has the defaults). */
+const newEngine = () => createEngine(config.engineDeadlines || {});
 
 const canReadChain = () => state.net !== 'm' && config.lightwalletd !== false;
 
@@ -431,7 +444,7 @@ function scanOnce(onProgress, finishedAfter = 0) {
 }
 
 async function freshScan(onProgress) {
-  here.engine ??= createEngine();
+  here.engine ??= newEngine();
   here.progress = onProgress;
   const sum = await here.engine.call('scan', { link: state.gift, endpoint: location.origin + LIGHTWALLETD_PATH }, (p) => here.progress?.(p));
   here.scanAt = Date.now();
@@ -439,15 +452,25 @@ async function freshScan(onProgress) {
   return sum;
 }
 
-/** The Amount row from a scan: the chain's balance, with a warning when it is less than the link stated. */
+/**
+ * The Amount row from a scan: the chain's balance, with a warning when it is less than the link stated, or what an
+ * empty card means. A card whose money already left it offers nothing to redeem or move: those would only fail.
+ */
 function showAmount(sum) {
   const { row, stated } = here.amountRow ?? {};
   if (!row) return;
-  const { text, warn } = amountOnChainText({ stated, balanceZats: sum.balanceZats, spendableZats: sum.spendableZats });
-  setText(row, text);
+  const st = cardChainState({ stated, ...sum });
+  // Emptied by this page's own sweep: the result below says where the money went; no "ask the sender" warning.
+  if (st.state === 'claimed' && minedSweep(sum)) Object.assign(st, { text: 'moved out by your claim on this page', warn: '' });
+  setText(row, st.text);
   $(row).dataset.zats = String(sum.balanceZats);
-  setText('amount-warn', warn);
-  show('amount-warn', !!warn);
+  $(row).dataset.state = st.state;
+  setText('amount-warn', st.warn);
+  show('amount-warn', !!st.warn);
+  if (st.state === 'claimed' && !here.sent.length) {
+    for (const id of ['zodl-head', 'get-zodl', 'zodl-steps', 'copy-gift', 'redeem-note', 'here-actions', 'send-form']) show(id, false);
+    if (state.role === 'sender') setText('opened-as', `${$('opened-as').textContent.replace(/ Redeeming it takes the money back\.$/, '')} It was already claimed, so there is nothing left to take back.`);
+  }
 }
 
 /**
@@ -470,7 +493,7 @@ async function checkAmount(stated, version, row = 'amount-note') {
       if (line && !here.busy) setText(row, `${says}${line}`);
     });
   } catch (e) {
-    setText(row, `${says}could not read the Zcash network just now (${engineMessage(e)})`);
+    setText(row, `${says}${engineMessage(e, { amountRow: true })}`);
   }
 }
 
@@ -503,10 +526,9 @@ function hereButtons(on) {
   for (const id of ['send-start', 'pass-start', 'send-go']) $(id).disabled = !on;
 }
 
-/** Engine errors arrive as "<kind>: <message>"; the page shows the message. */
-function engineMessage(e) {
-  const m = errorLine(e);
-  return m.replace(/^(link|server|chain|scan|recipient|funds|build): /, '');
+/** Engine errors arrive as "<kind>: <message>"; the page shows them in words with a next step (util.js). */
+function engineMessage(e, opts) {
+  return engineErrorText(errorLine(e), opts);
 }
 
 function onEngineProgress(p) {
@@ -522,16 +544,17 @@ function onEngineProgress(p) {
 async function claimHere(kind, to) {
   if (here.busy || here.done) return;
   const clickedAt = Date.now();
-  // A move into the new card was started before this tap (here, or in an earlier visit): money may already be there.
-  const movedBefore = here.moveStarted;
   here.busy = true;
+  here.kind = kind;
   hereButtons(false);
   show('here-error', false);
   show('steps', true);
   for (const n of ['scan', 'prove', 'send', 'confirm']) step(n, '');
-  here.engine ??= createEngine();
+  here.engine ??= newEngine();
   const endpoint = location.origin + LIGHTWALLETD_PATH;
   let reachedScan = false;
+  let refusal = null;
+  let attempt = null; // this try's sweep, once it is handed to the network
   try {
     // A bad address is refused before anything touches the network.
     if (kind === 'send') await here.engine.call('checkAddress', { network: state.net, address: to });
@@ -544,15 +567,20 @@ async function claimHere(kind, to) {
     if (sum.unsupportedOrchardZats > 0) {
       setText('here-balance', `This card also holds ${zatsToZec(BigInt(sum.unsupportedOrchardZats))} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`);
     }
-    if (sum.spendableZats === 0) {
-      // Checking again from this page is free; a sealed card reopened by reload costs a sign-in and one of its few
-      // opens an hour (relayer per-identity limit), so say to stay.
-      const reopen = state.link ? ' Reloading or reopening the link means signing in again, and a card can be opened only a few times an hour.' : '';
-      throw new Error(sum.balanceZats > 0
-        ? `The money on this card is not confirmed yet. Keep this page open and press the button again in about ${sum.blocksToWait} blocks (${Math.ceil(sum.blocksToWait * 25 / 60)} min).${reopen}`
-        : `This card is empty: it was already claimed, or it has not been funded yet. If it is still being funded, keep this page open and press the button again in a few minutes.${reopen}`);
+    // An earlier try of this page that is in a block by now: that is the result, there is nothing left to move.
+    const ours = minedSweep(sum);
+    if (ours) {
+      showSent(ours.c, true);
+      watchSent(endpoint).catch(() => {});
+      return;
     }
-    const holds = `The card holds ${zatsToZec(BigInt(sum.spendableZats))} ZEC.`;
+    // Someone else's claim is in a block: an earlier try of this page that spent the same money never can be.
+    if (here.sent.length && BigInt(sum.balanceZats) === 0n && BigInt(sum.spentZats ?? 0) > 0n) return showDropped();
+    // Checking again from this page is free; a sealed card reopened by reload costs one of its few opens an hour
+    // (relayer per-identity limit), so a wait says to stay (sweepRefusalText `sealed`).
+    refusal = sweepRefusalText(sum, Date.now(), { sealed: !!state.link });
+    if (refusal) throw new Error(refusal);
+    const holds = `The card holds ${zatsToZec(BigInt(sum.balanceZats))} ZEC.`;
     const moving = `${zatsToZec(BigInt(sum.sweepZats))} ZEC`;
     const fee = `${zatsToZec(BigInt(sum.feeZats))} ZEC network fee`;
     setText('here-balance', `${holds} Moving ${moving} after the ${fee}.`);
@@ -577,49 +605,53 @@ async function claimHere(kind, to) {
       here.passing = true;
     }
     step('prove', 'active');
-    const sweep = await here.engine.call('sweep', { to, endpoint }, onEngineProgress);
+    const sweep = await here.engine.call('sweep', { to, endpoint }, (p) => {
+      // From here on the transaction may be on the network, whatever its answer says (or if none comes).
+      if (p.stage === 'broadcasting' && p.txid) {
+        attempt = { txid: p.txid, targetHeight: p.targetHeight, expiryHeight: p.expiryHeight, valueZats: p.valueZats, kind };
+        here.sent.push(attempt);
+      }
+      onEngineProgress(p);
+    });
     step('send', 'done');
-    here.done = true;
-    $('txid').textContent = sweep.txid;
-    setText('tx-line', kind === 'pass'
-      ? `Moved ${zatsToZec(BigInt(sweep.valueZats))} ZEC into the new card. The old link is now empty.`
-      : `Sent ${zatsToZec(BigInt(sweep.valueZats))} ZEC to your address. This card is now empty.`);
-    show('tx', true);
-    $('tx').dataset.txid = sweep.txid;
+    attempt ??= { txid: sweep.txid, targetHeight: sweep.targetHeight, expiryHeight: sweep.expiryHeight, valueZats: sweep.valueZats, kind };
+    if (!here.sent.includes(attempt)) here.sent.push(attempt);
+    showSent(attempt, false);
     $('tx').dataset.wasmMb = String(sweep.wasmMemoryMb ?? '');
-    show('here-actions', false);
-    show('send-form', false);
     show('new-saved-row', false);
-    if (kind === 'send') {
-      // The money went to the user's address: a new card made earlier stays empty, so it is no longer shown or kept.
-      forgetPassOn();
-      here.newCard = null;
-      here.moveStarted = false;
-      show('new-card', false);
-      show('new-card-restored', false);
-    }
-    watchConfirmations(sweep.txid, endpoint, kind).catch(() => {});
+    if (kind === 'send') sendReplacesNewCard(false);
+    watchSent(endpoint).catch(() => {});
   } catch (e) {
     // A retry scans again (the failure may come from chain state that has moved on), unless it failed before the scan
     // step (e.g. a bad address), where clearing would start a second scan beside the one still running.
     if (reachedScan) here.scan = null;
-    here.passing = false;
     for (const n of ['scan', 'prove', 'send']) if ($(`step-${n}`).dataset.state === 'active') step(n, 'failed');
-    const raced = /already spent|-25\b/.test(String(e && e.message));
-    // Only a move into the new card that was started (now or before) can have put money there.
-    const mayBeInNewCard = here.newCard && here.moveStarted;
-    setText('here-error', raced && movedBefore && mayBeInNewCard
-      ? 'The money on this card was already spent: by the earlier move into the new card above, or by someone else. ' +
-        'Keep the new card link: if that move went through, the money is there.'
-      : (raced
-        ? 'Someone else claimed this card a moment before you, so nothing moved from your side.'
-        : engineMessage(e)) + (!raced && mayBeInNewCard
-        ? ' Keep the new card link above: if the money did move, it is there.'
-        : ''));
+    const message = String(e?.message ?? e);
+    const cls = refusal ? 'refusal' : engineErrorKind(message);
+    // A refused broadcast never entered the mempool: this try is not on the network (an earlier one may be).
+    if (attempt && (cls === 'conflict' || cls === 'refused')) here.sent = here.sent.filter((c) => c !== attempt);
+    // The node's refusal text is not proof of a race (Zebra gives every refusal one code): read the card again.
+    let rescan = null;
+    if ((cls === 'conflict' || cls === 'refused') && !here.sent.length) {
+      rescan = await scanOnce(null, Date.now()).catch(() => null);
+      if (!rescan) here.scan = null;
+      if (cls === 'conflict' && rescan && BigInt(rescan.balanceZats) > 0n && here.amountRow) {
+        setText(here.amountRow.row, `${zatsToZec(BigInt(rescan.balanceZats))} ZEC on the Zcash network, but another transaction is already moving it (waiting for a block)`);
+      }
+    }
+    if (here.done) return; // an earlier try was confirmed meanwhile: the page shows that instead
+    // A pass-on that may still be on its way keeps the leave-page warning; anything else ends it.
+    here.passing = here.sent.some((c) => c.kind === 'pass');
+    const { text, hideNewCard } = sweepFailureText({
+      message, kind, refusal, rescan, newCard: !!here.newCard && !$('new-card').hidden, mayHaveSent: here.sent.length > 0,
+    });
+    if (hideNewCard) show('new-card', false);
+    setText('here-error', text);
     show('here-error', true);
     show('here-progress', false);
-    hereButtons(true);
-    if (here.newCard) passOnGate();
+    if (here.sent.length) watchSent(endpoint).catch(() => {});
+    if (!$('here-actions').hidden) hereButtons(true);
+    if (here.newCard && !$('new-card').hidden) passOnGate();
   } finally {
     here.busy = false;
   }
@@ -674,6 +706,76 @@ function restorePassOn() {
   passOnGate();
 }
 
+/** The sweep of this page (in here.sent) that a scan saw spend the card, with its height and confirmations, or null. */
+function minedSweep(sum) {
+  for (const s of sum.spentBy ?? []) {
+    const c = here.sent.find((x) => x.txid === s.txid);
+    if (c) return { c, height: s.height, confirmations: Math.max(1, sum.tip - s.height + 1) };
+  }
+  return null;
+}
+
+/** A sweep of this page is on the network (`confirmed`: in a block): the result replaces the buttons. */
+function showSent(c, confirmed) {
+  here.done = true;
+  $('txid').textContent = c.txid;
+  $('tx').dataset.txid = c.txid;
+  setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, confirmed }));
+  show('tx', true);
+  for (const id of ['here-error', 'here-progress', 'here-actions', 'send-form', 'new-saved-row']) show(id, false);
+  if (confirmed) {
+    for (const n of ['scan', 'prove', 'send']) step(n, 'done');
+    here.sent = [c];
+    // The send is in a block: no pass-on into the new card can be any more (it spent the same money).
+    if (c.kind === 'send') sendReplacesNewCard(true);
+  }
+}
+
+/**
+ * A send to the user's own address went out (`mined`: it is in a block). A new card made earlier for Pass it on stays
+ * empty then, so it is no longer shown or kept. While a pass-on of this page into it may still be on the network, the
+ * send may yet lose the race to it: the card stays shown and kept until the send is in a block.
+ */
+function sendReplacesNewCard(mined) {
+  if (!here.newCard) return;
+  if (!mined && here.sent.some((c) => c.kind === 'pass')) return;
+  forgetPassOn();
+  here.newCard = null;
+  here.moveStarted = false;
+  show('new-card', false);
+  show('new-card-restored', false);
+}
+
+/** Another claim is in a block, so none of this page's sweeps can ever be: say so, and nothing more to do here. */
+function showDropped() {
+  const pass = here.sent.some((c) => c.kind === 'pass');
+  here.sent = [];
+  here.done = true;
+  here.passing = false;
+  step('confirm', 'failed');
+  show('tx', false);
+  if (pass) show('new-card', false);
+  for (const id of ['here-actions', 'send-form', 'here-progress', 'new-saved-row']) show(id, false);
+  setText('here-error', sweepDroppedText({ pass }));
+  show('here-error', true);
+  here.engine?.call('forget').catch(() => {});
+}
+
+/** Every sweep of this page is past its expiry height unmined, and the card still holds the money: offer a new try. */
+function showExpired() {
+  here.sent = [];
+  here.done = false;
+  here.passing = false;
+  here.scan = null;
+  step('confirm', 'failed');
+  show('tx', false);
+  setText('here-error', sweepExpiredText({ newCard: !!here.newCard && !$('new-card').hidden }));
+  show('here-error', true);
+  show('here-actions', true);
+  if (here.kind === 'send') show('send-form', true);
+  if (!here.busy) hereButtons(true);
+}
+
 function showNewCard(card) {
   $('new-link').value = card.link;
   $('new-card').dataset.link = card.link;
@@ -685,30 +787,97 @@ function showNewCard(card) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function watchConfirmations(txid, endpoint, kind) {
-  step('confirm', 'active');
-  setText('confirmations', 'Waiting for the first block (about 25 seconds)…');
+/**
+ * Watches this page's sweeps (here.sent) until one has CONFIRMATIONS_WANTED confirmations, or none can be mined any
+ * more. Before the first block the page cannot tell "waiting in the mempool" from "never arrived" (both have no height),
+ * so it also reads the card itself now and then: a scan sees which transaction spent it (spentBy), and once the chain
+ * is past a sweep's expiry height an unmined sweep never will be. One poll per block (config.confirmPollMs, 25 s), slower
+ * after failures (at most 2 min), so many open pages do not use up the server's shared rate limit.
+ */
+async function watchSent(endpoint) {
+  if (here.watching) return;
+  here.watching = true;
+  try {
+    await watchLoop(endpoint);
+  } finally {
+    here.watching = false;
+  }
+}
+
+async function watchLoop(endpoint) {
+  const base = config.confirmPollMs || 25_000;
+  let failures = 0;
+  let mined = null;
+  let lastCheck = { tip: 0, at: Date.now() };
   for (;;) {
-    let st = null;
-    try {
-      st = await here.engine.call('status', { endpoint, txid });
-    } catch {
-      // a failed poll is retried
+    if (!here.sent.length) return;
+    // A retry is running: its own scan sees an earlier sweep that is in a block (minedSweep). A poll now would wait
+    // behind the retry's proof in the one engine worker and run into its deadline, which stops the worker mid-proof.
+    if (here.busy) {
+      await sleep(base);
+      continue;
     }
-    if (st && st.confirmations > 0) {
-      const n = st.confirmations;
-      $('confirmations').dataset.n = String(n);
-      if (n >= CONFIRMATIONS_WANTED) {
-        step('confirm', 'done');
-        here.passing = false;
-        setText('confirmations', `${n} confirmations (mined in block ${st.height}). Done${kind === 'pass' ? ': the new card can be claimed now.' : '.'}`);
-        here.engine.call('forget').catch(() => {});
-        return;
+    let tip = null;
+    for (const c of mined ? [mined.c] : here.sent) {
+      try {
+        const st = await here.engine.call('status', { endpoint, txid: c.txid });
+        tip = Math.max(tip ?? 0, st.tip);
+        if (st.height) {
+          mined = { c, height: st.height, confirmations: st.confirmations };
+          break;
+        }
+        if (mined && mined.c === c) mined = null; // a reorg took it out again
+      } catch {
+        // counted below: a failed poll is retried
       }
-      setText('confirmations', `${n} of ${CONFIRMATIONS_WANTED} confirmations (mined in block ${st.height}).` +
-        (kind === 'pass' ? ' The new card can be claimed once all are in.' : ''));
     }
-    await sleep(config.confirmPollMs || 5000);
+    failures = tip == null ? failures + 1 : 0;
+    if (!mined && !here.busy) {
+      // Read the card itself: from three blocks after the sweep's target height (one block past is normal waiting),
+      // every four blocks, and once the chain is past every sweep's expiry; while the server fails, every 2 minutes.
+      const minTarget = Math.min(...here.sent.map((c) => c.targetHeight ?? Infinity));
+      const maxExpiry = Math.max(...here.sent.map((c) => c.expiryHeight ?? 0));
+      const due = tip != null
+        ? tip > maxExpiry || (tip >= minTarget + 3 && tip >= lastCheck.tip + 4)
+        : failures >= 6 && Date.now() - lastCheck.at > 120_000;
+      if (due) {
+        lastCheck = { tip: tip ?? lastCheck.tip, at: Date.now() };
+        here.scan = null;
+        const sum = await scanOnce(null, Date.now()).catch(() => null);
+        if (sum) {
+          lastCheck.tip = Math.max(lastCheck.tip, sum.tip);
+          const ours = minedSweep(sum);
+          if (ours) mined = ours;
+          else if (BigInt(sum.balanceZats) === 0n && BigInt(sum.spentZats ?? 0) > 0n) return showDropped();
+          else if (BigInt(sum.balanceZats) > 0n && sum.tip > maxExpiry) return showExpired();
+        } else {
+          here.scan = null;
+        }
+      }
+    }
+    if (!here.sent.length) return; // a retry settled it meanwhile
+    if (mined) {
+      showSent(mined.c, true);
+      $('confirmations').dataset.n = String(mined.confirmations);
+    }
+    const n = mined?.confirmations ?? 0;
+    const kind = (mined?.c ?? here.sent[0]).kind;
+    if (!here.done) {
+      // An earlier try's answer was lost: show what the page is checking for, beside the error line above.
+      const c = here.sent[here.sent.length - 1];
+      $('txid').textContent = c.txid;
+      setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, maybe: true }));
+    }
+    setText('confirmations', watchLineText({ confirmations: n, height: mined?.height, kind, failures, wanted: CONFIRMATIONS_WANTED }));
+    show('tx', true);
+    if (n >= CONFIRMATIONS_WANTED) {
+      step('confirm', 'done');
+      here.passing = false;
+      here.engine.call('forget').catch(() => {});
+      return;
+    }
+    step('confirm', 'active');
+    await sleep(failures ? Math.min(base * 2 ** failures, Math.max(120_000, base)) : base);
   }
 }
 

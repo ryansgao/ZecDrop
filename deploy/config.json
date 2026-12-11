@@ -1,1 +1,1 @@
-{"mode":"real","network":"t","lightwalletd":true,"lookup":true}
+{"mode":"real","network":"t","lightwalletd":true,"lookup":true,"confirmPollMs":25000}

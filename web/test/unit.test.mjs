@@ -10,6 +10,8 @@ import {
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
   bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText,
   dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
+  blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
+  sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
@@ -522,14 +524,16 @@ test('amount rows: the link\'s amount is never shown as fact; the chain balance 
     { text: '0.0501 ZEC on the Zcash network', warn: '' });
   assert.deepEqual(amountOnChainText({ stated: '10000000', balanceZats: 5_010_000, spendableZats: 5_010_000 }),
     { text: '0.0501 ZEC on the Zcash network', warn: 'The link says 10000000 ZEC, but the card holds only 0.0501 ZEC.' });
-  assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 0 }).text,
-    '0.0501 ZEC on the Zcash network (some of it is not confirmed yet)');
-  assert.deepEqual(amountOnChainText({ stated: '0.05', balanceZats: 0, spendableZats: 0 }), {
-    text: 'the card is empty on the Zcash network',
-    warn: 'The link says 0.05 ZEC, but the card is empty: it was already claimed, or it has not been funded yet.',
-  });
-  assert.equal(amountOnChainText({ balanceZats: 0, spendableZats: 0 }).warn,
-    'The card is empty: it was already claimed, or it has not been funded yet.');
+  // none of it confirmed: says so (not "some of it"), with the wait from the scan
+  assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 0, blocksToWait: 7 }).text,
+    '0.0501 ZEC on the Zcash network, not confirmed yet: it can be moved in about 7 blocks (3 min)');
+  // no wait known (the server's tip lags): no "about 0 blocks"
+  assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 0, blocksToWait: 0 }).text,
+    '0.0501 ZEC on the Zcash network, not confirmed yet: it can be moved in a few minutes');
+  // part of it confirmed: what is ready now, and when all of it is
+  assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 10_010_000, spendableZats: 5_010_000, blocksToWait: 1 }).text,
+    '0.1001 ZEC on the Zcash network: 0.0501 ZEC confirmed now, all of it in about 1 block (1 min)');
+  // empty cards are covered by the "empty card" test below
   // no chain access: say what it rests on
   // never fact, even on a v=2 link: anyone can seal a fresh link with any amount
   assert.equal(amountUncheckedText({ stated: '0.05', version: 2 }),
@@ -537,6 +541,233 @@ test('amount rows: the link\'s amount is never shown as fact; the chain balance 
   assert.equal(amountUncheckedText({ stated: '0.05', version: 1 }), 'the link says 0.05 ZEC (an older link: not checked); your wallet shows the real amount');
   assert.equal(amountUncheckedText({ stated: '0.05', version: 'bearer' }), 'the link says 0.05 ZEC; your wallet shows the real amount');
   assert.equal(amountUncheckedText({ version: 2 }), 'your wallet shows it after you redeem');
+});
+
+const NOW = Date.parse('2026-12-11T12:00:00Z');
+const FRESH = NOW / 1000 - 60; // the server's tip block a minute old
+
+test('empty card: claimed, not funded yet, and a server that is behind each say so, with a next step (F4/F5/F6/F7)', () => {
+  // The money arrived and left: "already claimed", how long ago, and what to do (own claim, or ask the sender).
+  const claimed = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 5_010_000, lastSpentHeight: 988, tip: 1000, tipTime: FRESH }, NOW);
+  assert.equal(claimed.state, 'claimed');
+  assert.equal(claimed.text, 'already claimed: nothing is left on this card');
+  assert.match(claimed.warn, /^The link says 0\.05 ZEC, but this card was already claimed about 5 minutes ago: the money was moved out of it\./);
+  assert.match(claimed.warn, /If you claimed it yourself .* the money is in your wallet, or in the new card link you were shown then\./);
+  assert.match(claimed.warn, /the sender may have taken it back, or someone else had the link: ask the sender\.$/);
+  assert.match(cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 1, lastSpentHeight: 1, tip: 10000, tipTime: FRESH }, NOW).warn, /^This card was already claimed about 3 days ago/);
+  // Nothing ever arrived: not "already claimed"; when it can show up, and to keep the page open.
+  const unfunded = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: FRESH, minConfirmations: 10 }, NOW);
+  assert.equal(unfunded.state, 'unfunded');
+  assert.equal(unfunded.text, 'nothing on the Zcash network yet');
+  assert.match(unfunded.warn, /^The link says 0\.05 ZEC, but nothing has arrived on this card yet\. If it was just sent, the money shows up within a block or two \(about a minute\) and can be moved about 5 minutes after that: keep this page open and try again then\./);
+  assert.doesNotMatch(unfunded.warn, /already claimed/);
+  // A server whose newest block is old, or that is below the card's birthday, cannot see the money: not "empty".
+  const stale = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 40 * 60 }, NOW);
+  assert.equal(stale.state, 'behind');
+  assert.equal(stale.warn, "The Zcash network server this page uses is behind (its newest block is about 40 minutes old), so it cannot see this card's money yet. Nothing has moved. Try again later, or use Copy link for Zodl above.");
+  const ahead = cardChainState({ balanceZats: 0, spendableZats: 0, tip: 100, birthday: 120, tipTime: null }, NOW);
+  assert.equal(ahead.state, 'behind');
+  assert.match(ahead.warn, /^The Zcash network server this page uses is behind, so it cannot see/);
+  assert.deepEqual(serverBehind({ birthday: 990, tip: 1000, tipTime: FRESH }, NOW), null);
+  assert.deepEqual(serverBehind({ birthday: 990, tip: 1000 }, NOW), null); // unknown: not behind
+  // A claimed card is claimed even on a slow server (the spend is in a block it has).
+  assert.equal(cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 5, lastSpentHeight: 90, tip: 100, tipTime: 1 }, NOW).state, 'claimed');
+  // amountOnChainText is the same text
+  assert.deepEqual(amountOnChainText({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 5_010_000, lastSpentHeight: 988, tip: 1000 }, NOW),
+    { text: claimed.text, warn: claimed.warn });
+});
+
+test('sweep refusals: empty, nothing confirmed, part confirmed (no partial sweeps), or none (F5)', () => {
+  const base = { tip: 1000, birthday: 900, tipTime: FRESH, feeZats: 10_000 };
+  assert.equal(sweepRefusalText({ ...base, balanceZats: 5_010_000, spendableZats: 5_010_000, blocksToWait: 0 }, NOW), null);
+  assert.equal(sweepRefusalText({ ...base, balanceZats: 5_010_000, spendableZats: 0, blocksToWait: 7 }, NOW),
+    'The money on this card is not confirmed yet, so nothing moved. Try again in about 7 blocks (3 min).');
+  // A card with a confirmed note and a newer one (e.g. a top-up) is not swept at all: the page would call it empty.
+  assert.equal(sweepRefusalText({ ...base, balanceZats: 10_010_000, spendableZats: 5_010_000, blocksToWait: 4 }, NOW),
+    '0.05 ZEC of the 0.1001 ZEC on this card is not confirmed yet, so nothing moved. Try again in about 4 blocks (2 min) to move all of it in one go.');
+  assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 9, lastSpentHeight: 999 }, NOW), /^This card was already claimed/);
+  assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 0 }, NOW), /^Nothing has arrived on this card yet/);
+  assert.equal(blocksWaitText(1), 'about 1 block (1 min)');
+  assert.equal(blocksWaitText(10), 'about 10 blocks (5 min)');
+});
+
+// Engine error strings as the WASM gives them (packages/engine wasm.rs server(): "<method>: <tonic status>").
+const DOWN_502 = "server: GetLatestBlock: code: 'Unknown error', message: \"invalid content type: application/json\", source: InvalidContentType(\"application/json\")";
+const DOWN_REFUSED = "server: GetLatestBlock: code: 'Unknown error', message: \"JS API error: TypeError: fetch failed\"";
+const DOWN_ENVOY = "server: GetLatestBlock: code: 'The service is currently unavailable', message: \"upstream connect error\"";
+const RATE_LIMITED = "server: GetLatestBlock: code: 'The service is currently unavailable', message: \"local_rate_limited\"";
+const TRUNCATED = 'scan: server stopped at block 120, tip is 160';
+const LOST = "server: SendTransaction: code: 'Unknown error', message: \"JS API error: TypeError: network error\"";
+const ZEBRA_CONFLICT = 'server: transaction rejected (-25): transaction rejected because another transaction in the mempool has already spent some of its inputs';
+const ZEBRA_EXPIRED = 'server: transaction rejected (-25): best chain tip has reached transaction expiry height';
+const ZEBRA_DUP_NULLIFIER = 'server: transaction rejected (-25): transaction did not pass consensus validation: duplicate ironwood nullifier';
+
+test('engine errors in words: no raw gRPC text, "nothing moved" only when true, and a next step (F3)', () => {
+  for (const m of [DOWN_502, DOWN_REFUSED, DOWN_ENVOY, TRUNCATED]) {
+    assert.equal(engineErrorKind(m), 'unreachable', m);
+    const t = engineErrorText(m);
+    assert.equal(t, 'Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+    const row = engineErrorText(m, { amountRow: true });
+    assert.equal(row, 'could not read the Zcash network just now. Try again in a minute, or use Copy link for Zodl above.');
+  }
+  assert.equal(engineErrorKind(RATE_LIMITED), 'busy');
+  assert.equal(engineErrorText(RATE_LIMITED), "This site's connection to the Zcash network is busy. Nothing moved. Try again in a minute, or use Copy link for Zodl above.");
+  assert.match(engineErrorText(RATE_LIMITED, { amountRow: true }), /^could not read the Zcash network just now: this site's connection to it is busy\./);
+  // A lost broadcast answer is never "nothing moved": the transaction may have gone out.
+  assert.equal(engineErrorKind(LOST), 'lost');
+  assert.doesNotMatch(engineErrorText(LOST), /[Nn]othing moved/);
+  assert.match(engineErrorText(LOST), /may still go through/);
+  assert.equal(engineErrorKind('chain: the server is on `main`, the card is for `test`'), 'chain');
+  // Messages written for the person pass through without the kind prefix.
+  assert.equal(engineErrorText('recipient: This is a transparent address.'), 'This is a transparent address.');
+  assert.equal(engineErrorKind('recipient: x'), 'user');
+  for (const m of [DOWN_502, DOWN_ENVOY, RATE_LIMITED, LOST, ZEBRA_EXPIRED]) {
+    for (const t of [engineErrorText(m), engineErrorText(m, { amountRow: true })]) assert.doesNotMatch(t, /code:|GetLatestBlock|SendTransaction|\(-25\)/, t);
+  }
+});
+
+test('broadcast refusals: only spend-conflict texts mean another claim; a bare -25 never does (F4/F6)', () => {
+  assert.equal(engineErrorKind(ZEBRA_CONFLICT), 'conflict');
+  assert.equal(engineErrorKind(ZEBRA_DUP_NULLIFIER), 'conflict');
+  assert.equal(engineErrorKind(ZEBRA_EXPIRED), 'refused');
+  assert.equal(engineErrorKind('server: transaction rejected (-25): transaction did not pass consensus validation: bad proof'), 'refused');
+  assert.equal(engineErrorText(ZEBRA_EXPIRED),
+    'The Zcash network refused this transaction because it expired before reaching a block. Nothing moved: the money is still on this card. Try again in a minute.');
+  assert.match(engineErrorText('server: transaction rejected (-25): transaction is non-standard'), /refused this transaction \(it said: "transaction is non-standard"\)\. Nothing moved/);
+  // A conflict does not blame "someone else": it can be the person's own earlier visit, or the sender taking it back.
+  const c = engineErrorText(ZEBRA_CONFLICT);
+  assert.match(c, /already being moved by another transaction \(from an earlier visit to this page, the sender taking it back, or someone else with the link\)\. Nothing moved from this try\./);
+  assert.doesNotMatch(c, /Someone else claimed/);
+});
+
+test('failed claim: what the page says depends on whether a sweep of its own may be on the network (F3/F4/F6/F7)', () => {
+  const funded = { balanceZats: 5_010_000 };
+  const empty = { balanceZats: 0 };
+  // Lost answer on a pass-on: may have moved, keep the new card's link, never "nothing moved".
+  let r = sweepFailureText({ message: LOST, kind: 'pass', newCard: true, mayHaveSent: true });
+  assert.match(r.text, /may still go through, with the money on its way into the new card above/);
+  assert.match(r.text, /Keep the new card link above until this page shows the result: if the money moved, it is there\./);
+  assert.doesNotMatch(r.text, /[Nn]othing moved/);
+  assert.equal(r.hideNewCard, false);
+  // The retry is refused as a spend conflict with that earlier try: still "may have moved", the link stays.
+  for (const message of [ZEBRA_CONFLICT, ZEBRA_EXPIRED, DOWN_502]) {
+    r = sweepFailureText({ message, kind: 'pass', newCard: true, mayHaveSent: true, rescan: empty });
+    assert.match(r.text, /An earlier try from this page may already have moved the money into the new card above/, message);
+    assert.match(r.text, /Keep the new card link above/);
+    assert.doesNotMatch(r.text, /[Nn]othing moved|Someone else|Another claim/);
+    assert.equal(r.hideNewCard, false);
+  }
+  // Send mode: the earlier send may be on its way to the person's own address.
+  r = sweepFailureText({ message: ZEBRA_CONFLICT, kind: 'send', mayHaveSent: true });
+  assert.match(r.text, /may already have moved the money to your address/);
+  // The page's own refusal (card empty) after an earlier try: the earlier try is what to wait for.
+  r = sweepFailureText({ message: 'x', kind: 'pass', newCard: true, mayHaveSent: true, refusal: 'This card was already claimed' });
+  assert.doesNotMatch(r.text, /already claimed/);
+  assert.match(r.text, /earlier try from this page may already have moved the money/);
+  // Nothing of ours went out, and the card is still funded: a conflict says another transaction is moving it.
+  r = sweepFailureText({ message: ZEBRA_CONFLICT, kind: 'pass', newCard: true, rescan: funded });
+  assert.match(r.text, /already being moved by another transaction/);
+  assert.match(r.text, /Nothing was moved into the new card that was shown, so do not send its link\.$/);
+  assert.equal(r.hideNewCard, true);
+  // ... and once the other claim is in a block: confirmed, card empty.
+  r = sweepFailureText({ message: ZEBRA_CONFLICT, kind: 'send', rescan: empty });
+  assert.match(r.text, /^Another claim of this card \(the sender taking it back, or someone else with the link\) was confirmed just before yours, so nothing moved from your side\. This card is now empty\.$/);
+  // A refusal for another reason on a card that still holds the money: not a race.
+  r = sweepFailureText({ message: ZEBRA_EXPIRED, kind: 'send', rescan: funded });
+  assert.match(r.text, /^The Zcash network refused this transaction because it expired/);
+  // An empty card after a lost race, with the old new-card panel: no "keep the new card" hint, the panel goes.
+  r = sweepFailureText({ message: 'x', kind: 'pass', newCard: true, refusal: 'This card was already claimed about 1 minute ago.' });
+  assert.match(r.text, /^This card was already claimed/);
+  assert.doesNotMatch(r.text, /Keep the new card/);
+  assert.equal(r.hideNewCard, true);
+  // A server failure before any broadcast: nothing moved, try again.
+  r = sweepFailureText({ message: DOWN_502, kind: 'send' });
+  assert.equal(r.text, 'Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+});
+
+test('sent, confirmations, dropped and expired lines: "now empty" only once it is in a block (F3/F4/F7)', () => {
+  assert.equal(sentText({ kind: 'send', zec: '0.05' }), 'Sent to the network: 0.05 ZEC on its way to your address. Keep this link until the first confirmation below.');
+  assert.equal(sentText({ kind: 'pass', zec: '0.05' }), 'Sent to the network: 0.05 ZEC on its way into the new card. Keep the old link until the first confirmation below.');
+  assert.equal(sentText({ kind: 'send', zec: '0.05', confirmed: true }), 'Sent 0.05 ZEC to your address. This card is now empty.');
+  assert.equal(sentText({ kind: 'pass', zec: '0.05', confirmed: true }), 'Moved 0.05 ZEC into the new card. The old link is now empty.');
+  for (const kind of ['send', 'pass']) {
+    assert.doesNotMatch(sentText({ kind, zec: '1' }), /empty/);
+    assert.doesNotMatch(sentText({ kind, zec: '1', maybe: true }), /empty/);
+  }
+  assert.equal(watchLineText({ kind: 'send' }), 'Waiting for the first block (about 25 seconds)…');
+  assert.equal(watchLineText({ kind: 'send', failures: 2 }), 'Waiting for the first block (about 25 seconds)…');
+  assert.match(watchLineText({ kind: 'send', failures: 3 }), /^Can't reach the Zcash network server to check on it just now; still trying\. If it went out, it shows in your wallet within about 20 minutes\./);
+  assert.match(watchLineText({ kind: 'pass', failures: 3 }), /shows on the new card within/);
+  assert.equal(watchLineText({ kind: 'pass', confirmations: 3, height: 200 }), '3 of 10 confirmations (mined in block 200). The new card can be claimed once all are in.');
+  assert.match(watchLineText({ kind: 'send', confirmations: 3, height: 200, failures: 4 }), /Can't reach the Zcash network server just now to count more; still trying\.$/);
+  assert.equal(watchLineText({ kind: 'pass', confirmations: 10, height: 200 }), '10 confirmations (mined in block 200). Done: the new card can be claimed now.');
+  assert.match(sweepDroppedText({ pass: true }), /was confirmed first\. Your transaction was dropped, so nothing reached the new card: do not send its link\.$/);
+  assert.match(sweepDroppedText(), /nothing reached your address\.$/);
+  assert.equal(sweepExpiredText({ newCard: true }),
+    'The transaction expired without going through. Nothing moved: the money is still on this card. Try again. The new card link above stays the same: a new try moves the money into it.');
+});
+
+test('race note: a recipient learns the sender can take it back; the sender learns the first claim wins (F6)', () => {
+  assert.match(raceNoteText({ role: 'recipient', hasSenderCopy: true }), /^The sender also holds a copy of this card and can take the money back until you claim it\./);
+  assert.equal(raceNoteText({ role: 'recipient', hasSenderCopy: false }), '');
+  assert.match(raceNoteText({ role: 'sender', hasSenderCopy: true }), /whichever claim reaches a block first gets the money/);
+});
+
+test('engine deadlines: a silent scan fails as a server error and the next call gets a fresh worker; progress keeps it alive (F3)', async () => {
+  const workers = [];
+  class FakeWorker {
+    constructor() {
+      this.sent = [];
+      this.terminated = false;
+      workers.push(this);
+      queueMicrotask(() => this.onmessage?.({ data: { ready: true } }));
+    }
+    postMessage(m) { this.sent.push(m); }
+    terminate() { this.terminated = true; }
+    reply(data) { this.onmessage?.({ data }); }
+  }
+  const saved = globalThis.Worker;
+  globalThis.Worker = FakeWorker;
+  try {
+    const { createEngine } = await import('../js/engine.js');
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const engine = createEngine({ scanStallMs: 60, statusMs: 60, sendStallMs: 60 });
+    // A scan that reports progress more often than the deadline is not cut off.
+    const seen = [];
+    const p1 = engine.call('scan', {}, (p) => seen.push(p.stage));
+    await sleep(0);
+    const w1 = workers[0];
+    for (let i = 0; i < 4; i++) {
+      await sleep(30);
+      w1.reply({ id: w1.sent[0].id, progress: { stage: 'scanning' } });
+    }
+    w1.reply({ id: w1.sent[0].id, result: { ok: 1 } });
+    assert.deepEqual(await p1, { ok: 1 });
+    assert.equal(seen.length, 4);
+    // A silent scan: rejected as a server error, the worker stopped, a status call waiting beside it fails too.
+    const p2 = engine.call('scan', {});
+    const p3 = engine.call('status', {});
+    await assert.rejects(p2, /^Error: server: GetBlockRange: the Zcash network server is not answering$/);
+    await assert.rejects(p3, /not answering/);
+    assert.equal(w1.terminated, true);
+    // The next call starts a new worker.
+    const p4 = engine.call('checkAddress', {});
+    await sleep(0);
+    assert.equal(workers.length, 2);
+    workers[1].reply({ id: workers[1].sent[0].id, result: true });
+    assert.equal(await p4, true);
+    // A sweep has no deadline while it proves; once it reports "broadcasting" a silent server fails it as a lost send.
+    const p5 = engine.call('sweep', {});
+    await sleep(100);
+    const w2 = workers[1];
+    const id5 = w2.sent[1].id;
+    w2.reply({ id: id5, progress: { stage: 'proved' } });
+    await sleep(100);
+    w2.reply({ id: id5, progress: { stage: 'broadcasting' } });
+    await assert.rejects(p5, /^Error: server: SendTransaction: the Zcash network server is not answering$/);
+  } finally {
+    globalThis.Worker = saved;
+  }
 });
 
 // ---- sender checked with X (BACKLOG A2; FORMAT-v1 section 2, key p) ----

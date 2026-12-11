@@ -127,6 +127,8 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  // The sender kept a reclaim copy: the recipient is told it races their claim (F6).
+  await expect(claim.locator('#race-note')).toContainText('The sender also holds a copy of this card and can take the money back until you claim it.');
   // No light-wallet server in this run, so the page says what the amount rests on: the v=2 binding, then the wallet.
   await expect(claim.locator('#amount-note')).toHaveText('the link says 0.05 ZEC (the link was not edited after it was made); your wallet shows the real amount');
   await expect(claim.locator('#card-address')).toHaveText(card.address);
@@ -204,6 +206,7 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#opened-as')).toContainText('#5678, the sender');
+  await expect(claim.locator('#race-note')).toContainText('If the recipient claims it at the same time, whichever claim reaches a block first gets the money.');
   await claim.locator('#copy-gift').click();
   expect(giftSecret(await clipboard(claim)).hex).toBe(card.secret);
   expect(problems).toEqual([]);
@@ -1257,7 +1260,8 @@ test('money not confirmed yet, or not there yet: the page says to keep it open a
   await page.goto(`/c#${bearerFragment('t', 9)}`);
   await expect(page.locator('#here-actions')).toBeVisible();
   await page.locator('#pass-start').click();
-  await expect(page.locator('#here-error')).toHaveText('The money on this card is not confirmed yet. Keep this page open and press the button again in about 3 blocks (2 min).');
+  // A plain card: no reopen cost, so no stay-on-this-page tail (a sealed card gets sweepRefusalText's SEALED_STAY).
+  await expect(page.locator('#here-error')).toHaveText('The money on this card is not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min).');
   await expect(page.locator('#pass-start')).toBeEnabled(); // pressing again re-checks from this page
 
   balance = 0;
@@ -1265,7 +1269,8 @@ test('money not confirmed yet, or not there yet: the page says to keep it open a
   await page.goto(`/c#${bearerFragment('t', 9)}`);
   await expect(page.locator('#here-actions')).toBeVisible();
   await page.locator('#pass-start').click();
-  await expect(page.locator('#here-error')).toHaveText('This card is empty: it was already claimed, or it has not been funded yet. If it is still being funded, keep this page open and press the button again in a few minutes.');
+  await expect(page.locator('#here-error')).toContainText('Nothing has arrived on this card yet.');
+  await expect(page.locator('#here-error')).toContainText('keep this page open and try again then.');
   expect(problems).toEqual([]);
 });
 
@@ -1288,6 +1293,9 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   // A bad address is refused by the engine before anything touches the network.
   // The amount check right after opening reads the chain (this run's claimed server answers 502); wait for it first.
   await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network');
+  // F3: in words, with a next step; no raw gRPC text.
+  await expect(page.locator('#opened-amount')).toContainText('Try again in a minute, or use Copy link for Zodl above.');
+  await expect(page.locator('#opened-amount')).not.toContainText('code:');
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill('tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd');
   const grpc = [];
@@ -1606,4 +1614,338 @@ test('Pass it on, then Send to my address: the unused new card is not shown as h
   await again.goto(`/c#${old}`);
   await expect(again.locator('#here-actions')).toBeVisible();
   await expect(again.locator('#new-card')).toBeHidden();
+});
+
+// ---- claiming here when things go wrong (F3-F7): the light-wallet server down or silent, broadcasts lost or refused,
+// sweeps that never confirm, cards that are empty or not confirmed. A scripted stand-in replaces the engine's worker
+// (page side only), so each case is exact; the real engine runs where a server failure is enough. ----
+
+/**
+ * Replaces the claim engine's Web Worker with a scripted stand-in. `script` maps an op to its answers, one per call
+ * (the last repeats): { result } | { error } | { hang: true }, with `progress` events first. A page can override an
+ * op's answer later with window.__answers[op] (for status: { byTxid: { <txid>: answer }, default: answer }).
+ * Calls are recorded in window.__engineCalls, workers counted in window.__workers.
+ */
+async function stubEngine(page, script) {
+  await page.addInitScript((script) => {
+    window.__engineCalls = [];
+    window.__answers = {};
+    window.__workers = 0;
+    const counts = {};
+    window.Worker = class {
+      constructor() {
+        window.__workers++;
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(m) {
+        window.__engineCalls.push({ op: m.op, txid: m.txid, to: m.to });
+        let a = window.__answers[m.op];
+        if (a?.byTxid) a = a.byTxid[m.txid] ?? a.default;
+        if (!a) {
+          const list = script[m.op] || [{ result: true }];
+          counts[m.op] = (counts[m.op] ?? 0) + 1;
+          a = list[Math.min(counts[m.op], list.length) - 1];
+        }
+        if (a.hang) return;
+        const send = (data) => setTimeout(() => this.onmessage?.({ data: { id: m.id, ...data } }), 5);
+        for (const p of a.progress ?? []) send({ progress: p });
+        send(a.error ? { error: a.error } : { result: a.result });
+      }
+      terminate() {}
+    };
+  }, script);
+}
+
+/** /api/config with a light-wallet server, a fast confirmation poll and optional engine deadlines. */
+async function claimConfig(page, extra = {}) {
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true, confirmPollMs: 30, ...extra } });
+  });
+}
+
+const TIP = 3_700_100;
+/** A scan summary (packages/engine Summary): a funded, confirmed card unless overridden. */
+const summary = (o = {}) => ({
+  network: 'testnet', birthday: 3_700_000, tip: TIP, balanceZats: 25_010_000, spendableZats: 25_010_000, pendingZats: 0,
+  notes: 1, spendableNotes: 1, unsupportedOrchardZats: 0, spentZats: 0, lastSpentHeight: null, spentBy: [],
+  tipTime: Math.floor(Date.now() / 1000) - 30, minConfirmations: 10, blocksToWait: 0, feeZats: 10_000, sweepZats: 25_000_000,
+  passOnFaceZats: 24_990_000, ...o,
+});
+const CLAIMED = summary({ balanceZats: 0, spendableZats: 0, spendableNotes: 0, notes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null,
+  spentZats: 25_010_000, lastSpentHeight: TIP - 2, spentBy: [{ txid: 'ff'.repeat(32), height: TIP - 2 }] });
+const NEW_CARD = { link: `https://gift.zodl.com/#${bearerFragment('t', 3, '0.2499')}`, address: 'utest1newcardaddress', amount: '0.2499' };
+const TX_A = 'aa'.repeat(32);
+const TX_B = 'bb'.repeat(32);
+/** A sweep's events up to the broadcast, then `end` ({ error } or nothing for a result). */
+const sweepAnswer = (txid, end = {}) => ({
+  progress: [
+    { stage: 'proving', spends: 1 }, { stage: 'proved', txid },
+    { stage: 'broadcasting', txid, targetHeight: TIP + 1, expiryHeight: TIP + 41, valueZats: 25_000_000 },
+  ],
+  ...(end.error ? end : { result: { txid, feeZats: 10_000, valueZats: 25_000_000, spends: 1, targetHeight: TIP + 1, expiryHeight: TIP + 41 } }),
+});
+const LOST_ANSWER = "server: SendTransaction: code: 'Unknown error', message: \"JS API error: TypeError: network error\"";
+const SPEND_CONFLICT = 'server: transaction rejected (-25): transaction rejected because another transaction in the mempool has already spent some of its inputs';
+const unmined = (tip = TIP) => ({ result: { height: null, tip, confirmations: 0 } });
+
+/** Pass it on in its two taps (the money moves only once the new card's link is saved): make the card, tick saved, move. */
+async function passOnAndMove(page) {
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await page.locator('#new-saved').check();
+  await page.locator('#pass-start').click();
+}
+
+async function openStubbedCard(page, byte) {
+  await page.goto(`/c#${bearerFragment('t', byte)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#opened-amount')).not.toContainText('checking');
+}
+
+test('lost broadcast answer, then a retry refused as a conflict with it: never "nothing moved", the new card stays, and the first try shows once mined (F3/F4/F6)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: [{ result: summary() }],
+    passOnCard: [{ result: NEW_CARD }],
+    sweep: [sweepAnswer(TX_A, { error: LOST_ANSWER }), sweepAnswer(TX_B, { error: SPEND_CONFLICT })],
+    status: [unmined()],
+  });
+  await openStubbedCard(page, 11);
+  await expect(page.locator('#opened-amount')).toHaveText('0.2501 ZEC on the Zcash network');
+  await passOnAndMove(page);
+  const err = page.locator('#here-error');
+  await expect(err).toBeVisible();
+  await expect(err).toContainText('It may still go through, with the money on its way into the new card above.');
+  await expect(err).toContainText('Keep the new card link above until this page shows the result: if the money moved, it is there.');
+  await expect(err).not.toContainText(/othing moved|code:|SendTransaction/);
+  await expect(page.locator('#new-card')).toBeVisible();
+  const link = await page.locator('#new-link').inputValue();
+  // The page watches the first try; a retry is allowed and lands in the same new card.
+  await expect(page.locator('#tx-line')).toContainText('Checking whether this transaction reached the network');
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  await page.locator('#pass-start').click();
+  await expect(err).toContainText('An earlier try from this page may already have moved the money into the new card above.');
+  await expect(err).toContainText('Keep the new card link above');
+  await expect(err).not.toContainText(/Someone else|othing moved|Another claim/);
+  await expect(page.locator('#new-card')).toBeVisible();
+  expect(await page.locator('#new-link').inputValue()).toBe(link);
+  // The first try reaches a block: the page shows it as the result.
+  await page.evaluate(([a, tip]) => {
+    window.__answers.status = { byTxid: { [a]: { result: { height: tip + 1, tip: tip + 3, confirmations: 3 } } }, default: { result: { height: null, tip: tip + 3, confirmations: 0 } } };
+  }, [TX_A, TIP]);
+  await expect(page.locator('#tx')).toHaveAttribute('data-txid', TX_A);
+  await expect(page.locator('#tx-line')).toHaveText('Moved 0.25 ZEC into the new card. The old link is now empty.');
+  await expect(page.locator('#confirmations')).toContainText('3 of 10 confirmations');
+  await expect(err).toBeHidden();
+  await expect(page.locator('#here-actions')).toBeHidden();
+  const calls = await page.evaluate(() => window.__engineCalls);
+  expect(calls.filter((c) => c.op === 'passOnCard')).toHaveLength(1);
+  expect(calls.filter((c) => c.op === 'sweep').map((c) => c.to)).toEqual([NEW_CARD.address, NEW_CARD.address]);
+  expect(problems).toEqual([]);
+});
+
+test('lost broadcast answer, then the retry\'s scan finds the first try in a block: the result shows, and the Amount row does not warn the person about their own claim (F3/F7)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  const minedOurs = summary({ balanceZats: 0, spendableZats: 0, spendableNotes: 0, notes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null,
+    spentZats: 25_010_000, lastSpentHeight: TIP + 1, tip: TIP + 2, spentBy: [{ txid: TX_A, height: TIP + 1 }] });
+  await stubEngine(page, {
+    scan: [{ result: summary() }, { result: summary() }, { result: minedOurs }],
+    sweep: [sweepAnswer(TX_A, { error: LOST_ANSWER })],
+    status: [unmined()],
+  });
+  await openStubbedCard(page, 21);
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  await expect(page.locator('#here-error')).toContainText('It may still go through, with the money on its way to your address.');
+  await page.locator('#send-go').click();
+  await expect(page.locator('#tx')).toHaveAttribute('data-txid', TX_A);
+  await expect(page.locator('#tx-line')).toHaveText('Sent 0.25 ZEC to your address. This card is now empty.');
+  await expect(page.locator('#opened-amount')).toHaveText('moved out by your claim on this page');
+  await expect(page.locator('#amount-warn')).toBeHidden();
+  await expect(page.locator('#here-error')).toBeHidden();
+  expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'sweep')).toHaveLength(1);
+  expect(problems).toEqual([]);
+});
+
+test('a refused broadcast with nothing of ours out: "another transaction is moving it", the unfunded new card goes; once that claim is in a block, the card reads claimed (F4/F6/F7)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: [{ result: summary() }, { result: summary() }, { result: summary() }, { result: summary() }, { result: CLAIMED }],
+    passOnCard: [{ result: NEW_CARD }],
+    sweep: [sweepAnswer(TX_A, { error: SPEND_CONFLICT })],
+    status: [unmined()],
+  });
+  await openStubbedCard(page, 12);
+  await passOnAndMove(page);
+  const err = page.locator('#here-error');
+  await expect(err).toContainText("This card's money is already being moved by another transaction (from an earlier visit to this page, the sender taking it back, or someone else with the link). Nothing moved from this try.");
+  await expect(err).toContainText('Nothing was moved into the new card that was shown, so do not send its link.');
+  await expect(err).not.toContainText('Someone else claimed');
+  await expect(page.locator('#new-card')).toBeHidden();
+  await expect(page.locator('#opened-amount')).toContainText('another transaction is already moving it');
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  // A minute later the other claim is in a block: already claimed, nothing to redeem or move, no "keep the new card".
+  await page.locator('#pass-start').click();
+  await expect(err).toContainText('This card was already claimed');
+  await expect(err).toContainText('ask the sender');
+  await expect(err).not.toContainText('Keep the new card');
+  await expect(page.locator('#opened-amount')).toHaveText('already claimed: nothing is left on this card');
+  for (const id of ['#copy-gift', '#here-actions', '#zodl-steps', '#new-card']) await expect(page.locator(id)).toBeHidden();
+  expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'sweep')).toHaveLength(1);
+  expect(problems).toEqual([]);
+});
+
+test('a refusal for another reason (Zebra answers -25 for all) is not called a race: the money is still on the card (F4)', async ({ page, baseURL }) => {
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: [{ result: summary() }],
+    sweep: [sweepAnswer(TX_A, { error: 'server: transaction rejected (-25): best chain tip has reached transaction expiry height' })],
+  });
+  await openStubbedCard(page, 13);
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  const err = page.locator('#here-error');
+  await expect(err).toHaveText('The Zcash network refused this transaction because it expired before reaching a block. Nothing moved: the money is still on this card. Try again in a minute.');
+  await expect(page.locator('#send-go')).toBeEnabled();
+  await expect(page.locator('#opened-amount')).toHaveText('0.2501 ZEC on the Zcash network');
+});
+
+test('a sweep the server took but that never confirms: dropped when another claim is in a block; expired with a retry into the same new card while the money is still there (F3/F4/F6/F7)', async ({ page, browser, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  // Dropped: our transaction is unknown three blocks on, and the card was spent by someone else's.
+  await stubEngine(page, {
+    scan: [{ result: summary() }, { result: summary() }, { result: summary() }, { result: CLAIMED }],
+    passOnCard: [{ result: NEW_CARD }],
+    sweep: [sweepAnswer(TX_A)],
+    status: [unmined(TIP), unmined(TIP), unmined(TIP + 4)],
+  });
+  await openStubbedCard(page, 14);
+  await passOnAndMove(page);
+  await expect(page.locator('#tx-line')).toHaveText('Sent to the network: 0.25 ZEC on its way into the new card. Keep the old link until the first confirmation below.');
+  const err = page.locator('#here-error');
+  await expect(err).toHaveText('Another claim of this card (the sender taking it back, or someone else with the link) was confirmed first. Your transaction was dropped, so nothing reached the new card: do not send its link.');
+  await expect(page.locator('#new-card')).toBeHidden();
+  await expect(page.locator('#tx')).toBeHidden();
+  await expect(page.locator('#tx-line')).not.toContainText('now empty');
+  await expect(page.locator('#step-confirm')).toHaveAttribute('data-state', 'failed');
+  expect(problems).toEqual([]);
+
+  // Expired: the chain is past the sweep's expiry height, it is not mined, and the card still holds the money.
+  const p2 = await browser.newPage();
+  await p2.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  await claimConfig(p2);
+  await stubEngine(p2, {
+    scan: [{ result: summary() }, { result: summary() }, { result: summary() }, { result: summary({ tip: TIP + 42 }) }],
+    passOnCard: [{ result: NEW_CARD }],
+    sweep: [sweepAnswer(TX_A), sweepAnswer(TX_B)],
+    status: [unmined(TIP + 42)],
+  });
+  await openStubbedCard(p2, 15);
+  await passOnAndMove(p2);
+  await expect(p2.locator('#here-error')).toHaveText('The transaction expired without going through. Nothing moved: the money is still on this card. Try again. The new card link above stays the same: a new try moves the money into it.');
+  await expect(p2.locator('#tx')).toBeHidden();
+  await expect(p2.locator('#here-actions')).toBeVisible();
+  await expect(p2.locator('#pass-start')).toBeEnabled();
+  await expect(p2.locator('#new-card')).toBeVisible();
+  const link = await p2.locator('#new-link').inputValue();
+  await p2.evaluate(() => { window.__answers.status = { result: { height: null, tip: 3_700_100, confirmations: 0 } }; });
+  await p2.locator('#pass-start').click();
+  await expect(p2.locator('#tx')).toHaveAttribute('data-txid', TX_B);
+  expect(await p2.locator('#new-link').inputValue()).toBe(link);
+  const calls = await p2.evaluate(() => window.__engineCalls);
+  expect(calls.filter((c) => c.op === 'passOnCard')).toHaveLength(1);
+  await p2.close();
+});
+
+test('status polls failing after a broadcast: the line says the server cannot be reached, and the sent transaction stays shown (F3)', async ({ page }) => {
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: [{ result: summary() }],
+    sweep: [sweepAnswer(TX_A)],
+    status: [{ error: "server: GetTransaction: code: 'The service is currently unavailable', message: \"upstream connect error\"" }],
+  });
+  await openStubbedCard(page, 16);
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  await expect(page.locator('#tx')).toHaveAttribute('data-txid', TX_A);
+  await expect(page.locator('#confirmations')).toContainText("Can't reach the Zcash network server to check on it just now; still trying. If it went out, it shows in your wallet within about 20 minutes.");
+  await expect(page.locator('#tx-line')).toContainText('on its way to your address');
+  await expect(page.locator('#here-error')).toBeHidden();
+});
+
+test('a light-wallet server that never answers: the amount check and a claim fail with a next step, and the buttons come back (F3)', async ({ page }) => {
+  await claimConfig(page, { engineDeadlines: { scanStallMs: 400, statusMs: 400, sendStallMs: 400 } });
+  await stubEngine(page, { scan: [{ hang: true }] });
+  await page.goto(`/c#${bearerFragment('t', 17)}`);
+  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Try again in a minute, or use Copy link for Zodl above.');
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#here-error')).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  await expect(page.locator('#step-scan')).toHaveAttribute('data-state', 'failed');
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  await expect(page.locator('#send-start')).toBeEnabled();
+  // Each silent call stopped its worker; the claim ran on a fresh one.
+  expect(await page.evaluate(() => window.__workers)).toBeGreaterThanOrEqual(2);
+});
+
+test('money on the card but not (all) confirmed: the Amount row says when, and a claim refuses rather than move only part (F5)', async ({ page, browser, baseURL }) => {
+  await claimConfig(page);
+  const partial = summary({ balanceZats: 50_020_000, spendableZats: 25_010_000, pendingZats: 25_010_000, notes: 2, blocksToWait: 4 });
+  await stubEngine(page, { scan: [{ result: partial }] });
+  await openStubbedCard(page, 18);
+  await expect(page.locator('#opened-amount')).toHaveText('0.5002 ZEC on the Zcash network: 0.2501 ZEC confirmed now, all of it in about 4 blocks (2 min)');
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#here-error')).toHaveText('0.2501 ZEC of the 0.5002 ZEC on this card is not confirmed yet, so nothing moved. Try again in about 4 blocks (2 min) to move all of it in one go.');
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  expect((await page.evaluate(() => window.__engineCalls)).map((c) => c.op)).not.toContain('sweep');
+  expect((await page.evaluate(() => window.__engineCalls)).map((c) => c.op)).not.toContain('passOnCard');
+
+  // Nothing has arrived yet (e.g. a passed-on card shared before its transaction is in a block): not "already claimed".
+  const p2 = await browser.newPage();
+  await claimConfig(p2);
+  await stubEngine(p2, { scan: [{ result: summary({ balanceZats: 0, spendableZats: 0, notes: 0, spendableNotes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null }) }] });
+  await openStubbedCard(p2, 19);
+  await expect(p2.locator('#opened-amount')).toHaveText('nothing on the Zcash network yet');
+  await expect(p2.locator('#amount-warn')).toContainText('nothing has arrived on this card yet');
+  await expect(p2.locator('#amount-warn')).toContainText('keep this page open and try again then');
+  await expect(p2.locator('#amount-warn')).not.toContainText('already claimed');
+  await expect(p2.locator('#copy-gift')).toBeVisible();
+  await expect(p2.locator('#pass-start')).toBeEnabled();
+  await p2.close();
+});
+
+test('the real engine against a server that is down (502, gRPC unavailable) or silent: plain words, buttons back, a retry reads the chain again (F3)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page, { engineDeadlines: { scanStallMs: 1500, statusMs: 1500, sendStallMs: 1500 } });
+  let mode = 'unavailable';
+  const latest = [];
+  await page.context().route('**/api/lightwalletd/**', async (route) => {
+    if (route.request().url().endsWith('/GetLatestBlock')) latest.push(mode);
+    if (mode === 'silent') return; // never answered
+    await route.fulfill({ status: 200, headers: { 'content-type': 'application/grpc-web+proto', 'grpc-status': '14', 'grpc-message': 'unavailable' }, body: '' });
+  });
+  await page.goto(`/c#${bearerFragment('t', 20)}`);
+  await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network just now. Try again in a minute');
+  const address = (await page.locator('#card-address').textContent()).trim();
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill(address);
+  await page.locator('#send-go').click();
+  const err = page.locator('#here-error');
+  await expect(err).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  await expect(page.locator('#send-go')).toBeEnabled();
+  const before = latest.length;
+  mode = 'silent';
+  await page.locator('#send-go').click();
+  await expect(page.locator('#send-go')).toBeDisabled();
+  await expect(page.locator('#send-go')).toBeEnabled({ timeout: 15_000 });
+  await expect(err).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  expect(latest.length).toBeGreaterThan(before);
+  expect(problems).toEqual([]);
 });

@@ -1,11 +1,13 @@
 // Web Worker that runs the claim engine (packages/engine, WASM): scan the card over gRPC-web, then build, prove and
 // broadcast the sweep. Proving takes tens of seconds of CPU, so it runs here, off the page's main thread.
 // Messages in:  { id, op: 'checkAddress' | 'scan' | 'passOnCard' | 'sweep' | 'status' | 'forget', ...args }
-// Messages out: { id, progress } (any number), then { id, result } or { id, error }.
+// Messages out: { ready: true } once the WASM has loaded (js/engine.js starts its deadlines then), and per request
+// { id, progress } (any number), then { id, result } or { id, error }.
 import init, { broadcast, checkAddress, scanCard, txStatus } from '/lib/engine/zcard_engine.js';
 
 const ready = init({ module_or_path: '/lib/engine/zcard_engine_bg.wasm' });
 let wallet = null; // the scanned card (holds its spending key) until 'forget'
+ready.then(() => self.postMessage({ ready: true }), () => {});
 
 self.onmessage = async ({ data: m }) => {
   const reply = (o) => self.postMessage({ id: m.id, ...o });
@@ -30,7 +32,9 @@ self.onmessage = async ({ data: m }) => {
     if (m.op === 'passOnCard') return reply({ result: wallet.passOnCard(m.minConf) });
     if (m.op === 'sweep') {
       const sweep = wallet.buildSweep(m.to, m.minConf, progress);
-      progress({ stage: 'broadcasting' });
+      // The txid and expiry go out before the broadcast: if its answer is lost, the page still knows what may be on
+      // the network, and until which height it could be mined.
+      progress({ stage: 'broadcasting', txid: sweep.txid, targetHeight: sweep.targetHeight, expiryHeight: sweep.expiryHeight, valueZats: sweep.valueZats });
       await broadcast(m.endpoint, sweep.rawHex);
       progress({ stage: 'broadcast', txid: sweep.txid });
       const { rawHex, ...rest } = sweep;

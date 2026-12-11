@@ -66,14 +66,15 @@
     <p id="opened-amount" hidden></p>
     <p id="amount-warn" class="banner warn" role="alert" hidden></p>
     <p id="bearer-note" class="banner hint" hidden>This link is the money: anyone who has it can take it. Claim it soon, and don't share this page's link.</p>
-    <h2>Put it in Zodl</h2>
+    <p id="race-note" class="banner hint" hidden></p>
+    <h2 id="zodl-head">Put it in Zodl</h2>
     <p class="small" id="get-zodl">No wallet yet? Zodl is free, and it is the only wallet known to take this link directly: <a href="https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439" rel="noopener noreferrer">iPhone (App Store)</a> · <a href="https://play.google.com/store/apps/details?id=co.electriccoin.zcash" rel="noopener noreferrer">Android (Google Play)</a>. Install it, then come back to this page.</p>
-    <ol>
+    <ol id="zodl-steps">
       <li>Tap <b>Copy link for Zodl</b> (you stay on this page).</li>
       <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem.</li>
     </ol>
     <button id="copy-gift" class="primary" type="button">Copy link for Zodl</button>
-    <p class="small">Until you redeem, anyone who gets this copied link can take the money, and other apps can read what you copy. Redeem soon. Cards are capped while this is in testing.</p>
+    <p class="small" id="redeem-note">Until you redeem, anyone who gets this copied link can take the money, and other apps can read what you copy. Redeem soon. Cards are capped while this is in testing.</p>
     <button type="button" disabled>Keep it in this browser (not built yet)</button>
     <p class="small">Card address: <code id="card-address" class="wrap"></code></p>
     <input id="clip-fallback" readonly hidden>
@@ -117,7 +118,7 @@
         <button id="share-new" type="button" hidden>Share…</button>
         <label id="new-saved-row" class="check" hidden><input type="checkbox" id="new-saved"><span>I have saved this link (copied, shared or written down). The money moves into the new card only after this.</span></label>
         <p id="new-card-restored" class="small" hidden>This browser made this new card earlier, to pass the card on. If the money was moved, it is in this new card.</p>
-        <p class="small">Holds <b id="new-amount"></b> ZEC once the money is moved into it and the transaction confirms. They paste the link into Zodl (Redeem Gift Card), or open it on this site to claim it in the browser:</p>
+        <p class="small">Holds <b id="new-amount"></b> ZEC once the money is moved into it and the transaction confirms. Until it has all its confirmations below (about 4 minutes after it reaches a block), their page shows the card as empty or not confirmed yet. They paste the link into Zodl (Redeem Gift Card), or open it on this site to claim it in the browser:</p>
         <code id="new-here-link" class="wrap"></code>
       </div>
 
