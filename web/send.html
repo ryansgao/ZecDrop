@@ -82,8 +82,9 @@
     <textarea id="bearer-link" readonly rows="3" spellcheck="false"></textarea>
     <p class="small">The recipient pastes it into Zodl → Redeem Gift Card. Tapping the link does not redeem it: they copy it, then paste it in Zodl.</p>
 
-    <h2>2. Fund it from Zodl</h2>
-    <p>Send <b class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address: Zodl → Send → Paste.</p>
+    <h2>2. Fund it</h2>
+    <p>Send <b class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.</p>
+    <div class="fund-slot"></div>
     <button id="copy-bearer-address" type="button">Copy card address</button>
     <code id="bearer-address" class="wrap"></code>
   </section>
@@ -106,8 +107,9 @@
       <textarea id="sealed" readonly rows="4" spellcheck="false"></textarea>
     </details>
 
-    <h2>2. Fund it from Zodl</h2>
-    <p>Send <b id="fund-amount" class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address: Zodl → Send → Paste.</p>
+    <h2>2. Fund it</h2>
+    <p>Send <b id="fund-amount" class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.</p>
+    <div class="fund-slot"></div>
     <button id="copy-address" type="button">Copy card address</button>
     <code id="address" class="wrap"></code>
 
@@ -115,6 +117,19 @@
     <p class="small">The unsealed card. Anyone holding it can take the money, so keep it private (a password manager, not a chat). Anything you copy can be read by other apps until something else is copied.</p>
     <button id="copy-backup" type="button">Copy reclaim backup</button>
   </section>
+  <!-- Paying the card (BACKLOG E2): moved into the shown result's .fund-slot by js/send.js. -->
+  <div id="fund-pay" hidden>
+    <div id="fund-request">
+      <div id="fund-qr-box" hidden><svg id="fund-qr" class="qr" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="fund-qr-title"><title id="fund-qr-title">QR code of the payment request</title><rect id="fund-qr-bg" fill="#fff"/><path id="fund-qr-path" fill="#000"/></svg></div>
+      <p class="small">The code asks for <b id="fund-request-amount"></b> ZEC to the card's address (payment request: <a id="fund-uri" class="wrap-any"></a>).
+        Tapping the request opens a wallet app that takes payment links; Zodl on iPhone does not, so scan the code or copy instead.</p>
+      <button id="copy-amount" type="button">Copy amount</button>
+      <button id="copy-request" type="button">Copy payment request</button>
+    </div>
+    <p id="fund-status" class="info" role="status" aria-live="polite" data-state=""></p>
+    <p id="fund-warn" class="info warn-text" hidden></p>
+    <p id="fund-check-error" class="small" hidden></p>
+  </div>
   <input id="clip-fallback" readonly hidden>
 </main>
 </body>

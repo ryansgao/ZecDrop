@@ -4,7 +4,7 @@
 #   tests/regtest/run.sh            # whole run, fresh chain, tears the node down after
 #   KEEP=1 tests/regtest/run.sh     # leave the node and wallets up for poking
 #   AMOUNT=0.25 tests/regtest/run.sh
-#   BROWSER=0 tests/regtest/run.sh  # skip step 7 (claiming in headless Chromium)
+#   BROWSER=0 tests/regtest/run.sh  # skip steps 7-8 (claiming and funding in headless Chromium)
 #   NU8=1 tests/regtest/run.sh      # Zebra 8.0.0-rc.1 with NU8 at height 8 (zebrad-nu8.toml): every
 #                                   # card is funded and claimed under NU8 (branch 0x42E13092, ZIP 280)
 #
@@ -15,7 +15,9 @@
 # sweeps to a second wallet (ZODL's send-max sweep, OVK discarded) -> checks the balance ->
 # step 7: claiming in the browser (packages/engine WASM in headless Chromium, gRPC-web through Envoy):
 # a second card is passed on into a new card, the new card is sent to the claimant's address, and the
-# old link is refused; every transaction is checked from the node and the reference wallet.
+# old link is refused; every transaction is checked from the node and the reference wallet ->
+# step 8: the send page's funding request: a card is paid from its QR code (parsed by upstream zip321),
+# the page goes waiting -> seen in a block -> funded, and the claim page opens it with face value + reserve.
 # Every check prints one JSON line; the run log goes to tests/regtest/out/.
 set -uo pipefail
 
@@ -157,7 +159,7 @@ if [ "${BROWSER:-1}" = 1 ]; then
     [ -n "$lwd" ] || { say "FAIL Envoy did not start"; docker logs --tail 20 "$ENVOY"; return 1; }
     # The pages, with the light-wallet route pointed at Envoy. No attestor or key service: bearer links need none.
     port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-    WEB_PORT="$port" LIGHTWALLETD_URL="http://$lwd" CONFIRM_POLL_MS=1000 \
+    WEB_PORT="$port" LIGHTWALLETD_URL="http://$lwd" CONFIRM_POLL_MS=1000 WEB_NETWORK=r \
       ATTESTOR_URL=http://127.0.0.1:9 KEYSERVICE_URL=http://127.0.0.1:9 \
       node "$repo/web/dev-server.mjs" --no-services >"$here/out/web-dev-server.log" 2>&1 &
     web_pid=$!
@@ -218,6 +220,11 @@ print(json.dumps({"step": "Node: engine scans, proves and broadcasts a pass-it-o
     printf '%s\n%s\n' "$link4" "$(printf '%s\n' "$out4" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if "newCard" in l][0]["newCard"]["link"])')" \
       | h passed-on --txid "$(printf '%s\n' "$out4" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if "\"sweep\"" in l][0]["sweep"]["txid"])')" \
       | show || return 1
+
+    # 8. Funding from the send page (BACKLOG E2): pay the card from its QR code, watch it get funded, open it.
+    say "== 8. send page: pay a new card from its QR code (upstream zip321 parses it), watch waiting -> seen -> funded, open it"
+    t="$(h tip | python3 -c 'import json,sys; print(json.load(sys.stdin)["tip"])')"
+    node "$here/browser/fund.mjs" --base "$base" --height "$t" --amount "${AMOUNT5:-0.2}" | grep -v '^{"result"' | show || return 1
   }
   SINK_T=tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd  # regtest P2PKH address no wallet here holds (harness SINK)
   browser_stage || fails=$((fails + 1))

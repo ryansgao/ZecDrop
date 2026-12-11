@@ -10,9 +10,12 @@
 // ZCARD_TIP_HEIGHT (mocked birthday height, default 3900000), ZCARD_CLI (default packages/card/target/release/zcard),
 // LIGHTWALLETD_URL (a gRPC-web CompactTxStreamer, http or https, e.g. Envoy in front of Zebra, or a deployed site's
 // /api/lightwalletd; unset = claiming in the browser is off),
-// CONFIRM_POLL_MS (how often the claim page polls for confirmations, default 5000).
+// CONFIRM_POLL_MS (how often the claim page polls for confirmations and the send page for funding, default 5000),
+// WEB_NETWORK (the network /api/config reports, t; r when LIGHTWALLETD_URL is a regtest node, so the send page watches
+// regtest cards being funded).
 // Routes: /s -> send.html, /c -> claim.html, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
-// /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /api/attestor/*, /api/keyservice/* and
+// /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /lib/qr.js -> the pinned `qr` package's
+// encoder (node_modules/qr/index.js), /api/attestor/*, /api/keyservice/* and
 // /api/near/* (the claim relayer) -> the services, /d/* (short links) -> the attestor, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config,
 // /api/dev/*.
 // NEAR overrides (dev only): when the relayer is the MOCK backend, its GET /config carries its dev gate and MPK; this
@@ -60,6 +63,7 @@ const STATIC = new Map([
   ['/lib/card/zcard_bg.wasm', path.join(ROOT, 'packages/card/pkg/zcard_bg.wasm')],
   ['/lib/engine/zcard_engine.js', path.join(ROOT, 'packages/engine/pkg/zcard_engine.js')],
   ['/lib/engine/zcard_engine_bg.wasm', path.join(ROOT, 'packages/engine/pkg/zcard_engine_bg.wasm')],
+  ['/lib/qr.js', path.join(WEB, 'node_modules/qr/index.js')],
 ]);
 
 /** Mocked X user lookup. A real deployment calls X's users lookup (one API read) from a server. */
@@ -179,7 +183,7 @@ export async function devNearFrom(relayerUrl) {
 }
 
 export function createDevServer({
-  attestorUrl, keyserviceUrl, relayerUrl = null, devNear = null, mode = 'mock', network = 't', lightwalletdUrl = LIGHTWALLETD,
+  attestorUrl, keyserviceUrl, relayerUrl = null, devNear = null, mode = 'mock', network = env.WEB_NETWORK || 't', lightwalletdUrl = LIGHTWALLETD,
 }) {
   const config = {
     mode, network, devCardCli: existsSync(CLI), devResolver: true, devTip: true,

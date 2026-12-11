@@ -6,7 +6,7 @@
 // all same origin (connect-src 'self'). /api/keyservice/* is needed only for regtest cards.
 // The NEAR GATE and MPK are pinned in js/near-constants.js; js/dev-flag.js must ship `false` (checked below), so no
 // /api/config can swap them in a deploy.
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CSP } from '../dev-server.mjs';
@@ -28,6 +28,14 @@ cpSync(path.join(WEB, 'css'), path.join(OUT, 'css'), { recursive: true });
 cpSync(path.join(ROOT, 'packages/seal/dist/seal.browser.js'), path.join(OUT, 'lib/seal.browser.js'));
 for (const f of ['zcard.js', 'zcard_bg.wasm']) cpSync(path.join(ROOT, 'packages/card/pkg', f), path.join(OUT, 'lib/card', f));
 for (const f of ['zcard_engine.js', 'zcard_engine_bg.wasm']) cpSync(path.join(ROOT, 'packages/engine/pkg', f), path.join(OUT, 'lib/engine', f));
+// QR encoder for the send page's payment request: the `qr` package's encoder (self-contained, no imports), pinned
+// exactly in package.json with its hash in package-lock.json, served from our origin like everything else.
+const QR = path.join(WEB, 'node_modules/qr/index.js');
+if (!existsSync(QR)) {
+  rmSync(OUT, { recursive: true, force: true });
+  throw new Error('node_modules/qr/index.js is missing: run npm ci in web/ first');
+}
+cpSync(QR, path.join(OUT, 'lib/qr.js'));
 cpSync(path.join(WEB, 'probe'), path.join(OUT, 'probe'), { recursive: true });
 writeFileSync(path.join(OUT, '_redirects'), '/s /send.html 200\n/c /claim.html 200\n');
 writeFileSync(

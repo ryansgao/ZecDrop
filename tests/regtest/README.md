@@ -12,7 +12,7 @@ broadcast all run in the page (`packages/engine`, WASM, gRPC-web through Envoy).
 tests/regtest/run.sh                 # fresh chain, ~20 s after the first build (first build ~1-3 min)
 AMOUNT=0.25 tests/regtest/run.sh     # another face value (default 1.5 ZEC)
 KEEP=1 tests/regtest/run.sh          # leave the node (container zcard-zebra), proxy (zcard-envoy) and wallets up
-BROWSER=0 tests/regtest/run.sh       # skip step 7
+BROWSER=0 tests/regtest/run.sh       # skip steps 7-8
 NU8=1 tests/regtest/run.sh           # Zebra 8.0.0-rc.1 with NU8 at height 8 (zebrad-nu8.toml): everything under NU8
 ```
 
@@ -24,7 +24,7 @@ in the log). Both runs: 63 checks + the unit test, 0 failed: `out/run-20261212T0
 `77190ad9`) and `out/run-20261212T011920Z.jsonl` (8.0.0-rc.1, every tx `42e13092`, all mined above height 114, NU8
 from 8), every tx v6 with fee 2,000.
 
-Needs Docker and host `python3`; step 7 also needs Node 18+, Chromium (`/usr/bin/chromium`, or `CHROMIUM_PATH`) and
+Needs Docker and host `python3`; steps 7-8 also need Node 18+, Chromium (`/usr/bin/chromium`, or `CHROMIUM_PATH`) and
 `web/node_modules` (`npm ci` runs in `web/` if missing). A full run takes about 2 minutes after the first build. Exit code = number of failed stages. Every check prints `PASS`/`FAIL` and
 appends a JSON line with its evidence (txids, pool values, balances) to `out/run-<UTC time>.jsonl` (gitignored).
 
@@ -38,6 +38,7 @@ appends a JSON line with its evidence (txids, pool values, balances) to `out/run
 | d | Note lands in Ironwood | From the node: funding tx is **v6**, 2 Ironwood actions, 0 Orchard actions, no transparent parts; `getblockchaininfo` Ironwood pool changes by exactly −fee (10,000) in that block and Orchard stays 0. From the card wallet: Ironwood balance = 150,010,000 (face + reserve), Orchard 0, Sapling 0 | **pass** |
 | e | Claim to a second wallet | Card wallet restored from the link only (`zcard::LiberatedPayment::parse` → BIP 39 seed → ZIP 32 account 0, imported with `import_account_hd`), synced from the link's `height`. Sweep = ZODL's gift-card path (`zodl-swift-wallet-sdk` `rust/src/send_max.rs`): `propose_send_max_transfer` over Sapling + Orchard + Ironwood, `StandardFeeRule::Zip317`, `MaxSpendMode::Everything`, `LockedInputPolicy::Exclude`, `check_transaction_size`, built with **`OvkPolicy::Discard`**. Checks: v6, Ironwood-only, fee 10,000 (= the reserve); claimant receives exactly 150,000,000; card wallet empty; card key recovers **no** output of the claim tx (OVK discarded; positive control: the funder's OVK does recover its own funding output); a second claim of the same link fails "Insufficient balance (have 0 …)" | **pass** |
 | 7 | Claim in the browser | Envoy (`envoyproxy/envoy:v1.40.2`, `envoy.yaml`) puts gRPC-web in front of Zebra's gRPC; `web/dev-server.mjs` serves the pages with `/api/lightwalletd` streamed to it. Card B (0.5 ZEC) is minted by the CLI and funded as in step 5. `browser/claim.mjs` (Playwright, headless Chromium) opens `/c#<B's fragment>`: **Pass it on** → the new card C's link is on screen before proving → txid → 1 confirmation after one mined block → 10. Harness `passed-on`: tx v6, Ironwood only, fee 10,000; B empty; C holds 50,000,000 = its link's face value + 10,000; B's key recovers nothing (OVK discarded), C's key sees one note. Then on C: a transparent address is refused with no network call; **Send to my Zcash address** with the claimant's UA → harness `swept`: C empty, claimant's IVK sees 49,990,000 (= C's face value), the claimant's sqlite wallet counts it as spendable. B opened again: "… card was already claimed" (no claim buttons, no Copy link for Zodl). Finally card D is passed on from **Node** with the same WASM (`packages/engine/bin/zcard-engine.mjs`) and checked with `passed-on`. No CSP violation, page error or off-origin request in any browser run | **pass** |
+| 8 | Fund from the send page (BACKLOG E2) | Same pages, with `WEB_NETWORK=r` so the send page watches regtest cards. `browser/fund.mjs` makes a Send-by-message card (0.2 ZEC, birthday = tip) on `/s`, decodes the payment request from the QR code as Chromium draws it, and hands that text to harness `fund --uri <zip321> --then-mine 0`: upstream `zip321` 0.10.0 parses it (one payment, an amount, a `uregtest1` UA) and the funder pays it, mined into one block (shape checks as in step 5). The send page must show nothing seen yet before the payment (*server behind* on regtest: its block times stay near the 2011 genesis time, so the page's 15-minute stale-tip check fires; *waiting* on a live chain, covered in e2e), *seen in a block, 1 of 10 confirmations* (request hidden) after that block, and *funded* after nine more; the claim page then opens the card with 0.2001 ZEC (face value + 10,000 reserve) read from the chain and no warning. No CSP violation, page error or off-origin request | **pass** |
 | – | Offline guard | `cargo test`: the wallet's activation heights equal `zebrad.toml` (mutation-checked: changing NU7 to 8 fails it) | **pass** |
 
 Last full runs: see NU8 above (2026-12-12). Before: `out/run-20261211T094005Z.jsonl` (2026-12-11), 63 checks, 0 failed. Earlier: `out/run-20261204T030128Z.jsonl`, 58 checks + the unit test (steps 1-6 also all pass at
@@ -85,9 +86,10 @@ WASM memory 100 MB; Node: 19.6 s to build and prove, peak RSS 234 MB.
 | `run.sh` | the whole test, one command |
 | `zebrad.toml` | node config (regtest, activation heights, RPC on 18232, gRPC on 9067, no cookie auth) |
 | `dock.sh` | runs cargo / the harness in the `zcard-card-builder:3` image on docker network `zcard-regtest`; `packages/card` mounted read-only; target, registry and wallet data in volumes `zcard-regtest-*` |
-| `harness/` | Rust harness `zcard-regtest` (`prepare`, `fund`, `claim`, `passed-on`, `swept`, `address`, `mine`, `tip`): `zcash_client_sqlite` wallets (funder, claimant, and card wallets restored from links) |
+| `harness/` | Rust harness `zcard-regtest` (`prepare`, `fund` (`--address --zats`, or `--uri <zip321>`; `--then-mine <n>`, default 10), `claim`, `passed-on`, `swept`, `address`, `mine`, `tip`): `zcash_client_sqlite` wallets (funder, claimant, and card wallets restored from links) |
 | `envoy.yaml` | gRPC-web → gRPC proxy config for Zebra's `CompactTxStreamer` (step 7) |
 | `browser/claim.mjs` | headless Chromium on the claim page: `--action pass` or `--action send --to <UA>`, `--expect-error <text>` |
+| `browser/fund.mjs` | headless Chromium on the send page: make a card, pay it from its QR code through the harness, watch it get funded, open it on the claim page (step 8) |
 
 Pinned crates: every librustzcash crate (`zcash_client_backend`, `zcash_client_sqlite`, `zcash_primitives`,
 `zcash_proofs` with the bundled Sapling params, `zcash_keys`, `zcash_protocol`, `zcash_address`, `zip321`) from

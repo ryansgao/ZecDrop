@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
-    "@scure/base": "2.4.0"
+    "@scure/base": "2.4.0",
+    "qr": "0.7.2"
   }
 }

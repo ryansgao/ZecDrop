@@ -6,7 +6,7 @@ Static pages, strict CSP, no third-party script (FORMAT-v1 sections 1–5; desig
 ## Run
 
 ```bash
-npm install                 # @playwright/test 1.65.2 + @scure/base 2.4.0, local only
+npm install                 # @playwright/test 1.65.2 + @scure/base 2.4.0 (tests) + qr 0.7.2 (the QR encoder the build ships)
 npm test                    # 23 unit tests (node:test) + 21 end-to-end tests (Playwright, system Chromium), ~60 s
 node dev-server.mjs         # starts services/dev.mjs (mock attestor + mock relayer + key service), serves http://127.0.0.1:8790
 LIGHTWALLETD_URL=http://127.0.0.1:<port> node dev-server.mjs   # also claim in the browser (gRPC-web server)
@@ -41,7 +41,7 @@ CSP header and `/s` → `send.html`, `/c` → `claim.html`) and routes, on the s
 | Field | Meaning | Default when absent |
 |---|---|---|
 | `mode` | `"real"`: the X sign-in button goes to `/api/attestor/oauth/start`. `"mock"` shows the dev banner and the mock sign-in box: never in production | `"real"` |
-| `network` | the send page's preselected network (`"t"`) | `"t"` |
+| `network` | the send page's preselected network (`"t"`), and the only network whose cards it watches being funded (the light-wallet server's) | `"t"` |
 | `lightwalletd` | `true` when `/api/lightwalletd/*` is routed; `false` turns "claim it right here" off with a reason | `true` |
 | `lookup` | `true` when the attestor has `X_BEARER_TOKEN`, so `/s` resolves `@handle` through `/api/attestor/lookup`; otherwise only numeric X ids are accepted | `false` |
 
@@ -53,7 +53,7 @@ ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and
 
 | Part | State |
 |---|---|
-| `send.html` (/s) | A mode switch. **Send by message** (the default; for DMs, iMessage, Signal): makes the card in this browser with the card WASM and shows the plain `https://gift.zodl.com/#v=1&key=…&height=…[&amount=…]` link with **Copy link**, **Share…** (the native share sheet, only where `navigator.share` exists), the card address to fund and the amount to send, the warning "Anyone who sees this link can take the money — send it privately, never in a public post", and "the recipient pastes it into Zodl → Redeem Gift Card". No X lookup, no key service, no sign-in: the only API calls are `/api/config` and the dev tip. **Post to @handle** (opens by default from a bot link `#to=&a=&from=`): takes a typed numeric X id (or `@handle` through the mock resolver). Each value is shown and editable before "Make card"; bad values are refused, never repaired. Makes the card, seals a recipient and a sender envelope with the seal bundle, builds the sealed link. **Testnet (`t`) seals to NEAR CKD**: `nearHashToG1(MPK, GATE)` with the pinned constants in `js/near-constants.js` (gate `zcard-gate-fd10ef.testnet`, domain 2 of `v1.signer-prod.testnet`), offline, no request; a line under the result says which key network it was sealed to. Regtest (`r`) seals with the mock key service's `GET /api/keyservice/mpk`. Mainnet is refused (no gate yet). Then, in the phone order from design 2b: **Post to @handle** (X compose intent), **Copy card address** with the amount to send (face value + 0.0001 ZEC fee reserve), optional **Copy reclaim backup** (the unsealed gift.zodl.com link, with a warning). |
+| `send.html` (/s) | A mode switch. **Send by message** (the default; for DMs, iMessage, Signal): makes the card in this browser with the card WASM and shows the plain `https://gift.zodl.com/#v=1&key=…&height=…[&amount=…]` link with **Copy link**, **Share…** (the native share sheet, only where `navigator.share` exists), the card address to fund and the amount to send, the warning "Anyone who sees this link can take the money — send it privately, never in a public post", and "the recipient pastes it into Zodl → Redeem Gift Card". No X lookup, no key service, no sign-in: the only API calls are `/api/config` and the dev tip. **Post to @handle** (opens by default from a bot link `#to=&a=&from=`): takes a typed numeric X id (or `@handle` through the mock resolver). Each value is shown and editable before "Make card"; bad values are refused, never repaired. Makes the card, seals a recipient and a sender envelope with the seal bundle, builds the sealed link. **Testnet (`t`) seals to NEAR CKD**: `nearHashToG1(MPK, GATE)` with the pinned constants in `js/near-constants.js` (gate `zcard-gate-fd10ef.testnet`, domain 2 of `v1.signer-prod.testnet`), offline, no request; a line under the result says which key network it was sealed to. Regtest (`r`) seals with the mock key service's `GET /api/keyservice/mpk`. Mainnet is refused (no gate yet). Then, in the phone order from design 2b: **Post to @handle** (X compose intent), **Copy card address** with the amount to send (face value + 0.0001 ZEC fee reserve) and, in both modes, the ZIP 321 request as a QR code with the funding watch (section "Funding a card"), optional **Copy reclaim backup** (the unsealed gift.zodl.com link, with a warning). |
 | Reclaim account (Post mode) | Never taken from the link silently: anyone can write `/s#to=1234&a=0.5&from=9999`. The field sits outside `<details>`, is resolved to "@handle (X account #N)" with the new-account warning, and is editable. Default: the signed-in sender if the page knows one, else the link's `from=`. A value that came from the link and is not the signed-in sender needs the tick "This is my own X account" before the card is made; editing the field clears the tick; a value the sender typed needs none. When signed in and the link names someone else, the page says so and uses the sender's own account. |
 | `claim.html` (/c) | Strict sealed-link parse (damaged links refused). Detects X's in-app viewer by user agent (`Twitter for iPhone`, `TwitterAndroid`, `; wv)`) and shows the "Open in Safari" hint (`x-safari-` link on iPhone, plus Copy link for any device). Mock **Sign in with X** (enter id → token `mock:<id>`) or real X sign-in (below). **Testnet card (NEAR path):** one-time CKD app key `ckdAppKey()` (scalar `a`, `A = a·G1 ‖ a·G2`, 144 bytes) → attestor signs it with the identity → `POST /api/near/claim {identity, expiry, attestation, app_public_key}` to the relayer ("Asking the key network for your key. This takes 5 to 15 seconds…") → `{big_y, big_c}` → `d = ckdUnmask(…, a)` → `ckdCheckKey(d, Q, MPK)` with the pinned MPK (a key for any other identity or master key is refused before decrypting) → `openEnvelope(…, { hashToG1: nearHashToG1(MPK, GATE), mpkG2Hex: MPK })`. Every relayer error code is shown as a sentence (`relayerErrorText` in `js/util.js`) and the sign-in can be retried. **Regtest card:** one-time X25519 app key → attestor → key service `/release` → `openWithAppKey` → `openEnvelope` with the MPK pairing check. Tries the recipient envelope, then the sender's reclaim copy (on NEAR each try is one transaction, so it stops at the first that opens). Shows **Copy link for Zodl** with the canonical `https://gift.zodl.com/#v=1&key=…&height=…` link and the Zodl steps. The link's `from=` is shown as "the link says it is from @x" (it is outside the envelope, so anyone can write it). X sign-in returns: `#error=<code>` restores the stashed card fragment and shows the sign-in error (known codes in words, unknown ones as a code, never raw); a sign-in fragment (`x_id`, `i0`, `a0`, `error`) with no stash in this tab is wiped from the address bar and explained. |
 | Plain card links on `/c` | `/c#v=1&key=<zgift…>&height=…[&amount=][&desc=]` (the same fragment as the gift.zodl.com link, FORMAT-v1 §7) opens the card directly: no sign-in, the card module checks the key, a "this link is the money" note, Copy link for Zodl. Unknown keys are refused, so a sealed link never parses as a plain one. |
@@ -109,6 +109,37 @@ ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and
   the browser (that new card then stays empty). Anyone using this browser can read that copy, as they can the old link
   in its history. A `beforeunload` prompt asks before leaving while the money moves (desktop only).
 
+## Funding a card (BACKLOG E2)
+
+After a card is made (either mode), step 2 shows a **ZIP 321 payment request** for face value + the 10,000-zat fee
+reserve to the card's address, `zcash:<card UA>?amount=<ZEC>` (address in the path, nothing but the amount: the minimal
+form every parser reads), as a QR code, a tap link and copy buttons (amount, request, address). Zodl's scanner reads
+ZIP 321 codes (`zodl-ios` `ScanChecker.swift` `RequestZecScanChecker`, single payment only, which this is); Zodl on iPhone
+refuses incoming `zcash:` links, so the page leads with the code and the copy buttons and says so under the link.
+The card address is the Orchard-only Unified Address the card module makes; after NU6.3 a payment to an Orchard
+receiver lands in the Ironwood pool (`packages/card/README.md`, `tests/testnet/FUNDER.md`, regtest step 5), so the
+request never targets the Orchard pool.
+
+The page then **watches the card** with the claim engine's scan (`js/engine.js`, the same Web Worker the claim page
+uses), every `confirmPollMs` (25 s live) and at once when the tab comes back to the front: *waiting* (nothing in a
+block yet: a payment waiting for a block cannot be seen, and the text says so), *server behind*, *seen in a block*
+(n of 10 confirmations; the request is hidden so nobody pays twice), *funded* (10 confirmations: what a claim needs;
+the watch stops), *less than asked* (says what arrived and switches the request and code to the missing amount), and
+*already claimed*. A failed check is said in words and retried. Only the network `/api/config` names is watched (a
+regtest card on the testnet site says it cannot be watched). The scan reads compact blocks and decrypts them in the
+browser: the light-wallet server learns which blocks were read, not which card.
+
+**QR encoder: `qr` 0.7.2** (paulmillr/qr, MIT or Apache-2.0, 0 dependencies, 395 stars, pushed 2026-12-08), pinned
+exactly in `package.json` with its hash in `package-lock.json`; `npm run build` copies its encoder file
+(`node_modules/qr/index.js`, self-contained, no imports) to `/lib/qr.js`, so it is served from our origin under
+`script-src 'self'`. It is not audited (its README says "auditable"; no QR encoder we found has an audit). Chosen
+because it is from the same maintainer as the audited `@noble`/`@scure` libraries the seal already uses, is maintained,
+cross-tests against python-qrcode, and on this page it only ever sees the public request (address + amount), never a
+key. The page asks it for the module matrix only and draws one SVG path itself (no markup from the library, no
+`data:` image, which `img-src 'self'` would refuse). Tests decode the drawn code back from pixels (unit: our path
+data rasterised; e2e: the page's SVG rendered by Chromium; regtest step 8: paid by a wallet library from the decoded
+text).
+
 ## Choices made where the spec is silent
 
 1. **CSP is `script-src 'self' 'wasm-unsafe-eval'`**, not bare `'self'`: Chromium refuses to compile the card WASM
@@ -150,5 +181,6 @@ ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and
 key network per card network, service calls, card module loader with the dev fallback, clipboard), `js/util.js` (pure
 helpers, unit-tested), `js/near-constants.js` (pinned NEAR gate, signer, domain, MPK), `js/dev-flag.js` (`false`;
 only the dev server answers `true`),
-`js/engine.js` + `js/engine-worker.js` (the claim engine in a Web Worker);
-`dev-server.mjs`; `scripts/build.mjs`; `playwright.config.mjs`; `test/unit.test.mjs`, `test/e2e.spec.mjs`.
+`js/engine.js` + `js/engine-worker.js` (the claim engine in a Web Worker, also the send page's funding watch);
+`dev-server.mjs`; `scripts/build.mjs`; `playwright.config.mjs`; `test/unit.test.mjs`, `test/e2e.spec.mjs`,
+`test/fund.spec.mjs` (the funding request and watch), `test/wait.spec.mjs`.

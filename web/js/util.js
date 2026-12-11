@@ -746,6 +746,103 @@ export function fundingAmount(amount) {
   return zatsToZec(zecToZats(amount) + FEE_RESERVE_ZATS);
 }
 
+// ---- funding a card from the send page (BACKLOG E2) ----
+
+/** ZIP 321: no amount above 21,000,000 ZEC. */
+const MAX_REQUEST_ZATS = 21_000_000n * 100_000_000n;
+
+/**
+ * ZIP 321 payment request for one payment of `zats` (BigInt or decimal string of zats) to `address`:
+ * `zcash:<address>?amount=<decimal ZEC>`. Address in the path (ZIP 321: SHOULD for a single payment), amount with at
+ * most 8 decimals and no trailing zeros, nothing else: no label, message or memo, so every parser that reads the
+ * minimal form (Zodl's scanner, librustzcash `zip321`) reads it. Throws on an address outside the grammar
+ * (`1*(ALPHA / DIGIT)`) or an amount that is not 1 zat … 21,000,000 ZEC.
+ */
+export function paymentRequest(address, zats) {
+  if (!/^[A-Za-z0-9]+$/.test(String(address ?? ''))) throw new Error('payment request: bad address');
+  const z = BigInt(zats);
+  if (z <= 0n || z > MAX_REQUEST_ZATS) throw new Error('payment request: bad amount');
+  return `zcash:${address}?amount=${zatsToZec(z)}`;
+}
+
+/** Notes the claim needs this many confirmations on (packages/engine DEFAULT_MIN_CONFIRMATIONS). */
+export const FUNDED_CONFIRMATIONS = 10;
+
+/**
+ * What the send page says while it watches the card it asked to be funded, from a scan of the card (packages/engine
+ * Summary) and what it asked for (`wantZats` = face value + fee reserve). The scan reads blocks only: a payment still
+ * waiting for a block is invisible, and the text says so. Returns { state, text, warn, requestZats, done }:
+ *  - 'waiting':  nothing on the card yet;
+ *  - 'behind':   nothing seen, but the light-wallet server is behind the chain (serverBehind);
+ *  - 'short':    money arrived, less than asked; `requestZats` is what is missing (the request asks for that now);
+ *  - 'seen':     enough arrived, in a block, with fewer confirmations than a claim needs;
+ *  - 'funded':   enough, with the confirmations a claim needs (`done`: stop watching);
+ *  - 'claimed':  nothing left and the scan saw the money leave: already claimed or taken back (`done`).
+ * `requestZats` is null once enough has arrived (the request is hidden then, so nobody pays twice). `warn` names money
+ * that reached the card in the old Orchard pool, which the claim page cannot move ('' for none).
+ */
+export function fundingState(sum, wantZats, nowMs = Date.now()) {
+  const want = BigInt(wantZats);
+  const bal = BigInt(sum?.balanceZats ?? 0);
+  const spendable = BigInt(sum?.spendableZats ?? 0);
+  const minConf = Math.max(1, Number(sum?.minConfirmations) || FUNDED_CONFIRMATIONS);
+  const orchard = BigInt(sum?.unsupportedOrchardZats ?? 0);
+  const warn = orchard > 0n
+    ? `${zatsToZec(orchard)} ZEC reached the card in the old Orchard pool, which the claim page cannot move (Zodl can), ` +
+      'and is not counted here. Pay from a wallet that sends to the Ironwood pool.'
+    : '';
+  const out = (state, text, requestZats, done = false) => ({ state, text, warn, requestZats, done });
+  if (bal === 0n) {
+    if (BigInt(sum?.spentZats ?? 0) > 0n) {
+      return out('claimed', 'This card was funded and its money has already moved out: it was claimed, or taken back. Nothing more to do here.', null, true);
+    }
+    const behind = serverBehind(sum ?? {}, nowMs);
+    if (behind) {
+      return out('behind', `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
+        'so it cannot see a payment yet. This page keeps checking.', want);
+    }
+    return out('waiting', 'Waiting for the payment. It shows here once it is in a block, about a minute after you send it ' +
+      '(a payment still waiting for a block cannot be seen yet). This page keeps checking.', want);
+  }
+  const blocksLeft = Math.max(0, Number(sum?.blocksToWait) || 0);
+  const confs = Math.min(minConf - 1, Math.max(1, minConf - blocksLeft));
+  const confText = `${confs} of ${minConf} confirmations: it can be claimed in ${blocksWaitText(Math.max(1, blocksLeft))}`;
+  if (bal < want) {
+    const missing = want - bal;
+    const arrived = spendable >= bal ? `with the ${minConf} confirmations a claim needs` : confText;
+    return out('short', `Less than asked: ${zatsToZec(bal)} ZEC arrived (${arrived}), ${zatsToZec(missing)} ZEC short of the ` +
+      `${zatsToZec(want)} ZEC asked. Send the missing ${zatsToZec(missing)} ZEC to the same address: the code and request above ` +
+      'now ask for it. Until then the card holds less than you entered, and the recipient gets what is on it.', missing);
+  }
+  const more = bal > want ? ` (more than the ${zatsToZec(want)} ZEC asked)` : '';
+  if (spendable >= want) {
+    return out('funded', `Funded: ${zatsToZec(bal)} ZEC on the card${more}, with the ${minConf} confirmations a claim needs. ` +
+      'The recipient can claim it now.', null, true);
+  }
+  return out('seen', `Seen in a block: ${zatsToZec(bal)} ZEC on the card${more}, ${confText}. This page keeps checking.`, null);
+}
+
+/** The line under the funding status when a check of the card failed (engine error message); the page retries. */
+export function fundingCheckErrorText(message) {
+  const kind = engineErrorKind(message);
+  const why = kind === 'busy' ? "this site's connection to it is busy"
+    : kind === 'chain' ? 'the server this site uses is on a different Zcash network'
+    : 'the server did not answer';
+  return `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`;
+}
+
+/**
+ * SVG path data for a QR module matrix (rows of booleans, quiet zone included): one `M x y h1v1h-1z` square per dark
+ * module, in module units, for a viewBox of `0 0 <size> <size>`.
+ */
+export function qrPathData(matrix) {
+  let d = '';
+  matrix.forEach((row, y) => row.forEach((dark, x) => {
+    if (dark) d += `M${x} ${y}h1v1h-1z`;
+  }));
+  return d;
+}
+
 /**
  * X's in-app viewer, by user agent (project CLAUDE.md: "Twitter for iPhone", "TwitterAndroid", "; wv)").
  * Feature probes are not used: passkey checks report "available" inside the viewer even though our site can't use them.

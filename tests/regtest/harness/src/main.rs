@@ -525,18 +525,38 @@ async fn prepare() -> Result<()> {
     Ok(())
 }
 
-async fn fund(address: &str, zats: u64) -> Result<()> {
+/// The funding request for `fund --address --zats`: one payment, no memo.
+fn request_for(address: &str, zats: u64) -> Result<TransactionRequest> {
+    let recipient = ZcashAddress::try_from_encoded(address).context("card address")?;
+    Ok(TransactionRequest::new(vec![Payment::without_memo(
+        recipient,
+        Zatoshis::from_u64(zats)?,
+    )])?)
+}
+
+/// The funding request for `fund --uri`: the ZIP 321 URI the send page shows (its QR code), parsed by upstream
+/// `zip321` the way a wallet reads a scanned code. It must be one payment, with an amount, to a regtest address.
+fn request_from_uri(uri: &str) -> Result<TransactionRequest> {
+    let request = TransactionRequest::from_uri(uri).map_err(|e| anyhow!("zip321: {e}"))?;
+    let payments: Vec<_> = request.payments().values().collect();
+    let p = payments.first().context("no payment")?;
+    let to = p.recipient_address().encode();
+    check(
+        "send page's payment request parses with upstream zip321: one payment, an amount, a regtest Unified Address",
+        payments.len() == 1 && p.amount().is_some() && to.starts_with("uregtest1"),
+        json!({"uri": uri, "payments": payments.len(), "to": to, "amount_zat": p.amount().map(|a| a.into_u64())}),
+    )?;
+    Ok(request)
+}
+
+/// Pays `request` from the funder wallet, mines it into one block, checks the transaction's shape, then mines
+/// `extra_blocks` more (10 by default: the confirmations a card's money needs before a claim can spend it).
+async fn fund(request: TransactionRequest, extra_blocks: u32) -> Result<()> {
     let mut client = client().await?;
     let mut db = open_db("funder")?;
     sync(&mut client, &mut db).await?;
     let account = account_id(&db)?;
     let usk = usk_for(&read_seed("funder")?)?;
-
-    let recipient = ZcashAddress::try_from_encoded(address).context("card address")?;
-    let request = TransactionRequest::new(vec![Payment::without_memo(
-        recipient,
-        Zatoshis::from_u64(zats)?,
-    )])?;
     let change = MultiOutputChangeStrategy::new(
         StandardFeeRule::Zip317,
         None,
@@ -620,7 +640,9 @@ async fn fund(address: &str, zats: u64) -> Result<()> {
         json!({"outgoing_recovered": out}),
     )?;
     // Default confirmations policy: 10 for notes received from someone else.
-    mine(10, SINK)?;
+    if extra_blocks > 0 {
+        mine(extra_blocks, SINK)?;
+    }
     println!("{}", json!({"funding_txid": txid_s, "fee_zat": fee, "tip": tip()?}));
     Ok(())
 }
@@ -932,13 +954,20 @@ async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let result = match args.get(1).map(String::as_str) {
         Some("prepare") => prepare().await,
-        Some("fund") => match (arg(&args, "--address"), arg(&args, "--zats")) {
-            (Ok(a), Ok(z)) => match z.parse() {
-                Ok(z) => fund(&a, z).await,
-                Err(e) => Err(anyhow!("--zats: {e}")),
-            },
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        },
+        Some("fund") => {
+            let extra = arg(&args, "--then-mine").ok().map(|n| n.parse::<u32>().map_err(|e| anyhow!("--then-mine: {e}")));
+            let request = match arg(&args, "--uri") {
+                Ok(uri) => request_from_uri(&uri),
+                Err(_) => match (arg(&args, "--address"), arg(&args, "--zats")) {
+                    (Ok(a), Ok(z)) => z.parse().map_err(|e| anyhow!("--zats: {e}")).and_then(|z| request_for(&a, z)),
+                    (Err(e), _) | (_, Err(e)) => Err(e),
+                },
+            };
+            match (request, extra.transpose()) {
+                (Ok(r), Ok(n)) => fund(r, n.unwrap_or(10)).await,
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        }
         Some("claim") => {
             let mut link = String::new();
             match std::io::stdin().read_to_string(&mut link) {
@@ -975,7 +1004,7 @@ async fn main() {
         },
         Some("tip") => tip().map(|t| println!("{}", json!({"tip": t}))),
         _ => Err(anyhow!(
-            "usage: zcard-regtest prepare | fund --address <UA> --zats <n> | claim < link | passed-on --txid <id> < links | swept --txid <id> < link | address --wallet <name> | mine --blocks <n> | tip"
+            "usage: zcard-regtest prepare | fund (--address <UA> --zats <n> | --uri <zip321>) [--then-mine <n>] | claim < link | passed-on --txid <id> < links | swept --txid <id> < link | address --wallet <name> | mine --blocks <n> | tip"
         )),
     };
     if let Err(e) = result {

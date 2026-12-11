@@ -13,6 +13,7 @@ import {
   blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
   sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText, SEALED_STAY,
   sendSignInErrorText, senderScopeText, shownHandle, dropId, shortLinkFailText, keepDaysOf, postFirstText, shortLinkNote,
+  FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingState, paymentRequest, qrPathData,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
@@ -78,7 +79,12 @@ test('static build has every page asset, the CSP and the routes', async () => {
   execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: web });
   for (const f of ['send.html', 'claim.html', 'js/send.js', 'js/claim.js', 'js/common.js', 'js/util.js', 'css/pages.css',
     'js/near-constants.js', 'js/dev-flag.js',
-    'lib/seal.browser.js', 'lib/card/zcard.js', 'lib/card/zcard_bg.wasm']) assert.ok(existsSync(`${web}dist/${f}`), f);
+    'lib/seal.browser.js', 'lib/card/zcard.js', 'lib/card/zcard_bg.wasm', 'lib/qr.js']) assert.ok(existsSync(`${web}dist/${f}`), f);
+  // The QR encoder ships as the pinned package's own file, byte for byte, and imports nothing (no other origin, no other file).
+  const qr = readFileSync(`${web}dist/lib/qr.js`, 'utf8');
+  assert.equal(qr, readFileSync(`${web}node_modules/qr/index.js`, 'utf8'));
+  assert.ok(!/^\s*import\s/m.test(qr) && !/\bimport\(/.test(qr), 'qr.js has no imports');
+  assert.equal(JSON.parse(readFileSync(`${web}package.json`, 'utf8')).devDependencies.qr, '0.7.2'); // exact pin
   assert.match(readFileSync(`${web}dist/js/dev-flag.js`, 'utf8'), /^export const DEV_SERVER = false;$/m); // no override in a deploy
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /script-src 'self' 'wasm-unsafe-eval'/);
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /Cache-Control: no-transform/);
@@ -1038,4 +1044,115 @@ test('post-first line (A3 review): with a short link the reclaim copy is promise
   assert.match(postFirstText({ reclaim: false, short: true, keepDays: 30 }), /back\. The short link is kept on this site for 30 days; copy the long link below to keep the card longer\.$/);
   assert.equal(shortLinkNote(365), 'Short link: X shows a preview card with it. This site keeps it for 365 days; the long link below opens the same card without it.');
   assert.match(shortLinkNote(null), /This site keeps it for a limited time;/);
+});
+
+// ---- funding from the send page (BACKLOG E2) ----
+
+// The testnet card address of secret 0x11…11 (packages/card cardAddress: an Orchard-only UA).
+const CARD_UA = 'utest15nhspte8had4n0a3c9vl2yg8gur78r5zchufcc5ydnc7t7kxmwvr9ae4pgj2pjkp36q4cvz55l56hhrfw0v8zrzvf3l86c4jgyuvvvcs';
+
+test('ZIP 321 payment request: one payment, address in the path, amount in decimal ZEC within the grammar', () => {
+  const uri = paymentRequest(CARD_UA, 5_010_000n);
+  assert.equal(uri, `zcash:${CARD_UA}?amount=0.0501`);
+  // ZIP 321 ABNF: zcashaddress = 1*(ALPHA / DIGIT); amountparam = "amount=" 1*DIGIT ["." 1*8DIGIT].
+  assert.match(uri, /^zcash:[A-Za-z0-9]+\?amount=[0-9]+(\.[0-9]{1,8})?$/);
+  assert.equal(paymentRequest(CARD_UA, '1'), `zcash:${CARD_UA}?amount=0.00000001`);
+  assert.equal(paymentRequest(CARD_UA, 100_000_000n), `zcash:${CARD_UA}?amount=1`);
+  assert.equal(paymentRequest(CARD_UA, 21_000_000n * 100_000_000n), `zcash:${CARD_UA}?amount=21000000`);
+  for (const a of ['', 'utest1 abc', 'utest1abc?amount=9', 'utest1abc&address.1=t1x', null]) assert.throws(() => paymentRequest(a, 1n), /bad address/, String(a));
+  for (const z of [0n, -1n, 21_000_000n * 100_000_000n + 1n]) assert.throws(() => paymentRequest(CARD_UA, z), /bad amount/, String(z));
+});
+
+test('payment request round trip: our QR path data, drawn as pixels, decodes to the exact request', async () => {
+  const { default: encodeQR } = await import('qr');
+  const { default: decodeQR } = await import('qr/decode.js');
+  const uri = paymentRequest(CARD_UA, 5_010_000n);
+  const m = encodeQR(uri, 'raw', { ecc: 'medium', border: 4 });
+  // Rasterise qrPathData's squares (not the matrix itself): what the page draws is what must scan.
+  const d = qrPathData(m);
+  const scale = 4, size = m.length * scale;
+  const px = new Uint8Array(size * size * 4).fill(255);
+  for (const [, x, y] of d.matchAll(/M(\d+) (\d+)h1v1h-1z/g)) {
+    for (let dy = 0; dy < scale; dy++) for (let dx = 0; dx < scale; dx++) {
+      const i = ((Number(y) * scale + dy) * size + Number(x) * scale + dx) * 4;
+      px[i] = px[i + 1] = px[i + 2] = 0;
+    }
+  }
+  assert.equal(decodeQR({ width: size, height: size, data: px }), uri);
+  assert.equal(d.match(/M/g).length, m.flat().filter(Boolean).length);
+  assert.ok(m[0].every((v) => !v) && m.at(-1).every((v) => !v), 'quiet zone: the outer rows are light');
+});
+
+const scanOf = (o = {}) => ({ network: 'testnet', birthday: 4_700_000, tip: 4_700_010, balanceZats: 0, spendableZats: 0, pendingZats: 0,
+  unsupportedOrchardZats: 0, spentZats: 0, spentBy: [], tipTime: 1_765_000_000, minConfirmations: 10, blocksToWait: 0, ...o });
+const FUND_NOW = 1_765_000_000_000 + 30_000;
+const FUND_WANT = 5_010_000n;
+
+test('funding states: waiting, server behind, seen in a block (n of 10), enough confirmations, already claimed', () => {
+  assert.equal(FUNDED_CONFIRMATIONS, 10);
+  let st = fundingState(scanOf(), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'waiting');
+  assert.equal(st.done, false);
+  assert.equal(st.requestZats, FUND_WANT);
+  assert.match(st.text, /^Waiting for the payment\. It shows here once it is in a block, about a minute after you send it \(a payment still waiting for a block cannot be seen yet\)/);
+
+  st = fundingState(scanOf({ tipTime: 1_765_000_000 - 40 * 60 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'behind');
+  assert.match(st.text, /behind \(its newest block is about 41 minutes old\), so it cannot see a payment yet/);
+  assert.equal(st.requestZats, FUND_WANT);
+  assert.equal(fundingState(scanOf({ birthday: 4_700_020 }), FUND_WANT, FUND_NOW).state, 'behind');
+
+  // One block deep (blocksToWait 9 of 10): seen, not yet claimable; the request is hidden so nobody pays twice.
+  st = fundingState(scanOf({ balanceZats: 5_010_000, pendingZats: 5_010_000, blocksToWait: 9 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'seen');
+  assert.equal(st.requestZats, null);
+  assert.equal(st.done, false);
+  assert.equal(st.text, 'Seen in a block: 0.0501 ZEC on the card, 1 of 10 confirmations: it can be claimed in about 9 blocks (4 min). This page keeps checking.');
+  assert.match(fundingState(scanOf({ balanceZats: 5_010_000, blocksToWait: 1 }), FUND_WANT, FUND_NOW).text, /9 of 10 confirmations: it can be claimed in about 1 block \(1 min\)/);
+
+  st = fundingState(scanOf({ balanceZats: 5_010_000, spendableZats: 5_010_000 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'funded');
+  assert.equal(st.done, true);
+  assert.equal(st.requestZats, null);
+  assert.equal(st.text, 'Funded: 0.0501 ZEC on the card, with the 10 confirmations a claim needs. The recipient can claim it now.');
+  assert.match(fundingState(scanOf({ balanceZats: 6_000_000, spendableZats: 6_000_000 }), FUND_WANT, FUND_NOW).text,
+    /^Funded: 0\.06 ZEC on the card \(more than the 0\.0501 ZEC asked\)/);
+
+  st = fundingState(scanOf({ spentZats: 5_010_000 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'claimed');
+  assert.equal(st.done, true);
+  assert.match(st.text, /already moved out: it was claimed, or taken back/);
+});
+
+test('funding: less than asked asks for the rest, and says what arrived; Orchard-pool money is named, not counted', () => {
+  let st = fundingState(scanOf({ balanceZats: 5_000_000, pendingZats: 5_000_000, blocksToWait: 7 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'short');
+  assert.equal(st.requestZats, 10_000n);
+  assert.equal(st.done, false);
+  assert.equal(st.text, 'Less than asked: 0.05 ZEC arrived (3 of 10 confirmations: it can be claimed in about 7 blocks (3 min)), 0.0001 ZEC short ' +
+    'of the 0.0501 ZEC asked. Send the missing 0.0001 ZEC to the same address: the code and request above now ask for it. ' +
+    'Until then the card holds less than you entered, and the recipient gets what is on it.');
+  st = fundingState(scanOf({ balanceZats: 1_000_000, spendableZats: 1_000_000 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'short');
+  assert.match(st.text, /0\.01 ZEC arrived \(with the 10 confirmations a claim needs\), 0\.0401 ZEC short/);
+  // Even confirmed, a short card is not "funded": the watch goes on for the rest.
+  assert.equal(st.done, false);
+
+  st = fundingState(scanOf({ unsupportedOrchardZats: 5_010_000 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'waiting');
+  assert.equal(st.warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim page cannot move (Zodl can), and is not counted here. ' +
+    'Pay from a wallet that sends to the Ironwood pool.');
+  assert.equal(fundingState(scanOf(), FUND_WANT, FUND_NOW).warn, '');
+});
+
+test('funding: a failed check says so in words and that the page retries; never a raw engine error', () => {
+  for (const [m, why] of [
+    ["server: GetBlockRange: the Zcash network server is not answering", 'the server did not answer'],
+    ['server: local_rate_limited', "this site's connection to it is busy"],
+    ['chain: the server is on `main`, the card is for `test`', 'the server this site uses is on a different Zcash network'],
+    ['scan: boom', 'the server did not answer'],
+  ]) {
+    const t = fundingCheckErrorText(m);
+    assert.equal(t, `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`, m);
+  }
 });

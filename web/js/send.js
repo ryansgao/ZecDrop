@@ -9,9 +9,11 @@
 // Design: docs/design.html sections 2 and 2b. Format: docs/FORMAT-v1.md sections 1-3, 5 and 6.
 import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest, senderProofParam } from '/lib/seal.browser.js';
 import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show } from './common.js';
+import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
   accountName, aboveDust, dropId, shortLinkFailText, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
   keepDaysOf, normHandle, normXId, parseSendFragment, postFirstText, reclaimNeedsConfirm, replyText, sendModeFor, shortLinkNote, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
+  FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingState, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
@@ -50,6 +52,7 @@ function mode() {
   return $('mode-x').checked ? 'x' : 'bearer';
 }
 function applyMode() {
+  stopFunding();
   show('x-fields', mode() === 'x');
   show('result', false);
   show('bearer-result', false);
@@ -364,6 +367,7 @@ async function makeBearer() {
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(f.amount)));
   show('share-link', typeof navigator.share === 'function');
   madeBy();
+  startFunding('bearer-result', card, f);
   show('bearer-result', true);
   $('bearer-result').dataset.ready = '1';
   $('copy-link').focus();
@@ -506,6 +510,7 @@ async function makeSealed() {
   setText('address', card.address);
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(amount)));
   madeBy();
+  startFunding('result', card, f);
   setText('sealed-to', kn.kind === 'keyservice' ? 'Sealed with the regtest key service (dev only).'
     : kn.dev ? `Sealed to the dev key network (gate ${kn.gate}), not NEAR testnet: dev only.`
     : `Sealed to the NEAR testnet key network (gate ${kn.gate}).`);
@@ -515,6 +520,7 @@ async function makeSealed() {
 }
 
 $('make').addEventListener('click', async () => {
+  stopFunding();
   show('form-error', false);
   show('result', false);
   show('bearer-result', false);
@@ -535,6 +541,124 @@ $('make').addEventListener('click', async () => {
     btn.disabled = false;
     btn.textContent = 'Make card';
   }
+});
+
+// ---- funding the card: payment request, QR code, and watching the chain until it is funded (BACKLOG E2) ----
+
+// One watch at a time, for the card on screen. `gen` changes whenever that card goes away (a new card, a mode switch),
+// so an answer about an older card is dropped. The scan runs in the claim engine's Web Worker (js/engine.js), the same
+// one the claim page uses: it reads compact blocks from the site's light-wallet server and decrypts them here, so the
+// server learns which blocks were read, not which card.
+const funding = { gen: 0, engine: null, timer: null, poll: null, request: null, card: null };
+
+function stopFunding() {
+  funding.gen++;
+  clearTimeout(funding.timer);
+  funding.timer = null;
+  funding.poll = null;
+  funding.engine?.terminate(); // the worker holds the scanned card's key until it goes
+  funding.engine = null;
+  funding.card = null;
+  funding.request = null;
+  show('fund-pay', false);
+}
+
+let qrModule = null;
+/** Draws `text` as a QR code into #fund-qr (qr, vendored at /lib/qr.js: no third-party origin). False if it could not. */
+async function drawQr(text) {
+  try {
+    qrModule ??= import('/lib/qr.js');
+    const encodeQR = (await qrModule).default;
+    const m = encodeQR(text, 'raw', { ecc: 'medium', border: 4 }); // 4 light modules round it: the quiet zone QR readers need
+    const n = String(m.length);
+    $('fund-qr').setAttribute('viewBox', `0 0 ${n} ${n}`);
+    for (const a of ['width', 'height']) $('fund-qr-bg').setAttribute(a, n);
+    $('fund-qr-path').setAttribute('d', qrPathData(m));
+    $('fund-qr').dataset.text = text;
+    return true;
+  } catch {
+    qrModule = null;
+    return false;
+  }
+}
+
+/** Shows the payment request for `zats` (the whole funding amount, or what is still missing), or hides it (null). */
+async function showRequest(zats) {
+  const gen = funding.gen;
+  if (zats === null) {
+    funding.request = null;
+    return show('fund-request', false);
+  }
+  const uri = paymentRequest(funding.card.address, zats);
+  if (uri === funding.request) return;
+  funding.request = uri;
+  setText('fund-request-amount', zatsToZec(zats));
+  $('fund-uri').href = uri; // a wallet app opens only when the sender taps it
+  setText('fund-uri', uri);
+  show('fund-request', true);
+  show('fund-qr-box', false);
+  const drawn = await drawQr(uri);
+  if (gen === funding.gen && funding.request === uri) show('fund-qr-box', drawn);
+}
+
+function setFundStatus(state, text) {
+  $('fund-status').dataset.state = state;
+  setText('fund-status', text);
+}
+
+/** After a card is made: the request (face value + fee reserve) in the shown result, then watch the chain for it. */
+function startFunding(section, card, { amount, network }) {
+  stopFunding();
+  const gen = funding.gen;
+  funding.card = card;
+  const want = zecToZats(amount) + FEE_RESERVE_ZATS;
+  $(section).querySelector('.fund-slot').append($('fund-pay'));
+  show('fund-warn', false);
+  show('fund-check-error', false);
+  show('fund-pay', true);
+  showRequest(want);
+  // Only the network the site's light-wallet server is on can be watched (a regtest card on a testnet site cannot).
+  if (config.lightwalletd === false || network === 'm' || network !== (config.network || 't')) {
+    return setFundStatus('off', 'This page cannot watch this network, so it will not say when the card is funded. ' +
+      'The claim page shows the amount on the card once it is opened.');
+  }
+  setFundStatus('waiting', 'Checking the Zcash network for the payment…');
+  const pollMs = config.confirmPollMs || 25_000;
+  const poll = async () => {
+    clearTimeout(funding.timer);
+    funding.timer = null;
+    if (gen !== funding.gen) return;
+    funding.poll = null; // a poll is running: a tab coming back to the front waits for the next one
+    let st = null;
+    try {
+      funding.engine ??= createEngine(config.engineDeadlines || {});
+      const sum = await funding.engine.call('scan', { link: card.link, endpoint: location.origin + LIGHTWALLETD_PATH, minConf: FUNDED_CONFIRMATIONS });
+      if (gen !== funding.gen) return;
+      st = fundingState(sum, want);
+      setFundStatus(st.state, st.text);
+      setText('fund-warn', st.warn);
+      show('fund-warn', !!st.warn);
+      show('fund-check-error', false);
+      showRequest(st.requestZats);
+    } catch (e) {
+      if (gen !== funding.gen) return;
+      setText('fund-check-error', fundingCheckErrorText(errorLine(e)));
+      show('fund-check-error', true);
+    }
+    if (st?.done) {
+      funding.engine?.terminate();
+      funding.engine = null;
+      return;
+    }
+    funding.poll = poll;
+    funding.timer = setTimeout(poll, pollMs);
+  };
+  poll();
+}
+
+// Back from the wallet app (same phone): check at once instead of waiting for the next poll.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && funding.poll) funding.poll();
 });
 
 // ---- result buttons ----
@@ -561,6 +685,13 @@ $('copy-sealed').addEventListener('click', async (ev) => {
 });
 $('copy-address').addEventListener('click', async (ev) => {
   if (state.card && (await copyText(state.card.address, 'clip-fallback'))) flash(ev.target, 'Copied address');
+});
+$('copy-amount').addEventListener('click', async (ev) => {
+  const amount = $('fund-request-amount').textContent;
+  if (funding.request && (await copyText(amount, 'clip-fallback'))) flash(ev.target, `Copied ${amount}`);
+});
+$('copy-request').addEventListener('click', async (ev) => {
+  if (funding.request && (await copyText(funding.request, 'clip-fallback'))) flash(ev.target, 'Copied payment request');
 });
 $('copy-backup').addEventListener('click', async (ev) => {
   if (state.card?.link && (await copyText(state.card.link, 'clip-fallback'))) flash(ev.target, 'Copied backup');
