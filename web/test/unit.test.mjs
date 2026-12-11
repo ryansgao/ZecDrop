@@ -421,7 +421,10 @@ test('amount rows: the link\'s amount is never shown as fact; the chain balance 
   assert.equal(amountOnChainText({ balanceZats: 0, spendableZats: 0 }).warn,
     'The card is empty: it was already claimed, or it has not been funded yet.');
   // no chain access: say what it rests on
-  assert.match(amountUncheckedText({ stated: '0.05', version: 2 }), /^0\.05 ZEC, as the sender wrote it \(the link was not changed since\)/);
-  assert.match(amountUncheckedText({ stated: '0.05', version: 1 }), /older link: not checked/);
+  // never fact, even on a v=2 link: anyone can seal a fresh link with any amount
+  assert.equal(amountUncheckedText({ stated: '0.05', version: 2 }),
+    'the link says 0.05 ZEC (the link was not edited after it was made); your wallet shows the real amount');
+  assert.equal(amountUncheckedText({ stated: '0.05', version: 1 }), 'the link says 0.05 ZEC (an older link: not checked); your wallet shows the real amount');
+  assert.equal(amountUncheckedText({ stated: '0.05', version: 'bearer' }), 'the link says 0.05 ZEC; your wallet shows the real amount');
   assert.equal(amountUncheckedText({ version: 2 }), 'your wallet shows it after you redeem');
 });

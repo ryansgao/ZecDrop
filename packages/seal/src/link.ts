@@ -53,7 +53,7 @@ const ENV_VERSION_FOR_LINK = { 1: ENVELOPE_VERSION, 2: ENVELOPE_VERSION_META } a
 
 /**
  * The canonical field string a v=2 link's envelopes bind (FORMAT-v2 section 2):
- * `v=2&n=<n>&h=<h>[&a=<a>][&from=<from>]`, the link's own encoding of those keys in link order, absent keys left out.
+ * `v=2&n=<n>&h=<h>[&a=<a>][&from=<from>]`, the link's own encoding of those keys in a fixed order (v, n, h, a, from) whatever order the link uses, absent keys left out.
  * Seal with it (`sealCard(..., { meta })`) before building the link, and open with it.
  */
 export function linkMeta(x: { network: Network; height: number; amount?: string; from?: string }): string {

@@ -225,47 +225,63 @@ async function openBearer(giftLink) {
   state.gift = card.link;
   state.net = card.n;
   setText('opened-as', card.amount
-    ? `Someone sent you a ZEC card by link. The link says ${card.amount} ZEC; the real amount is checked below.`
+    ? `Someone sent you a ZEC card by link. The link says ${card.amount} ZEC.`
     : 'Someone sent you a ZEC card by link.');
   setText('card-address', card.address);
   show('bearer-note', true);
   show('opened', true);
   $('opened').dataset.ready = '1';
   setupHere();
-  checkAmount(card.amount, 1, 'opened-amount');
+  checkAmount(card.amount, 'bearer', 'opened-amount');
 }
 
 // ---- claim right here: packages/engine in a Web Worker ----
 
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
-const here = { engine: null, busy: false, done: false, newCard: null, scan: null };
+const here = { engine: null, busy: false, done: false, newCard: null, scan: null, scanAt: 0, amountRow: null };
+const CLAIM_SCAN_MAX_AGE_MS = 2 * 60 * 1000; // a claim rescans if the last scan is older than this
 
 const canReadChain = () => state.net !== 'm' && config.lightwalletd !== false;
 
 /**
- * Scan the card once (the engine keeps the scanned wallet for the sweep). Shared by the amount check right after
- * opening and the claim buttons: a click during the first scan waits for it; a failed or not-yet-spendable scan is
- * redone on the next call.
+ * Scan the card, reusing a recent scan (the engine keeps the scanned wallet for the sweep). The amount check right
+ * after opening and the claim buttons share it: a click during that scan waits for it. A scan older than `maxAgeMs`,
+ * a failed one, or one with nothing spendable yet is redone, so a sweep is never built from stale chain state (the
+ * transaction's expiry counts from the scanned tip: 120 blocks, about 50 minutes).
  */
-function scanOnce(onProgress) {
-  if (here.scan) {
-    const prev = here.scan;
-    here.scan = prev.then((sum) => (sum.spendableZats > 0 ? sum : freshScan(onProgress)), () => freshScan(onProgress));
-    return here.scan;
-  }
-  return (here.scan = freshScan(onProgress));
+function scanOnce(onProgress, maxAgeMs = Infinity) {
+  const fresh = () => freshScan(onProgress);
+  if (!here.scan) return (here.scan = fresh());
+  here.scan = here.scan.then(
+    (sum) => (sum.spendableZats > 0 && Date.now() - here.scanAt <= maxAgeMs ? sum : fresh()),
+    fresh,
+  );
+  return here.scan;
 }
 
-function freshScan(onProgress) {
+async function freshScan(onProgress) {
   here.engine ??= createEngine();
   here.progress = onProgress;
-  return here.engine.call('scan', { link: state.gift, endpoint: location.origin + LIGHTWALLETD_PATH }, (p) => here.progress?.(p));
+  const sum = await here.engine.call('scan', { link: state.gift, endpoint: location.origin + LIGHTWALLETD_PATH }, (p) => here.progress?.(p));
+  here.scanAt = Date.now();
+  showAmount(sum);
+  return sum;
+}
+
+/** The Amount row from a scan: the chain's balance, with a warning when it is less than the link stated. */
+function showAmount(sum) {
+  const { row, stated } = here.amountRow ?? {};
+  if (!row) return;
+  const { text, warn } = amountOnChainText({ stated, balanceZats: sum.balanceZats, spendableZats: sum.spendableZats });
+  setText(row, text);
+  $(row).dataset.zats = String(sum.balanceZats);
+  setText('amount-warn', warn);
+  show('amount-warn', !!warn);
 }
 
 /**
- * The amount, from the chain (FORMAT-v2 §2): right after a card opens, scan it and put its balance in the Amount row,
- * with a warning when it holds less than the link stated. Where this page cannot read the chain, say what the amount
- * rests on instead. `row` is the element that shows it.
+ * The amount, from the chain (FORMAT-v2 §2): right after a card opens, scan it and put its balance in the Amount row.
+ * Where this page cannot read the chain, say what the amount rests on instead. `row` is the element that shows it.
  */
 async function checkAmount(stated, version, row = 'amount-note') {
   if (!canReadChain()) {
@@ -273,20 +289,17 @@ async function checkAmount(stated, version, row = 'amount-note') {
     show(row, true);
     return;
   }
-  setText(row, `${stated ? `the link says ${stated} ZEC; ` : ''}checking the Zcash network…`);
+  here.amountRow = { row, stated };
+  const says = stated ? `the link says ${stated} ZEC; ` : '';
+  setText(row, `${says}checking the Zcash network…`);
   show(row, true);
   try {
-    const sum = await scanOnce((p) => {
+    await scanOnce((p) => {
       const line = progressLine(p);
-      if (line && !here.busy) setText(row, `${stated ? `the link says ${stated} ZEC; ` : ''}${line}`);
+      if (line && !here.busy) setText(row, `${says}${line}`);
     });
-    const { text, warn } = amountOnChainText({ stated, balanceZats: sum.balanceZats, spendableZats: sum.spendableZats });
-    setText(row, text);
-    $(row).dataset.zats = String(sum.balanceZats);
-    setText('amount-warn', warn);
-    show('amount-warn', !!warn);
   } catch (e) {
-    setText(row, `${stated ? `the link says ${stated} ZEC; ` : ''}could not read the Zcash network just now (${engineMessage(e)})`);
+    setText(row, `${says}could not read the Zcash network just now (${engineMessage(e)})`);
   }
 }
 
@@ -342,7 +355,7 @@ async function claimHere(kind, to) {
     step('scan', 'active');
     // Usually already done by the amount check right after opening; otherwise this scans (or waits for that scan).
     here.progress = onEngineProgress;
-    const sum = await scanOnce(onEngineProgress);
+    const sum = await scanOnce(onEngineProgress, CLAIM_SCAN_MAX_AGE_MS);
     step('scan', 'done');
     if (sum.unsupportedOrchardZats > 0) {
       setText('here-balance', `This card also holds ${zatsToZec(BigInt(sum.unsupportedOrchardZats))} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`);
@@ -377,6 +390,7 @@ async function claimHere(kind, to) {
     show('send-form', false);
     watchConfirmations(sweep.txid, endpoint, kind).catch(() => {});
   } catch (e) {
+    here.scan = null; // a retry scans again: the failure may come from chain state that has moved on
     for (const n of ['scan', 'prove', 'send']) if ($(`step-${n}`).dataset.state === 'active') step(n, 'failed');
     const raced = /already spent|-25\b/.test(String(e && e.message));
     setText('here-error', (raced

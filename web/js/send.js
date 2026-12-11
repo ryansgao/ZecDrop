@@ -48,6 +48,11 @@ if (frag.to) $('to').value = frag.to;
 if (frag.amount) $('amount').value = frag.amount;
 $('from').value = signedIn || frag.from || '';
 
+// Settles once the live-tip birthday is in the field (or the lookup gave up). "Make card" waits for it, at most
+// TIP_WAIT_MS: a card made on the clock estimate starts its scan ~50,000 testnet blocks early, which made a live claim
+// scan for over 3 minutes (2026-12-11) instead of seconds.
+let tipReady = Promise.resolve();
+const TIP_WAIT_MS = 5000;
 if (config.devTip) {
   getJSON('/api/dev/tip')
     .then((t) => {
@@ -67,7 +72,7 @@ if (config.devTip) {
   // the days the clock estimate leaves. Only for the network that server serves, and only if nobody typed a height.
   if (config.lightwalletd && $('network').value === (config.network || 't')) {
     const shown = $('height').value;
-    latestTip()
+    tipReady = latestTip()
       .then((tip) => {
         if (!tip || $('height').value !== shown || $('network').value !== (config.network || 't')) return;
         $('height').value = String(tip - TIP_BIRTHDAY_MARGIN);
@@ -292,6 +297,7 @@ $('make').addEventListener('click', async () => {
   const btn = $('make');
   btn.disabled = true;
   try {
+    await Promise.race([tipReady, new Promise((r) => setTimeout(r, TIP_WAIT_MS))]);
     await (mode() === 'x' ? makeSealed() : makeBearer());
   } catch (e) {
     fail(`Could not make the card: ${errorLine(e)}`);

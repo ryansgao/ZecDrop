@@ -128,7 +128,7 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
   // No light-wallet server in this run, so the page says what the amount rests on: the v=2 binding, then the wallet.
-  await expect(claim.locator('#amount-note')).toHaveText('0.05 ZEC, as the sender wrote it (the link was not changed since); your wallet shows the real amount');
+  await expect(claim.locator('#amount-note')).toHaveText('the link says 0.05 ZEC (the link was not edited after it was made); your wallet shows the real amount');
   await expect(claim.locator('#card-address')).toHaveText(card.address);
   await claim.locator('#copy-gift').click();
   const gift = await clipboard(claim);

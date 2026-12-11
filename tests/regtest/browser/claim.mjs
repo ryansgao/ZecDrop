@@ -86,6 +86,16 @@ async function main() {
       hereOff: hereOn ? null : (await page.locator('#here-off').textContent()).trim(),
     });
     if (!hereOn) throw new Error('claiming in the browser is off on this page');
+    // The amount comes from the chain, not from the link (FORMAT rev 3): the page scans right after opening.
+    const amountRow = page.locator('#opened-amount');
+    await page.waitForFunction(() => /on the Zcash network|empty|could not read/.test(document.getElementById('opened-amount')?.textContent || ''),
+      null, { timeout: 180_000 }).catch(() => {});
+    const amountText = (await amountRow.textContent()).trim();
+    // (an already-claimed card reads "the card is empty on the Zcash network": still read from the chain)
+    report('claim page shows the card\'s on-chain balance as its amount right after opening',
+      /on the Zcash network/.test(amountText) && (await amountRow.getAttribute('data-zats')) !== null,
+      { amountText, zats: await amountRow.getAttribute('data-zats'), warn: (await page.locator('#amount-warn').textContent()).trim() || null,
+        scanMs: Date.now() - t0 });
 
     let newLink = null;
     if (expectError) {

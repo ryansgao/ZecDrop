@@ -131,12 +131,15 @@ export function amountOnChainText({ stated, balanceZats, spendableZats }) {
   return out;
 }
 
-/** The Amount row once the card is open but this page cannot read the chain (mainnet, or no light-wallet server). */
+/**
+ * The Amount row once the card is open but this page cannot read the chain (mainnet, or no light-wallet server).
+ * Never fact: anyone can seal a fresh v=2 link with any amount; the binding only shows the link was not edited.
+ * `version` is 1 or 2 for sealed links, 'bearer' for a plain card link.
+ */
 export function amountUncheckedText({ stated, version }) {
   if (!stated) return 'your wallet shows it after you redeem';
-  return version === 2
-    ? `${stated} ZEC, as the sender wrote it (the link was not changed since); your wallet shows the real amount`
-    : `the link says ${stated} ZEC (an older link: not checked); your wallet shows the real amount`;
+  const note = version === 2 ? ' (the link was not edited after it was made)' : version === 1 ? ' (an older link: not checked)' : '';
+  return `the link says ${stated} ZEC${note}; your wallet shows the real amount`;
 }
 
 /**

@@ -42,8 +42,8 @@ https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<en
   `version || salt || U`), so anyone who re-posts the link can change them and nothing detects it.
 - **`v=2` (rev 3): they are bound.** Both envelopes are version `0x02` and their aad is
   `0x02 || salt || U || SHA-256(utf8("zcard v2 meta") || 0x00 || utf8(meta))`, where
-  `meta = "v=2&n=<n>&h=<h>[&a=<a>][&from=<from>]"`: the link's own encoding of those keys, in link order, absent keys
-  left out (`packages/seal` `linkMeta`). Editing, adding or removing any of them makes the AEAD fail, which the claim
+  `meta = "v=2&n=<n>&h=<h>[&a=<a>][&from=<from>]"`: the link's own encoding of those keys, always in this fixed order
+  whatever order the link uses (the parser accepts any order), absent keys left out (`packages/seal` `linkMeta`). Editing, adding or removing any of them makes the AEAD fail, which the claim
   page reports as "sealed to a different account, or the link was changed after it was made" (one bit: the two cannot
   be told apart). `s` itself is not bound: dropping the sender envelope only drops the reclaim copy. A `v=2` link must
   carry only `0x02` envelopes and a `v=1` link only `0x01` ones; the parser refuses a mix.
@@ -52,7 +52,8 @@ https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<en
 - **Display rule (both versions).** Before the card opens, the claim page shows `a` and `from` only as "the link says
   …". After it opens, it scans the card and shows the on-chain balance as the amount, with a warning if it holds less
   than `a` or nothing. Where it cannot read the chain (mainnet, or no light-wallet server) it says what the amount rests
-  on (the `v=2` binding, or nothing for `v=1`) and that the wallet shows the real amount.
+  on, still as "the link says …" (a fresh `v=2` link can state any amount; the binding only shows it was not edited),
+  and that the wallet shows the real amount.
   - `h` is used only as the wallet's scan start. A wrong `h` can make a wallet miss or slowly find the funding note
     (rescan from an earlier height fixes it); it can never move or lose money, because the key decides the address.
   - `a` and `from` are display only. The claim page shows the on-chain amount after unsealing and must not copy `a`,
