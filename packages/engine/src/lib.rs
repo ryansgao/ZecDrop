@@ -277,6 +277,15 @@ pub struct CardScan {
     /// Value of unspent notes in the (sealed) Orchard pool. Found, reported, never swept here:
     /// Orchard value can only leave through the NU6.3 turnstile, which this engine does not build.
     orchard_value: u64,
+    /// Value of the card's notes (either pool) that were received and then spent within the scan:
+    /// tells "already claimed" apart from "nothing has arrived yet" when the balance is 0.
+    spent_zats: u64,
+    /// Height of the last block that spent one of the card's notes.
+    last_spent_height: Option<u32>,
+    /// The transactions that spent the card's notes, oldest first.
+    spent_by: Vec<SpentBy>,
+    /// Unix time of the tip block, when the scan streamed it (not when the card is born after the tip).
+    tip_time: Option<u32>,
     tree: Tree,
 }
 
@@ -297,6 +306,16 @@ pub struct Summary {
     pub spendable_notes: usize,
     /// Orchard-pool value found on the card; this engine does not sweep it.
     pub unsupported_orchard_zats: u64,
+    /// Value received by the card and spent again since its birthday (0 = nothing ever left it).
+    pub spent_zats: u64,
+    /// Height of the last block that spent one of the card's notes (`None` = none did).
+    pub last_spent_height: Option<u32>,
+    /// The mined transactions that spent the card's notes, oldest first: lets a page that broadcast a
+    /// sweep tell its own transaction from someone else's without a transaction lookup.
+    pub spent_by: Vec<SpentBy>,
+    /// Unix time of the server's tip block, when the scan read it; lets the page tell a stale
+    /// server from an empty card. `None` when the card's birthday is past the tip.
+    pub tip_time: Option<u32>,
     pub min_confirmations: u32,
     /// Blocks until the newest unconfirmed note becomes spendable (0 = none waiting).
     pub blocks_to_wait: u32,
@@ -308,6 +327,15 @@ pub struct Summary {
     /// new card's own claim fee reserve. `None` when that would be at or below the ZIP 317
     /// marginal fee (the next claimant's wallet would treat it as dust).
     pub pass_on_face_zats: Option<u64>,
+}
+
+/// A mined transaction that spent notes of the card.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpentBy {
+    /// Display (big-endian) hex, as [`Sweep::txid`].
+    pub txid: String,
+    pub height: u32,
 }
 
 /// A built (and possibly broadcast) sweep.
@@ -354,6 +382,10 @@ pub async fn scan<C: LightClient>(
         tip,
         ironwood: BTreeMap::new(),
         orchard_value: 0,
+        spent_zats: 0,
+        last_spent_height: None,
+        spent_by: vec![],
+        tip_time: None,
         tree: Tree::new(MemoryShardStore::empty(), MAX_CHECKPOINTS),
     };
     if birthday > tip {
@@ -384,12 +416,19 @@ pub async fn scan<C: LightClient>(
     let ufvk = scan.usk.to_unified_full_viewing_key();
     let keys = ScanningKeys::from_account_ufvks([(0u32, ufvk)]);
     let mut spend_ids = SpendIdentifiers::<u32>::empty();
-    let mut ironwood = BTreeMap::new();
+    let mut ironwood: BTreeMap<[u8; 32], OwnedNote> = BTreeMap::new();
     let mut orchard: BTreeMap<[u8; 32], u64> = BTreeMap::new();
     let mut last_report = 0u32;
+    let mut spent_zats = 0u64;
+    let mut last_spent_height = None;
+    let mut spent_by: Vec<SpentBy> = vec![];
+    let mut tip_time = None;
 
     let mut on_block = |block: CompactBlock| -> Result<()> {
         let height = block.height as u32;
+        if height == tip {
+            tip_time = Some(block.time);
+        }
         let scanned = scan_block::<_, u32, _, std::convert::Infallible>(
             &params,
             block,
@@ -400,11 +439,21 @@ pub async fn scan<C: LightClient>(
         .map_err(|e| Error::Scan(e.to_string()))?;
 
         for tx in scanned.transactions() {
+            let mut spent_here = 0u64;
             for s in tx.ironwood_spends() {
-                ironwood.remove(&s.nf().to_bytes());
+                if let Some(n) = ironwood.remove(&s.nf().to_bytes()) {
+                    spent_here += n.note.value().inner();
+                }
             }
             for s in tx.orchard_spends() {
-                orchard.remove(&s.nf().to_bytes());
+                if let Some(v) = orchard.remove(&s.nf().to_bytes()) {
+                    spent_here += v;
+                }
+            }
+            if spent_here > 0 {
+                spent_zats += spent_here;
+                last_spent_height = Some(height);
+                spent_by.push(SpentBy { txid: tx.txid().to_string(), height });
             }
             for o in tx.ironwood_outputs() {
                 if let Some(nf) = o.nf() {
@@ -448,6 +497,10 @@ pub async fn scan<C: LightClient>(
 
     scan.ironwood = ironwood;
     scan.orchard_value = orchard.values().sum();
+    scan.spent_zats = spent_zats;
+    scan.last_spent_height = last_spent_height;
+    scan.spent_by = spent_by;
+    scan.tip_time = tip_time;
     scan.tree = tree;
     progress(Progress::Scanned { tip, notes: scan.ironwood.len() });
     Ok(scan)
@@ -539,9 +592,7 @@ impl CardScan {
     }
 
     fn anchor_height(&self, min_confirmations: u32) -> Option<u32> {
-        // A note mined at height h has tip - h + 1 confirmations.
-        let h = (self.tip + 1).checked_sub(min_confirmations.max(1))?;
-        (h + 1 >= self.birthday).then_some(h)
+        anchor_for(self.tip, self.birthday, min_confirmations)
     }
 
     fn spendable(&self, min_confirmations: u32) -> Vec<&OwnedNote> {
@@ -584,9 +635,7 @@ impl CardScan {
             .filter(|n| !spendable.iter().any(|s| s.position == n.position))
             .map(|n| n.height)
             .max();
-        let blocks_to_wait = newest_pending
-            .map(|h| (h + min_confirmations.max(1)).saturating_sub(self.tip + 1))
-            .unwrap_or(0);
+        let blocks_to_wait = newest_pending.map(|h| blocks_until_spendable(self.tip, h, min_confirmations)).unwrap_or(0);
         Ok(Summary {
             network: zcard::network_name(self.network()),
             birthday: self.birthday,
@@ -597,6 +646,10 @@ impl CardScan {
             notes: self.ironwood.len(),
             spendable_notes: spendable.len(),
             unsupported_orchard_zats: self.orchard_value,
+            spent_zats: self.spent_zats,
+            last_spent_height: self.last_spent_height,
+            spent_by: self.spent_by.clone(),
+            tip_time: self.tip_time,
             min_confirmations: min_confirmations.max(1),
             blocks_to_wait,
             fee_zats: if sweep > 0 { fee } else { 0 },
@@ -698,6 +751,19 @@ impl CardScan {
             raw_hex: hex::encode(raw),
         })
     }
+}
+
+/// The anchor (tree checkpoint) height a sweep with `min_confirmations` uses at `tip`: the newest
+/// block whose notes have that many confirmations, or `None` when no block since `birthday` does.
+/// A note mined at height h has tip - h + 1 confirmations; 0 counts as 1.
+fn anchor_for(tip: u32, birthday: u32, min_confirmations: u32) -> Option<u32> {
+    let h = (tip + 1).checked_sub(min_confirmations.max(1))?;
+    (h + 1 >= birthday).then_some(h)
+}
+
+/// Blocks until a note mined at `height` has `min_confirmations` at a tip of `tip` (0 = now).
+fn blocks_until_spendable(tip: u32, height: u32, min_confirmations: u32) -> u32 {
+    (height + min_confirmations.max(1)).saturating_sub(tip + 1)
 }
 
 fn build_config(ironwood_anchor: orchard::Anchor) -> BuildConfig {
@@ -849,6 +915,29 @@ mod tests {
         let want = ironwood_recipient(&params, &ua).unwrap();
         assert_eq!(fvk.address_at(0u32, zip32::Scope::External), want);
         assert!(card_from_link("https://gift.zodl.com/#v=1&key=nope&height=1").is_err());
+    }
+
+    #[test]
+    fn confirmations_arithmetic() {
+        // Notes at tip-2 and tip-12, 10 confirmations wanted: the older one is spendable, the newer waits 7 blocks.
+        let tip = 1_000;
+        let a = anchor_for(tip, 900, 10).unwrap();
+        assert_eq!(a, tip - 9);
+        assert!(tip - 12 <= a && tip - 2 > a);
+        assert_eq!(blocks_until_spendable(tip, tip - 2, 10), 7);
+        assert_eq!(blocks_until_spendable(tip, tip - 12, 10), 0);
+        // The boundary: a note at the anchor has exactly 10 confirmations, one block later needs one more block.
+        assert_eq!(blocks_until_spendable(tip, a, 10), 0);
+        assert_eq!(blocks_until_spendable(tip, a + 1, 10), 1);
+        // A note in the tip block itself waits 9 more blocks.
+        assert_eq!(blocks_until_spendable(tip, tip, 10), 9);
+        // 0 confirmations count as 1: the tip block is the anchor.
+        assert_eq!(anchor_for(tip, 900, 0), Some(tip));
+        assert_eq!(blocks_until_spendable(tip, tip, 0), 0);
+        // Fewer than 10 blocks since the birthday: no anchor yet, so nothing is spendable.
+        assert_eq!(anchor_for(tip, tip - 5, 10), None);
+        assert_eq!(anchor_for(tip, tip - 8, 10), Some(tip - 9));
+        assert_eq!(anchor_for(5, 1, 10), None);
     }
 
     #[test]

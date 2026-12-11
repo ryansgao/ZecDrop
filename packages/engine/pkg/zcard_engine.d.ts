@@ -23,6 +23,12 @@ export interface Summary {
     birthday: number; tip: number;
     balanceZats: number; spendableZats: number; pendingZats: number;
     notes: number; spendableNotes: number; unsupportedOrchardZats: number;
+    /** Received and spent again since the birthday (0 = nothing ever left the card); the last block that spent. */
+    spentZats: number; lastSpentHeight: number | null;
+    /** The mined transactions that spent the card's notes (display-hex txid), oldest first. */
+    spentBy: { txid: string; height: number }[];
+    /** Unix time of the server's tip block; null when the card's birthday is past the tip. */
+    tipTime: number | null;
     minConfirmations: number; blocksToWait: number;
     feeZats: number; sweepZats: number;
     /** Face value of a new card made from this sweep; null when it would be dust. */

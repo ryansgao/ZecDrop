@@ -143,3 +143,50 @@ test('txStatus: mined height and confirmations; unknown transactions are unmined
     srv.close();
   }
 });
+
+test('scanCard over empty blocks: the tip block\'s time is reported (stale-server check), nothing spent, nothing held', async () => {
+  // Blocks 120-122 with no transactions, after a tree state at 119 with empty trees. Hashes are 32 equal bytes, so the
+  // display-order hex of the tree state and the internal byte order of prev_hash agree.
+  const hash = (h) => new Array(32).fill(h & 0xff);
+  const fieldBytes = (tag, b) => [...varint((tag << 3) | 2), ...varint(b.length), ...b];
+  const block = (h, time) => [
+    ...fieldVarint(2, h), ...fieldBytes(3, hash(h)), ...fieldBytes(4, hash(h - 1)), ...fieldVarint(5, time),
+    ...fieldBytes(8, []), // chain metadata: all three trees empty
+  ];
+  const srv = await fakeServer({
+    GetLatestBlock: grpcWebReply(fieldVarint(1, 122)),
+    GetLightdInfo: grpcWebReply([...fieldString(4, 'test'), ...fieldString(6, '77190ad9')]),
+    GetTreeState: grpcWebReply([...fieldString(1, 'regtest'), ...fieldVarint(2, 119), ...fieldString(3, Buffer.from(hash(119)).toString('hex'))]),
+    GetBlockRange: Buffer.concat([
+      frame(0x00, block(120, 1_765_000_000)),
+      frame(0x00, block(121, 1_765_000_025)),
+      frame(0x00, block(122, 1_765_000_050)),
+      frame(0x80, [...Buffer.from('grpc-status:0\r\n')]),
+    ]),
+  });
+  try {
+    const w = await scanCard(regtestCard.link, srv.url, null);
+    const s = w.summary(10);
+    assert.equal(s.tip, 122);
+    assert.equal(s.tipTime, 1_765_000_050);
+    assert.equal(s.balanceZats, 0);
+    assert.equal(s.spentZats, 0);
+    assert.equal(s.lastSpentHeight, null);
+    assert.deepEqual(s.spentBy, []);
+    w.free();
+  } finally {
+    srv.close();
+  }
+  // Born after the tip: no block is read, so no tip time (the page sees the birthday past the tip instead).
+  const ahead = await fakeServer({
+    GetLatestBlock: grpcWebReply(fieldVarint(1, 100)),
+    GetLightdInfo: grpcWebReply([...fieldString(4, 'test'), ...fieldString(6, '77190ad9')]),
+  });
+  try {
+    const s = (await scanCard(regtestCard.link, ahead.url, null)).summary(10);
+    assert.equal(s.tipTime, null);
+    assert.ok(s.birthday > s.tip);
+  } finally {
+    ahead.close();
+  }
+});

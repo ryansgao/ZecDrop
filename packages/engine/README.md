@@ -43,7 +43,8 @@ await init({ module_or_path: '/lib/engine/zcard_engine_bg.wasm' }); // or the by
 
 checkAddress('t', 'utest1…');                         // throws "recipient: …" unless it can take the sweep
 const w = await scanCard(link, endpoint, onProgress);  // endpoint = gRPC-web base URL
-w.summary(10);   // { balanceZats, spendableZats, pendingZats, blocksToWait, feeZats, sweepZats, passOnFaceZats, … }
+w.summary(10);   // { balanceZats, spendableZats, pendingZats, blocksToWait, feeZats, sweepZats, passOnFaceZats,
+                 //   spentZats, lastSpentHeight, spentBy: [{ txid, height }], tipTime, … }
 const next = w.passOnCard(10);                         // CardInfo of a fresh card (show/store next.link first!)
 const tx = w.buildSweep(next.address /* or a UA */, 10, onProgress); // proves: CPU heavy, run in a Worker
 await broadcast(endpoint, tx.rawHex);
