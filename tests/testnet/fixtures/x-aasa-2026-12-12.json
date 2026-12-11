@@ -1,0 +1,1912 @@
+{
+ "applinks": {
+  "apps": [],
+  "details": [
+   {
+    "appIDs": [
+     "YV88822DH9.com.twitter.dogfood.internal",
+     "YV88822DH9.maccatalyst.com.twitter.dogfood.internal"
+    ],
+    "appID": "YV88822DH9.com.twitter.dogfood.internal",
+    "paths": [
+     "NOT /subscription",
+     "NOT /Subscription",
+     "NOT /SUBSCRIPTION",
+     "NOT /subscription/",
+     "NOT /subscription/*",
+     "NOT /i/jf/onboarding/web",
+     "NOT /i/jf/onboarding/web/*",
+     "NOT /about",
+     "/account/access",
+     "/account/confirm_email_reset",
+     "/account/login-token",
+     "NOT /account/*",
+     "NOT /adspolicy",
+     "NOT /api_rules",
+     "NOT /apirules",
+     "NOT /applications",
+     "NOT /apps",
+     "NOT /blog",
+     "NOT /bouncers/reset",
+     "NOT /download",
+     "NOT /downloads",
+     "NOT /faq",
+     "NOT /goodies",
+     "NOT /help/*",
+     "NOT /intent/sessions",
+     "NOT /i/commerce/merchants/*/privacy_policy",
+     "NOT /i/donate/*",
+     "/i/oauth2/authorize",
+     "NOT /i/oauth2/*",
+     "NOT /i/u",
+     "NOT /jobs",
+     "NOT /login/*",
+     "NOT /i/flow/login",
+     "NOT /i/jf/onboarding/account_recovery",
+     "NOT /i/jf/onboarding/account_recovery/*",
+     "NOT /logo",
+     "NOT /logout",
+     "NOT /newtwitter",
+     "NOT /oauth/*",
+     "NOT /privacy",
+     "NOT /*/privacy",
+     "NOT /pw_rst",
+     "NOT /rules",
+     "NOT /search-advanced",
+     "NOT /session/*",
+     "NOT /sessions/*",
+     "NOT /x/migrate",
+     "/settings/accessibility",
+     "/settings/account",
+     "/settings/devices",
+     "/settings/email_notifications",
+     "/settings/monetization",
+     "/settings/monetization/*",
+     "/settings/mute",
+     "/settings/notifications",
+     "/settings/password",
+     "/settings/personalization",
+     "/settings/professional_profile/profile_spotlight",
+     "/settings/professional_profile/profile_spotlight/shop",
+     "/settings/safety",
+     "/settings/superfollows",
+     "/settings/creator-subscriptions",
+     "/settings/your_twitter_data",
+     "NOT /settings/*",
+     "NOT /signup/*",
+     "NOT /terms",
+     "NOT /*/timelines/*",
+     "NOT /tos",
+     "NOT /*/tos",
+     "NOT /transparency",
+     "NOT /tweetbutton",
+     "NOT /unlock_account/*",
+     "NOT /user_spam_reports",
+     "NOT /users/email_available",
+     "NOT /users/phone_number_available",
+     "NOT /i/grok/topup/return",
+     "/*"
+    ],
+    "components": [
+     {
+      "/": "/i/premium_sign_up",
+      "?": {
+       "state": "?*"
+      },
+      "exclude": true,
+      "comment": "Grok OAuth callbacks and cancels (state) must finish in the browser"
+     },
+     {
+      "/": "/subscription",
+      "exclude": true,
+      "caseSensitive": false,
+      "comment": "x.com/subscription (ComPlat manage/paywall landing) must open on the web, not the X app"
+     },
+     {
+      "/": "/subscription/",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/subscription/*",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/i/jf/onboarding/web",
+      "exclude": true,
+      "comment": "sign-in must finish in the browser (like /i/flow/login): signed-out /settings/subscription and /subscription 307 here; Gmail/Google in-app browsers hand each redirect to iOS as a universal link, so this hop opened the X app"
+     },
+     {
+      "/": "/i/jf/onboarding/web/*",
+      "exclude": true
+     },
+     {
+      "/": "/about",
+      "exclude": true
+     },
+     {
+      "/": "/account/access"
+     },
+     {
+      "/": "/account/confirm_email_reset"
+     },
+     {
+      "/": "/account/login-token"
+     },
+     {
+      "/": "/account/*",
+      "exclude": true
+     },
+     {
+      "/": "/adspolicy",
+      "exclude": true
+     },
+     {
+      "/": "/api_rules",
+      "exclude": true
+     },
+     {
+      "/": "/apirules",
+      "exclude": true
+     },
+     {
+      "/": "/applications",
+      "exclude": true
+     },
+     {
+      "/": "/apps",
+      "exclude": true
+     },
+     {
+      "/": "/blog",
+      "exclude": true
+     },
+     {
+      "/": "/bouncers/reset",
+      "exclude": true
+     },
+     {
+      "/": "/download",
+      "exclude": true
+     },
+     {
+      "/": "/downloads",
+      "exclude": true
+     },
+     {
+      "/": "/faq",
+      "exclude": true
+     },
+     {
+      "/": "/goodies",
+      "exclude": true
+     },
+     {
+      "/": "/help/*",
+      "exclude": true
+     },
+     {
+      "/": "/intent/sessions",
+      "exclude": true
+     },
+     {
+      "/": "/i/commerce/merchants/*/privacy_policy",
+      "exclude": true
+     },
+     {
+      "/": "/i/donate/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/oauth2/authorize"
+     },
+     {
+      "/": "/i/oauth2/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/u",
+      "exclude": true
+     },
+     {
+      "/": "/jobs",
+      "exclude": true
+     },
+     {
+      "/": "/login/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/flow/login",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery/*",
+      "exclude": true
+     },
+     {
+      "/": "/logo",
+      "exclude": true
+     },
+     {
+      "/": "/logout",
+      "exclude": true
+     },
+     {
+      "/": "/newtwitter",
+      "exclude": true
+     },
+     {
+      "/": "/oauth/*",
+      "exclude": true
+     },
+     {
+      "/": "/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/*/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/pw_rst",
+      "exclude": true
+     },
+     {
+      "/": "/rules",
+      "exclude": true
+     },
+     {
+      "/": "/search-advanced",
+      "exclude": true
+     },
+     {
+      "/": "/session/*",
+      "exclude": true
+     },
+     {
+      "/": "/sessions/*",
+      "exclude": true
+     },
+     {
+      "/": "/x/migrate",
+      "exclude": true
+     },
+     {
+      "/": "/settings/accessibility"
+     },
+     {
+      "/": "/settings/account"
+     },
+     {
+      "/": "/settings/devices"
+     },
+     {
+      "/": "/settings/email_notifications"
+     },
+     {
+      "/": "/settings/monetization"
+     },
+     {
+      "/": "/settings/monetization/*"
+     },
+     {
+      "/": "/settings/mute"
+     },
+     {
+      "/": "/settings/notifications"
+     },
+     {
+      "/": "/settings/password"
+     },
+     {
+      "/": "/settings/personalization"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight/shop"
+     },
+     {
+      "/": "/settings/safety"
+     },
+     {
+      "/": "/settings/superfollows"
+     },
+     {
+      "/": "/settings/creator-subscriptions"
+     },
+     {
+      "/": "/settings/your_twitter_data"
+     },
+     {
+      "/": "/settings/*",
+      "exclude": true
+     },
+     {
+      "/": "/signup/*",
+      "exclude": true
+     },
+     {
+      "/": "/terms",
+      "exclude": true
+     },
+     {
+      "/": "/*/timelines/*",
+      "exclude": true
+     },
+     {
+      "/": "/tos",
+      "exclude": true
+     },
+     {
+      "/": "/*/tos",
+      "exclude": true
+     },
+     {
+      "/": "/transparency",
+      "exclude": true
+     },
+     {
+      "/": "/tweetbutton",
+      "exclude": true
+     },
+     {
+      "/": "/unlock_account/*",
+      "exclude": true
+     },
+     {
+      "/": "/user_spam_reports",
+      "exclude": true
+     },
+     {
+      "/": "/users/email_available",
+      "exclude": true
+     },
+     {
+      "/": "/users/phone_number_available",
+      "exclude": true
+     },
+     {
+      "/": "/i/grok/topup/return",
+      "exclude": true,
+      "comment": "X web credits top-up return must finish in the browser, not the X app"
+     },
+     {
+      "/": "/*"
+     }
+    ]
+   },
+   {
+    "appIDs": [
+     "N66CZ3Y3BX.com.twitter.twitter.beta.testflight"
+    ],
+    "appID": "N66CZ3Y3BX.com.twitter.twitter.beta.testflight",
+    "paths": [
+     "NOT /subscription",
+     "NOT /Subscription",
+     "NOT /SUBSCRIPTION",
+     "NOT /subscription/",
+     "NOT /subscription/*",
+     "NOT /i/jf/onboarding/web",
+     "NOT /i/jf/onboarding/web/*",
+     "NOT /about",
+     "/account/access",
+     "/account/confirm_email_reset",
+     "/account/login-token",
+     "NOT /account/*",
+     "NOT /adspolicy",
+     "NOT /api_rules",
+     "NOT /apirules",
+     "NOT /applications",
+     "NOT /apps",
+     "NOT /blog",
+     "NOT /bouncers/reset",
+     "NOT /download",
+     "NOT /downloads",
+     "NOT /faq",
+     "NOT /goodies",
+     "NOT /help/*",
+     "NOT /intent/sessions",
+     "NOT /i/commerce/merchants/*/privacy_policy",
+     "NOT /i/donate/*",
+     "NOT /i/oauth2/*",
+     "NOT /i/u",
+     "NOT /jobs",
+     "NOT /login/*",
+     "NOT /i/flow/login",
+     "NOT /i/jf/onboarding/account_recovery",
+     "NOT /i/jf/onboarding/account_recovery/*",
+     "NOT /logo",
+     "NOT /logout",
+     "NOT /newtwitter",
+     "NOT /oauth/*",
+     "NOT /privacy",
+     "NOT /*/privacy",
+     "NOT /pw_rst",
+     "NOT /rules",
+     "NOT /search-advanced",
+     "NOT /session/*",
+     "NOT /sessions/*",
+     "NOT /x/migrate",
+     "/settings/accessibility",
+     "/settings/account",
+     "/settings/devices",
+     "/settings/email_notifications",
+     "/settings/monetization",
+     "/settings/monetization/*",
+     "/settings/mute",
+     "/settings/notifications",
+     "/settings/password",
+     "/settings/personalization",
+     "/settings/professional_profile/profile_spotlight",
+     "/settings/professional_profile/profile_spotlight/shop",
+     "/settings/safety",
+     "/settings/superfollows",
+     "/settings/creator-subscriptions",
+     "/settings/your_twitter_data",
+     "NOT /settings/*",
+     "NOT /signup/*",
+     "NOT /terms",
+     "NOT /*/timelines/*",
+     "NOT /tos",
+     "NOT /*/tos",
+     "NOT /transparency",
+     "NOT /tweetbutton",
+     "NOT /unlock_account/*",
+     "NOT /user_spam_reports",
+     "NOT /users/email_available",
+     "NOT /users/phone_number_available",
+     "NOT /i/grok/topup/return",
+     "/*"
+    ],
+    "components": [
+     {
+      "/": "/i/premium_sign_up",
+      "?": {
+       "state": "?*"
+      },
+      "exclude": true,
+      "comment": "Grok OAuth callbacks and cancels (state) must finish in the browser"
+     },
+     {
+      "/": "/subscription",
+      "exclude": true,
+      "caseSensitive": false,
+      "comment": "x.com/subscription (ComPlat manage/paywall landing) must open on the web, not the X app"
+     },
+     {
+      "/": "/subscription/",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/subscription/*",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/i/jf/onboarding/web",
+      "exclude": true,
+      "comment": "sign-in must finish in the browser (like /i/flow/login): signed-out /settings/subscription and /subscription 307 here; Gmail/Google in-app browsers hand each redirect to iOS as a universal link, so this hop opened the X app"
+     },
+     {
+      "/": "/i/jf/onboarding/web/*",
+      "exclude": true
+     },
+     {
+      "/": "/about",
+      "exclude": true
+     },
+     {
+      "/": "/account/access"
+     },
+     {
+      "/": "/account/confirm_email_reset"
+     },
+     {
+      "/": "/account/login-token"
+     },
+     {
+      "/": "/account/*",
+      "exclude": true
+     },
+     {
+      "/": "/adspolicy",
+      "exclude": true
+     },
+     {
+      "/": "/api_rules",
+      "exclude": true
+     },
+     {
+      "/": "/apirules",
+      "exclude": true
+     },
+     {
+      "/": "/applications",
+      "exclude": true
+     },
+     {
+      "/": "/apps",
+      "exclude": true
+     },
+     {
+      "/": "/blog",
+      "exclude": true
+     },
+     {
+      "/": "/bouncers/reset",
+      "exclude": true
+     },
+     {
+      "/": "/download",
+      "exclude": true
+     },
+     {
+      "/": "/downloads",
+      "exclude": true
+     },
+     {
+      "/": "/faq",
+      "exclude": true
+     },
+     {
+      "/": "/goodies",
+      "exclude": true
+     },
+     {
+      "/": "/help/*",
+      "exclude": true
+     },
+     {
+      "/": "/intent/sessions",
+      "exclude": true
+     },
+     {
+      "/": "/i/commerce/merchants/*/privacy_policy",
+      "exclude": true
+     },
+     {
+      "/": "/i/donate/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/oauth2/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/u",
+      "exclude": true
+     },
+     {
+      "/": "/jobs",
+      "exclude": true
+     },
+     {
+      "/": "/login/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/flow/login",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery/*",
+      "exclude": true
+     },
+     {
+      "/": "/logo",
+      "exclude": true
+     },
+     {
+      "/": "/logout",
+      "exclude": true
+     },
+     {
+      "/": "/newtwitter",
+      "exclude": true
+     },
+     {
+      "/": "/oauth/*",
+      "exclude": true
+     },
+     {
+      "/": "/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/*/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/pw_rst",
+      "exclude": true
+     },
+     {
+      "/": "/rules",
+      "exclude": true
+     },
+     {
+      "/": "/search-advanced",
+      "exclude": true
+     },
+     {
+      "/": "/session/*",
+      "exclude": true
+     },
+     {
+      "/": "/sessions/*",
+      "exclude": true
+     },
+     {
+      "/": "/x/migrate",
+      "exclude": true
+     },
+     {
+      "/": "/settings/accessibility"
+     },
+     {
+      "/": "/settings/account"
+     },
+     {
+      "/": "/settings/devices"
+     },
+     {
+      "/": "/settings/email_notifications"
+     },
+     {
+      "/": "/settings/monetization"
+     },
+     {
+      "/": "/settings/monetization/*"
+     },
+     {
+      "/": "/settings/mute"
+     },
+     {
+      "/": "/settings/notifications"
+     },
+     {
+      "/": "/settings/password"
+     },
+     {
+      "/": "/settings/personalization"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight/shop"
+     },
+     {
+      "/": "/settings/safety"
+     },
+     {
+      "/": "/settings/superfollows"
+     },
+     {
+      "/": "/settings/creator-subscriptions"
+     },
+     {
+      "/": "/settings/your_twitter_data"
+     },
+     {
+      "/": "/settings/*",
+      "exclude": true
+     },
+     {
+      "/": "/signup/*",
+      "exclude": true
+     },
+     {
+      "/": "/terms",
+      "exclude": true
+     },
+     {
+      "/": "/*/timelines/*",
+      "exclude": true
+     },
+     {
+      "/": "/tos",
+      "exclude": true
+     },
+     {
+      "/": "/*/tos",
+      "exclude": true
+     },
+     {
+      "/": "/transparency",
+      "exclude": true
+     },
+     {
+      "/": "/tweetbutton",
+      "exclude": true
+     },
+     {
+      "/": "/unlock_account/*",
+      "exclude": true
+     },
+     {
+      "/": "/user_spam_reports",
+      "exclude": true
+     },
+     {
+      "/": "/users/email_available",
+      "exclude": true
+     },
+     {
+      "/": "/users/phone_number_available",
+      "exclude": true
+     },
+     {
+      "/": "/i/grok/topup/return",
+      "exclude": true,
+      "comment": "X web credits top-up return must finish in the browser, not the X app"
+     },
+     {
+      "/": "/*"
+     }
+    ]
+   },
+   {
+    "appIDs": [
+     "N66CZ3Y3BX.com.twitter.twitter.iap"
+    ],
+    "appID": "N66CZ3Y3BX.com.twitter.twitter.iap",
+    "paths": [
+     "NOT /subscription",
+     "NOT /Subscription",
+     "NOT /SUBSCRIPTION",
+     "NOT /subscription/",
+     "NOT /subscription/*",
+     "NOT /i/jf/onboarding/web",
+     "NOT /i/jf/onboarding/web/*",
+     "NOT /about",
+     "/account/access",
+     "/account/confirm_email_reset",
+     "/account/login-token",
+     "NOT /account/*",
+     "NOT /adspolicy",
+     "NOT /api_rules",
+     "NOT /apirules",
+     "NOT /applications",
+     "NOT /apps",
+     "NOT /blog",
+     "NOT /bouncers/reset",
+     "NOT /download",
+     "NOT /downloads",
+     "NOT /faq",
+     "NOT /goodies",
+     "NOT /help/*",
+     "NOT /intent/sessions",
+     "NOT /i/commerce/merchants/*/privacy_policy",
+     "NOT /i/donate/*",
+     "NOT /i/oauth2/*",
+     "NOT /i/u",
+     "NOT /jobs",
+     "NOT /login/*",
+     "NOT /i/flow/login",
+     "NOT /i/jf/onboarding/account_recovery",
+     "NOT /i/jf/onboarding/account_recovery/*",
+     "NOT /logo",
+     "NOT /logout",
+     "NOT /newtwitter",
+     "NOT /oauth/*",
+     "NOT /privacy",
+     "NOT /*/privacy",
+     "NOT /pw_rst",
+     "NOT /rules",
+     "NOT /search-advanced",
+     "NOT /session/*",
+     "NOT /sessions/*",
+     "NOT /x/migrate",
+     "/settings/accessibility",
+     "/settings/account",
+     "/settings/devices",
+     "/settings/email_notifications",
+     "/settings/monetization",
+     "/settings/monetization/*",
+     "/settings/mute",
+     "/settings/notifications",
+     "/settings/password",
+     "/settings/personalization",
+     "/settings/professional_profile/profile_spotlight",
+     "/settings/professional_profile/profile_spotlight/shop",
+     "/settings/safety",
+     "/settings/superfollows",
+     "/settings/creator-subscriptions",
+     "/settings/your_twitter_data",
+     "NOT /settings/*",
+     "NOT /signup/*",
+     "NOT /terms",
+     "NOT /*/timelines/*",
+     "NOT /tos",
+     "NOT /*/tos",
+     "NOT /transparency",
+     "NOT /tweetbutton",
+     "NOT /unlock_account/*",
+     "NOT /user_spam_reports",
+     "NOT /users/email_available",
+     "NOT /users/phone_number_available",
+     "NOT /i/grok/topup/return",
+     "/*"
+    ],
+    "components": [
+     {
+      "/": "/i/premium_sign_up",
+      "?": {
+       "state": "?*"
+      },
+      "exclude": true,
+      "comment": "Grok OAuth callbacks and cancels (state) must finish in the browser"
+     },
+     {
+      "/": "/subscription",
+      "exclude": true,
+      "caseSensitive": false,
+      "comment": "x.com/subscription (ComPlat manage/paywall landing) must open on the web, not the X app"
+     },
+     {
+      "/": "/subscription/",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/subscription/*",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/i/jf/onboarding/web",
+      "exclude": true,
+      "comment": "sign-in must finish in the browser (like /i/flow/login): signed-out /settings/subscription and /subscription 307 here; Gmail/Google in-app browsers hand each redirect to iOS as a universal link, so this hop opened the X app"
+     },
+     {
+      "/": "/i/jf/onboarding/web/*",
+      "exclude": true
+     },
+     {
+      "/": "/about",
+      "exclude": true
+     },
+     {
+      "/": "/account/access"
+     },
+     {
+      "/": "/account/confirm_email_reset"
+     },
+     {
+      "/": "/account/login-token"
+     },
+     {
+      "/": "/account/*",
+      "exclude": true
+     },
+     {
+      "/": "/adspolicy",
+      "exclude": true
+     },
+     {
+      "/": "/api_rules",
+      "exclude": true
+     },
+     {
+      "/": "/apirules",
+      "exclude": true
+     },
+     {
+      "/": "/applications",
+      "exclude": true
+     },
+     {
+      "/": "/apps",
+      "exclude": true
+     },
+     {
+      "/": "/blog",
+      "exclude": true
+     },
+     {
+      "/": "/bouncers/reset",
+      "exclude": true
+     },
+     {
+      "/": "/download",
+      "exclude": true
+     },
+     {
+      "/": "/downloads",
+      "exclude": true
+     },
+     {
+      "/": "/faq",
+      "exclude": true
+     },
+     {
+      "/": "/goodies",
+      "exclude": true
+     },
+     {
+      "/": "/help/*",
+      "exclude": true
+     },
+     {
+      "/": "/intent/sessions",
+      "exclude": true
+     },
+     {
+      "/": "/i/commerce/merchants/*/privacy_policy",
+      "exclude": true
+     },
+     {
+      "/": "/i/donate/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/oauth2/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/u",
+      "exclude": true
+     },
+     {
+      "/": "/jobs",
+      "exclude": true
+     },
+     {
+      "/": "/login/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/flow/login",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery/*",
+      "exclude": true
+     },
+     {
+      "/": "/logo",
+      "exclude": true
+     },
+     {
+      "/": "/logout",
+      "exclude": true
+     },
+     {
+      "/": "/newtwitter",
+      "exclude": true
+     },
+     {
+      "/": "/oauth/*",
+      "exclude": true
+     },
+     {
+      "/": "/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/*/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/pw_rst",
+      "exclude": true
+     },
+     {
+      "/": "/rules",
+      "exclude": true
+     },
+     {
+      "/": "/search-advanced",
+      "exclude": true
+     },
+     {
+      "/": "/session/*",
+      "exclude": true
+     },
+     {
+      "/": "/sessions/*",
+      "exclude": true
+     },
+     {
+      "/": "/x/migrate",
+      "exclude": true
+     },
+     {
+      "/": "/settings/accessibility"
+     },
+     {
+      "/": "/settings/account"
+     },
+     {
+      "/": "/settings/devices"
+     },
+     {
+      "/": "/settings/email_notifications"
+     },
+     {
+      "/": "/settings/monetization"
+     },
+     {
+      "/": "/settings/monetization/*"
+     },
+     {
+      "/": "/settings/mute"
+     },
+     {
+      "/": "/settings/notifications"
+     },
+     {
+      "/": "/settings/password"
+     },
+     {
+      "/": "/settings/personalization"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight/shop"
+     },
+     {
+      "/": "/settings/safety"
+     },
+     {
+      "/": "/settings/superfollows"
+     },
+     {
+      "/": "/settings/creator-subscriptions"
+     },
+     {
+      "/": "/settings/your_twitter_data"
+     },
+     {
+      "/": "/settings/*",
+      "exclude": true
+     },
+     {
+      "/": "/signup/*",
+      "exclude": true
+     },
+     {
+      "/": "/terms",
+      "exclude": true
+     },
+     {
+      "/": "/*/timelines/*",
+      "exclude": true
+     },
+     {
+      "/": "/tos",
+      "exclude": true
+     },
+     {
+      "/": "/*/tos",
+      "exclude": true
+     },
+     {
+      "/": "/transparency",
+      "exclude": true
+     },
+     {
+      "/": "/tweetbutton",
+      "exclude": true
+     },
+     {
+      "/": "/unlock_account/*",
+      "exclude": true
+     },
+     {
+      "/": "/user_spam_reports",
+      "exclude": true
+     },
+     {
+      "/": "/users/email_available",
+      "exclude": true
+     },
+     {
+      "/": "/users/phone_number_available",
+      "exclude": true
+     },
+     {
+      "/": "/i/grok/topup/return",
+      "exclude": true,
+      "comment": "X web credits top-up return must finish in the browser, not the X app"
+     },
+     {
+      "/": "/*"
+     }
+    ]
+   },
+   {
+    "appIDs": [
+     "N66CZ3Y3BX.com.twitter.twttr"
+    ],
+    "appID": "N66CZ3Y3BX.com.twitter.twttr",
+    "paths": [
+     "NOT /subscription",
+     "NOT /Subscription",
+     "NOT /SUBSCRIPTION",
+     "NOT /subscription/",
+     "NOT /subscription/*",
+     "NOT /i/jf/onboarding/web",
+     "NOT /i/jf/onboarding/web/*",
+     "NOT /about",
+     "/account/access",
+     "/account/confirm_email_reset",
+     "/account/login-token",
+     "NOT /account/*",
+     "NOT /adspolicy",
+     "NOT /api_rules",
+     "NOT /apirules",
+     "NOT /applications",
+     "NOT /apps",
+     "NOT /blog",
+     "NOT /bouncers/reset",
+     "NOT /download",
+     "NOT /downloads",
+     "NOT /faq",
+     "NOT /goodies",
+     "NOT /help/*",
+     "NOT /intent/sessions",
+     "NOT /i/commerce/merchants/*/privacy_policy",
+     "NOT /i/donate/*",
+     "NOT /i/oauth2/*",
+     "NOT /i/u",
+     "NOT /jobs",
+     "NOT /login/*",
+     "NOT /i/flow/login",
+     "NOT /i/jf/onboarding/account_recovery",
+     "NOT /i/jf/onboarding/account_recovery/*",
+     "NOT /logo",
+     "NOT /logout",
+     "NOT /newtwitter",
+     "NOT /oauth/*",
+     "NOT /privacy",
+     "NOT /*/privacy",
+     "NOT /pw_rst",
+     "NOT /rules",
+     "NOT /search-advanced",
+     "NOT /session/*",
+     "NOT /sessions/*",
+     "NOT /x/migrate",
+     "/settings/accessibility",
+     "/settings/account",
+     "/settings/devices",
+     "/settings/email_notifications",
+     "/settings/monetization",
+     "/settings/monetization/*",
+     "/settings/mute",
+     "/settings/notifications",
+     "/settings/password",
+     "/settings/personalization",
+     "/settings/professional_profile/profile_spotlight",
+     "/settings/professional_profile/profile_spotlight/shop",
+     "/settings/safety",
+     "/settings/superfollows",
+     "/settings/creator-subscriptions",
+     "/settings/your_twitter_data",
+     "NOT /settings/*",
+     "NOT /signup/*",
+     "NOT /terms",
+     "NOT /*/timelines/*",
+     "NOT /tos",
+     "NOT /*/tos",
+     "NOT /transparency",
+     "NOT /tweetbutton",
+     "NOT /unlock_account/*",
+     "NOT /user_spam_reports",
+     "NOT /users/email_available",
+     "NOT /users/phone_number_available",
+     "NOT /i/grok/topup/return",
+     "/*"
+    ],
+    "components": [
+     {
+      "/": "/i/premium_sign_up",
+      "?": {
+       "state": "?*"
+      },
+      "exclude": true,
+      "comment": "Grok OAuth callbacks and cancels (state) must finish in the browser"
+     },
+     {
+      "/": "/subscription",
+      "exclude": true,
+      "caseSensitive": false,
+      "comment": "x.com/subscription (ComPlat manage/paywall landing) must open on the web, not the X app"
+     },
+     {
+      "/": "/subscription/",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/subscription/*",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/i/jf/onboarding/web",
+      "exclude": true,
+      "comment": "sign-in must finish in the browser (like /i/flow/login): signed-out /settings/subscription and /subscription 307 here; Gmail/Google in-app browsers hand each redirect to iOS as a universal link, so this hop opened the X app"
+     },
+     {
+      "/": "/i/jf/onboarding/web/*",
+      "exclude": true
+     },
+     {
+      "/": "/about",
+      "exclude": true
+     },
+     {
+      "/": "/account/access"
+     },
+     {
+      "/": "/account/confirm_email_reset"
+     },
+     {
+      "/": "/account/login-token"
+     },
+     {
+      "/": "/account/*",
+      "exclude": true
+     },
+     {
+      "/": "/adspolicy",
+      "exclude": true
+     },
+     {
+      "/": "/api_rules",
+      "exclude": true
+     },
+     {
+      "/": "/apirules",
+      "exclude": true
+     },
+     {
+      "/": "/applications",
+      "exclude": true
+     },
+     {
+      "/": "/apps",
+      "exclude": true
+     },
+     {
+      "/": "/blog",
+      "exclude": true
+     },
+     {
+      "/": "/bouncers/reset",
+      "exclude": true
+     },
+     {
+      "/": "/download",
+      "exclude": true
+     },
+     {
+      "/": "/downloads",
+      "exclude": true
+     },
+     {
+      "/": "/faq",
+      "exclude": true
+     },
+     {
+      "/": "/goodies",
+      "exclude": true
+     },
+     {
+      "/": "/help/*",
+      "exclude": true
+     },
+     {
+      "/": "/intent/sessions",
+      "exclude": true
+     },
+     {
+      "/": "/i/commerce/merchants/*/privacy_policy",
+      "exclude": true
+     },
+     {
+      "/": "/i/donate/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/oauth2/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/u",
+      "exclude": true
+     },
+     {
+      "/": "/jobs",
+      "exclude": true
+     },
+     {
+      "/": "/login/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/flow/login",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery/*",
+      "exclude": true
+     },
+     {
+      "/": "/logo",
+      "exclude": true
+     },
+     {
+      "/": "/logout",
+      "exclude": true
+     },
+     {
+      "/": "/newtwitter",
+      "exclude": true
+     },
+     {
+      "/": "/oauth/*",
+      "exclude": true
+     },
+     {
+      "/": "/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/*/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/pw_rst",
+      "exclude": true
+     },
+     {
+      "/": "/rules",
+      "exclude": true
+     },
+     {
+      "/": "/search-advanced",
+      "exclude": true
+     },
+     {
+      "/": "/session/*",
+      "exclude": true
+     },
+     {
+      "/": "/sessions/*",
+      "exclude": true
+     },
+     {
+      "/": "/x/migrate",
+      "exclude": true
+     },
+     {
+      "/": "/settings/accessibility"
+     },
+     {
+      "/": "/settings/account"
+     },
+     {
+      "/": "/settings/devices"
+     },
+     {
+      "/": "/settings/email_notifications"
+     },
+     {
+      "/": "/settings/monetization"
+     },
+     {
+      "/": "/settings/monetization/*"
+     },
+     {
+      "/": "/settings/mute"
+     },
+     {
+      "/": "/settings/notifications"
+     },
+     {
+      "/": "/settings/password"
+     },
+     {
+      "/": "/settings/personalization"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight/shop"
+     },
+     {
+      "/": "/settings/safety"
+     },
+     {
+      "/": "/settings/superfollows"
+     },
+     {
+      "/": "/settings/creator-subscriptions"
+     },
+     {
+      "/": "/settings/your_twitter_data"
+     },
+     {
+      "/": "/settings/*",
+      "exclude": true
+     },
+     {
+      "/": "/signup/*",
+      "exclude": true
+     },
+     {
+      "/": "/terms",
+      "exclude": true
+     },
+     {
+      "/": "/*/timelines/*",
+      "exclude": true
+     },
+     {
+      "/": "/tos",
+      "exclude": true
+     },
+     {
+      "/": "/*/tos",
+      "exclude": true
+     },
+     {
+      "/": "/transparency",
+      "exclude": true
+     },
+     {
+      "/": "/tweetbutton",
+      "exclude": true
+     },
+     {
+      "/": "/unlock_account/*",
+      "exclude": true
+     },
+     {
+      "/": "/user_spam_reports",
+      "exclude": true
+     },
+     {
+      "/": "/users/email_available",
+      "exclude": true
+     },
+     {
+      "/": "/users/phone_number_available",
+      "exclude": true
+     },
+     {
+      "/": "/i/grok/topup/return",
+      "exclude": true,
+      "comment": "X web credits top-up return must finish in the browser, not the X app"
+     },
+     {
+      "/": "/*"
+     }
+    ]
+   },
+   {
+    "appIDs": [
+     "8248RGMF2D.com.atebits.Tweetie2",
+     "8248RGMF2D.maccatalyst.com.atebits.Tweetie2"
+    ],
+    "appID": "8248RGMF2D.com.atebits.Tweetie2",
+    "paths": [
+     "NOT /subscription",
+     "NOT /Subscription",
+     "NOT /SUBSCRIPTION",
+     "NOT /subscription/",
+     "NOT /subscription/*",
+     "NOT /i/jf/onboarding/web",
+     "NOT /i/jf/onboarding/web/*",
+     "NOT /about",
+     "/account/access",
+     "/account/confirm_email_reset",
+     "/account/login-token",
+     "NOT /account/*",
+     "NOT /adspolicy",
+     "NOT /api_rules",
+     "NOT /apirules",
+     "NOT /applications",
+     "NOT /apps",
+     "NOT /blog",
+     "NOT /bouncers/reset",
+     "NOT /download",
+     "NOT /downloads",
+     "NOT /faq",
+     "NOT /goodies",
+     "NOT /help/*",
+     "NOT /intent/sessions",
+     "NOT /i/commerce/merchants/*/privacy_policy",
+     "NOT /i/donate/*",
+     "NOT /i/oauth2/*",
+     "NOT /i/u",
+     "NOT /jobs",
+     "NOT /login/*",
+     "NOT /i/flow/login",
+     "NOT /i/jf/onboarding/account_recovery",
+     "NOT /i/jf/onboarding/account_recovery/*",
+     "NOT /logo",
+     "NOT /logout",
+     "NOT /newtwitter",
+     "NOT /oauth/*",
+     "NOT /privacy",
+     "NOT /*/privacy",
+     "NOT /pw_rst",
+     "NOT /rules",
+     "NOT /search-advanced",
+     "NOT /session/*",
+     "NOT /sessions/*",
+     "NOT /x/migrate",
+     "/settings/accessibility",
+     "/settings/account",
+     "/settings/devices",
+     "/settings/email_notifications",
+     "/settings/monetization",
+     "/settings/monetization/*",
+     "/settings/mute",
+     "/settings/notifications",
+     "/settings/password",
+     "/settings/personalization",
+     "/settings/professional_profile/profile_spotlight",
+     "/settings/professional_profile/profile_spotlight/shop",
+     "/settings/safety",
+     "/settings/superfollows",
+     "/settings/creator-subscriptions",
+     "/settings/your_twitter_data",
+     "NOT /settings/*",
+     "NOT /signup/*",
+     "NOT /terms",
+     "NOT /*/timelines/*",
+     "NOT /tos",
+     "NOT /*/tos",
+     "NOT /transparency",
+     "NOT /tweetbutton",
+     "NOT /unlock_account/*",
+     "NOT /user_spam_reports",
+     "NOT /users/email_available",
+     "NOT /users/phone_number_available",
+     "NOT /i/grok/topup/return",
+     "/*"
+    ],
+    "components": [
+     {
+      "/": "/i/premium_sign_up",
+      "?": {
+       "state": "?*"
+      },
+      "exclude": true,
+      "comment": "Grok OAuth callbacks and cancels (state) must finish in the browser"
+     },
+     {
+      "/": "/subscription",
+      "exclude": true,
+      "caseSensitive": false,
+      "comment": "x.com/subscription (ComPlat manage/paywall landing) must open on the web, not the X app"
+     },
+     {
+      "/": "/subscription/",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/subscription/*",
+      "exclude": true,
+      "caseSensitive": false
+     },
+     {
+      "/": "/i/jf/onboarding/web",
+      "exclude": true,
+      "comment": "sign-in must finish in the browser (like /i/flow/login): signed-out /settings/subscription and /subscription 307 here; Gmail/Google in-app browsers hand each redirect to iOS as a universal link, so this hop opened the X app"
+     },
+     {
+      "/": "/i/jf/onboarding/web/*",
+      "exclude": true
+     },
+     {
+      "/": "/about",
+      "exclude": true
+     },
+     {
+      "/": "/account/access"
+     },
+     {
+      "/": "/account/confirm_email_reset"
+     },
+     {
+      "/": "/account/login-token"
+     },
+     {
+      "/": "/account/*",
+      "exclude": true
+     },
+     {
+      "/": "/adspolicy",
+      "exclude": true
+     },
+     {
+      "/": "/api_rules",
+      "exclude": true
+     },
+     {
+      "/": "/apirules",
+      "exclude": true
+     },
+     {
+      "/": "/applications",
+      "exclude": true
+     },
+     {
+      "/": "/apps",
+      "exclude": true
+     },
+     {
+      "/": "/blog",
+      "exclude": true
+     },
+     {
+      "/": "/bouncers/reset",
+      "exclude": true
+     },
+     {
+      "/": "/download",
+      "exclude": true
+     },
+     {
+      "/": "/downloads",
+      "exclude": true
+     },
+     {
+      "/": "/faq",
+      "exclude": true
+     },
+     {
+      "/": "/goodies",
+      "exclude": true
+     },
+     {
+      "/": "/help/*",
+      "exclude": true
+     },
+     {
+      "/": "/intent/sessions",
+      "exclude": true
+     },
+     {
+      "/": "/i/commerce/merchants/*/privacy_policy",
+      "exclude": true
+     },
+     {
+      "/": "/i/donate/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/oauth2/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/u",
+      "exclude": true
+     },
+     {
+      "/": "/jobs",
+      "exclude": true
+     },
+     {
+      "/": "/login/*",
+      "exclude": true
+     },
+     {
+      "/": "/i/flow/login",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery",
+      "exclude": true
+     },
+     {
+      "/": "/i/jf/onboarding/account_recovery/*",
+      "exclude": true
+     },
+     {
+      "/": "/logo",
+      "exclude": true
+     },
+     {
+      "/": "/logout",
+      "exclude": true
+     },
+     {
+      "/": "/newtwitter",
+      "exclude": true
+     },
+     {
+      "/": "/oauth/*",
+      "exclude": true
+     },
+     {
+      "/": "/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/*/privacy",
+      "exclude": true
+     },
+     {
+      "/": "/pw_rst",
+      "exclude": true
+     },
+     {
+      "/": "/rules",
+      "exclude": true
+     },
+     {
+      "/": "/search-advanced",
+      "exclude": true
+     },
+     {
+      "/": "/session/*",
+      "exclude": true
+     },
+     {
+      "/": "/sessions/*",
+      "exclude": true
+     },
+     {
+      "/": "/x/migrate",
+      "exclude": true
+     },
+     {
+      "/": "/settings/accessibility"
+     },
+     {
+      "/": "/settings/account"
+     },
+     {
+      "/": "/settings/devices"
+     },
+     {
+      "/": "/settings/email_notifications"
+     },
+     {
+      "/": "/settings/monetization"
+     },
+     {
+      "/": "/settings/monetization/*"
+     },
+     {
+      "/": "/settings/mute"
+     },
+     {
+      "/": "/settings/notifications"
+     },
+     {
+      "/": "/settings/password"
+     },
+     {
+      "/": "/settings/personalization"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight"
+     },
+     {
+      "/": "/settings/professional_profile/profile_spotlight/shop"
+     },
+     {
+      "/": "/settings/safety"
+     },
+     {
+      "/": "/settings/superfollows"
+     },
+     {
+      "/": "/settings/creator-subscriptions"
+     },
+     {
+      "/": "/settings/your_twitter_data"
+     },
+     {
+      "/": "/settings/*",
+      "exclude": true
+     },
+     {
+      "/": "/signup/*",
+      "exclude": true
+     },
+     {
+      "/": "/terms",
+      "exclude": true
+     },
+     {
+      "/": "/*/timelines/*",
+      "exclude": true
+     },
+     {
+      "/": "/tos",
+      "exclude": true
+     },
+     {
+      "/": "/*/tos",
+      "exclude": true
+     },
+     {
+      "/": "/transparency",
+      "exclude": true
+     },
+     {
+      "/": "/tweetbutton",
+      "exclude": true
+     },
+     {
+      "/": "/unlock_account/*",
+      "exclude": true
+     },
+     {
+      "/": "/user_spam_reports",
+      "exclude": true
+     },
+     {
+      "/": "/users/email_available",
+      "exclude": true
+     },
+     {
+      "/": "/users/phone_number_available",
+      "exclude": true
+     },
+     {
+      "/": "/i/grok/topup/return",
+      "exclude": true,
+      "comment": "X web credits top-up return must finish in the browser, not the X app"
+     },
+     {
+      "/": "/*"
+     }
+    ]
+   }
+  ]
+ },
+ "webcredentials": {
+  "apps": [
+   "YV88822DH9.com.twitter.dogfood.internal",
+   "YV88822DH9.maccatalyst.com.twitter.dogfood.internal",
+   "N66CZ3Y3BX.com.twitter.twitter.beta.testflight",
+   "N66CZ3Y3BX.com.twitter.twitter.iap",
+   "8248RGMF2D.com.atebits.Tweetie2",
+   "8248RGMF2D.maccatalyst.com.atebits.Tweetie2",
+   "N66CZ3Y3BX.com.twitter.twttr",
+   "YV88822DH9.com.x.chat.dogfood.internal",
+   "8248RGMF2D.com.x.chat.beta.testflight",
+   "8248RGMF2D.com.x.xchat"
+  ]
+ },
+ "appclips": {
+  "apps": [
+   "8248RGMF2D.com.atebits.Tweetie2.XLivenessAppClip"
+  ]
+ }
+}

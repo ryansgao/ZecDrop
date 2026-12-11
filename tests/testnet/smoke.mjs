@@ -10,6 +10,11 @@
 //                            services/attestor/README.md, "Operator attestations"): an edited copy must be refused after
 //                            the key release, the real link must open, the Amount row must read the card's balance.
 //
+//   3. x-app-oauth.mjs      a NOTICE, not a check of our site (BACKLOG B4): reads x.com's apple-app-site-association and
+//                            says when a production X iOS app claims /i/oauth2/authorize (Sign in with X from a browser
+//                            then opens the X app). A failed fetch is no failure: it is logged as "unchecked", and only a
+//                            week of unchecked runs in a row becomes a notice.
+//
 // Money: this funds nothing and sweeps nothing. The smoke card is one card, funded once (0.0101 TAZ), reopened every run;
 // opening only reads its balance. Each run costs two NEAR testnet claims (gas, paid by the relayer account). Do not sweep
 // the smoke card; if it ever is, the Amount check fails loudly ("still holds").
@@ -17,12 +22,14 @@
 // testnet and its MPC signer, the public light-wallet server, X's OAuth, the API host); a deploy is followed by the same
 // run by hand.
 //
-// Exit 0: every check passed. Exit 3: a check failed (last stdout line: {"failed":[...]}). Exit 1: this script crashed.
-// --log appends one JSON line per run.
+// Exit 0: every check passed. Exit 3: a check failed. Exit 1: this script crashed. Notices never change the exit code.
+// Last stdout line: {"ok", "failed": [...], "notices": [...], "xapp": "claimed|clear|unchecked", "secs"}.
+// --log appends one JSON line per run. --x-aasa-url overrides x.com's file (tests only).
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AASA_URL, checkXAppOAuth, xAppNotices } from './x-app-oauth.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const arg = (name, def) => {
@@ -72,6 +79,10 @@ for (const k of ['signin', 'open']) {
   failed.push(...(bad.length ? bad : rec[k].code !== 0 ? [`${k}: exit ${rec[k].code}`] : []));
 }
 rec.ok = failed.length === 0;
+rec.xapp = await checkXAppOAuth({ url: arg('--x-aasa-url', AASA_URL) });
+const previousLog = logFile && existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+const notices = xAppNotices(rec.xapp, previousLog);
 if (logFile) appendFileSync(logFile, JSON.stringify(rec) + '\n');
-console.log(JSON.stringify({ ok: rec.ok, failed, secs: { signin: rec.signin.secs, open: rec.open.secs } }));
+const secs = { signin: rec.signin.secs, open: rec.open.secs };
+console.log(JSON.stringify({ ok: rec.ok, failed, notices, xapp: rec.xapp.state, secs }));
 process.exit(rec.ok ? 0 : 3);
