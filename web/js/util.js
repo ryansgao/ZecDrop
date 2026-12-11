@@ -328,6 +328,35 @@ export function relayerErrorText(code, { status, retryAfterS } = {}) {
   return `The key network request failed (${safe}). Try again in a minute.`;
 }
 
+/** Shown once a key release runs well past its usual 7-10 s (claim.js getKey): a slow MPC answer can take a minute or more. */
+export const KEY_STILL_WAITING = 'Still waiting for the key network. It can take a minute or more; keep this page open. ' +
+  'The card stays sealed and safe while you wait.';
+
+/**
+ * A failed POST /api/near/claim whose key may still arrive: 'timeout' (the relayer stopped waiting, near_timeout, or the
+ * edge cut the request, a bare 504) or 'dropped' (no HTTP status: this browser's connection dropped while it waited,
+ * e.g. the phone locked or the visitor switched apps). Anything else is null: a plain relayer error.
+ */
+export function keyWaitKind(err) {
+  if (!err?.status) return 'dropped';
+  if (err.message === 'near_timeout' || (err.status === 504 && err.message === 'HTTP 504')) return 'timeout';
+  return null;
+}
+
+/**
+ * The message for a key release that may still arrive (keyWaitKind). `canRetry`: the page kept this sign-in and shows
+ * "Try again", which asks for the same release again (the relayer re-reads it: no new sign-in); false once that sign-in
+ * has run out.
+ */
+export function keyWaitText(kind, canRetry) {
+  const what = kind === 'dropped'
+    ? 'The connection dropped while waiting for the key network.'
+    : 'The key network is taking longer than usual to answer.';
+  return `${what} The card stays sealed and safe. ` + (canRetry
+    ? 'Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.'
+    : 'Sign in again to retry, and keep this page open while it works.');
+}
+
 /** The unsealed card link the send page hands out in "Send by message" mode: Zodl's gift.zodl.com form only. */
 export function isGiftLink(link) {
   return typeof link === 'string' && /^https:\/\/gift\.zodl\.com\/#v=1&key=z[a-z0-9]+&height=[0-9]+(&|$)/.test(link);

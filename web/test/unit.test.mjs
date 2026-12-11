@@ -12,6 +12,7 @@ import {
   dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
+import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
   assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
@@ -396,6 +397,29 @@ test('relayer unreachable or edge-only answers: the claim service, not the key n
   assert.equal(relayerErrorText('near_timeout', { status: 504 }), relayerErrorText('near_timeout'));
   // 4xx without a code is still shown as a sanitised code.
   assert.equal(relayerErrorText('HTTP 404', { status: 404 }), 'The key network request failed (HTTP 404). Try again in a minute.');
+});
+
+test('a key that may still arrive: timeout and dropped connection are told apart from relayer errors, in plain words', () => {
+  // fetch's own TypeError has no status (Chrome "Failed to fetch", Safari "Load failed", Firefox "NetworkError when…").
+  for (const m of ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.']) {
+    assert.equal(keyWaitKind(new TypeError(m)), 'dropped', m);
+  }
+  assert.equal(keyWaitKind(Object.assign(new Error('near_timeout'), { status: 504 })), 'timeout');
+  assert.equal(keyWaitKind(Object.assign(new Error('HTTP 504'), { status: 504 })), 'timeout', "the edge's bare 504");
+  for (const [m, status] of [['daily_cap_reached', 429], ['ckd_failed', 502], ['HTTP 502', 502], ['attestation_expired', 401]]) {
+    assert.equal(keyWaitKind(Object.assign(new Error(m), { status })), null, m);
+  }
+  for (const kind of ['timeout', 'dropped']) {
+    for (const canRetry of [true, false]) {
+      const t = keyWaitText(kind, canRetry);
+      assert.match(t, /The card stays sealed and safe\./);
+      assert.match(t, canRetry ? /Tap Try again/ : /Sign in again to retry/);
+      assert.ok(!/_|\(|Failed to fetch|Load failed/.test(t), t);
+    }
+  }
+  assert.match(keyWaitText('dropped', true), /^The connection dropped while waiting for the key network\./);
+  assert.match(keyWaitText('timeout', true), /^The key network is taking longer than usual to answer\./);
+  assert.match(KEY_STILL_WAITING, /^Still waiting for the key network\. It can take a minute or more; keep this page open\./);
 });
 
 test('dev server: /api/near/* goes to the relayer, its mock gate + MPK reach /api/config, /js/dev-flag.js says true', async () => {

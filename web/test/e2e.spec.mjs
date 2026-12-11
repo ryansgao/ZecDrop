@@ -789,7 +789,7 @@ test('relayer errors are shown in plain words, and the sign-in can be retried', 
   await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Try again.');
   fail = 'near_timeout';
   await claim.locator('#mock-go').click();
-  await expect(claim.locator('#claim-error')).toContainText('took too long');
+  await expect(claim.locator('#claim-error')).toContainText('taking longer than usual'); // and Try again is offered (wait.spec.mjs)
   fail = null;
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
@@ -818,10 +818,12 @@ test('relayer limits and outages: the per-card hour with its real wait, the serv
   await expect(err).toHaveText("Could not open the card: This site's claim service is not answering right now. Try again in a few minutes; the card stays sealed and safe.");
   fail = 'offline';
   await claim.locator('#mock-go').click();
-  await expect(err).toHaveText("Could not open the card: Could not reach this site's claim service. Check your connection, then try again in a minute; the card stays sealed and safe.");
+  // No answer at all: the key may still arrive, so the sign-in is kept for Try again (wait.spec.mjs).
+  await expect(err).toHaveText('Could not open the card: The connection dropped while waiting for the key network. The card stays sealed and safe. Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.');
   fail = 'edge_timeout';
   await claim.locator('#mock-go').click();
-  await expect(err).toHaveText('Could not open the card: The key network took too long to answer. The card stays sealed and safe; try again.');
+  // The edge's bare 504 is the same wait as near_timeout.
+  await expect(err).toHaveText('Could not open the card: The key network is taking longer than usual to answer. The card stays sealed and safe. Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.');
   fail = null;
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });

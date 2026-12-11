@@ -20,6 +20,7 @@ import {
   amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, claimHereLink, errorLine, fromCheckedText, fromClaimText, inXViewer, isIOS, normXId,
   oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, relayerErrorText, safariLink, senderCheckedNote, toHex, zatsToZec,
 } from './util.js';
+import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -204,6 +205,7 @@ function showClaimError(e) {
   openStagesEnd(false);
   setText('claim-error', typeof e === 'string' ? e : `Could not open the card: ${errorLine(e)}`);
   show('claim-error', true);
+  show('retry-key', !!state.retry);
   for (const id of ['signin-btn', 'mock-go', 'signout-btn']) $(id).disabled = false;
 }
 
@@ -241,43 +243,101 @@ function appKeyFromStash(stash, kn) {
   return { kind: 'x25519', pk: stash.pk, sk, wipe: () => sk.fill(0) };
 }
 
-/** POST /api/near/claim; relayer error codes become plain sentences (util.js relayerErrorText). */
+/**
+ * POST /api/near/claim; relayer error codes become plain sentences (util.js relayerErrorText). A timeout or a dropped
+ * connection is not the key network failing: its key may still arrive, so the error carries `wait` (util.js keyWaitKind)
+ * and the caller can keep the sign-in for "Try again" (keepForRetry).
+ */
 async function relayerClaim(body) {
   try {
     return await postJSON('/api/near/claim', body);
   } catch (e) {
-    // No status: fetch itself failed (offline, connection dropped), so no service answered.
-    throw new Error(relayerErrorText(e.message, { status: e.status ?? 0, retryAfterS: e.body?.retry_after_s }));
+    // A key that may still arrive (timeout, or no answer at all) keeps the sign-in for Try again (keyWaitKind); every
+    // other failure is a relayer or edge answer in words, with its real wait.
+    const wait = keyWaitKind(e);
+    const text = wait ? keyWaitText(wait, false) : relayerErrorText(e.message, { status: e.status ?? 0, retryAfterS: e.body?.retry_after_s });
+    throw Object.assign(new Error(text), { wait });
   }
 }
 
+/** The key release usually takes 7-10 s (C1); past this the page says it is still working. */
+const KEY_SLOW_MS = 15_000;
+
 /** d for an attested identity, as 48-byte G1 hex, from the card's key network. Checked against MPK before it is used. */
 async function getKey(att, app, kn) {
-  if (kn.kind === 'near') {
-    openStage('key');
-    progress('');
-    warmUp();
-    const resp = await relayerClaim({ identity: att.identity, expiry: att.expiry, attestation: att.attestation, app_public_key: app.pk });
-    const d = ckdUnmask(resp, app.a);
-    // e(d, G2) == e(Q, MPK): the answer is the key for THIS identity under the pinned master key, whoever relayed it.
-    if (!ckdCheckKey(d, identityPoint(att.identity, kn.hashToG1), kn.mpk)) {
-      throw new Error('The key network answered with a key that does not belong to this card, so nothing was opened. Try again later.');
-    }
-    return d;
-  }
   openStage('key');
-  warmUp();
   progress('');
-  let released;
+  warmUp();
+  // A slow MPC answer can take a minute or more (the relayer waits up to ~80 s): without this line the page looks hung.
+  // Set per call, so the sender's second key release (the reclaim copy) gets its own.
+  const slow = setTimeout(() => progress(KEY_STILL_WAITING), KEY_SLOW_MS);
   try {
-    released = await postJSON('/api/keyservice/release', {
-      identity: att.identity, attestation: att.attestation, app_pk: app.pk, expiry: att.expiry,
-    });
-  } catch (e) {
-    throw new Error(relayerErrorText(e.message)); // the key service answers with the relayer's codes
+    if (kn.kind === 'near') {
+      const resp = await relayerClaim({ identity: att.identity, expiry: att.expiry, attestation: att.attestation, app_public_key: app.pk });
+      const d = ckdUnmask(resp, app.a);
+      // e(d, G2) == e(Q, MPK): the answer is the key for THIS identity under the pinned master key, whoever relayed it.
+      if (!ckdCheckKey(d, identityPoint(att.identity, kn.hashToG1), kn.mpk)) {
+        throw new Error('The key network answered with a key that does not belong to this card, so nothing was opened. Try again later.');
+      }
+      return d;
+    }
+    let released;
+    try {
+      released = await postJSON('/api/keyservice/release', {
+        identity: att.identity, attestation: att.attestation, app_pk: app.pk, expiry: att.expiry,
+      });
+    } catch (e) {
+      throw new Error(relayerErrorText(e.message)); // the key service answers with the relayer's codes
+    }
+    return toHex(openWithAppKey(released.encrypted_d, app.sk));
+  } finally {
+    clearTimeout(slow);
+    if ($('progress').textContent === KEY_STILL_WAITING) progress('');
   }
-  return toHex(openWithAppKey(released.encrypted_d, app.sk));
 }
+
+// ---- "Try again" after a key release that may still arrive (a late key) ----
+// The relayer stopped waiting, or the connection dropped. The claim's transaction may land later, and the relayer
+// answers a repeat of the same request from it (services/relayer server.js repeat). So the page keeps the one-time app
+// key and attestation while the attestation still has time left, and "Try again" re-sends the identical request: no new
+// sign-in, quota or gas. Any new sign-in drops the kept key; so does running out of time.
+
+/** Room the relayer needs before the attestation's expiry (its 5 s margin, plus the round trip). */
+const RETRY_MARGIN_MS = 15_000;
+// state.retry while a key is kept: { app, wait, run, timer }. Kept on `state`, as showClaimError can run before this point.
+
+/** Wipe the kept app key, if any, and hide "Try again". */
+function dropRetry() {
+  if (!state.retry) return;
+  clearTimeout(state.retry.timer);
+  state.retry.app.wipe();
+  state.retry = null;
+  show('retry-key', false);
+}
+
+/**
+ * For an error from openOne: if its key may still arrive and the attestation (expiry, seconds) has time left, keep the
+ * app key for "Try again" (`run` resumes the claim with it) and return the error to show; otherwise return `e`.
+ */
+function keepForRetry(e, app, expiry, run) {
+  const left = expiry * 1000 - Date.now() - RETRY_MARGIN_MS;
+  if (!e?.wait || left <= 0) return e;
+  dropRetry();
+  state.retry = { app, wait: e.wait, run, timer: setTimeout(retryExpired, left) };
+  return new Error(keyWaitText(e.wait, true));
+}
+
+/** The kept attestation ran out before "Try again": say to sign in again instead. */
+function retryExpired() {
+  const { wait } = state.retry;
+  dropRetry();
+  if (!isOpened() && !$('claim-error').hidden) setText('claim-error', `Could not open the card: ${keyWaitText(wait, false)}`);
+}
+
+/** The kept app key is wiped after use, unless that use failed the same way and kept it again. */
+const wipeUnlessKept = (app) => {
+  if (app && state.retry?.app !== app) app.wipe();
+};
 
 /**
  * One envelope: d for an attested identity, then open. Returns the secret, or null when this envelope is sealed to
@@ -571,22 +631,33 @@ async function watchConfirmations(txid, endpoint, kind) {
 
 // ---- mock sign-in: token "mock:<id>" (attestor mock mode) ----
 
-async function mockClaim(xId) {
+async function mockClaim(xId, resume = null) {
   const n = state.link.network;
-  const kn = await cardKeyNetwork();
-  const app = newAppKey(kn); // one-time key; d comes back encrypted to it
+  if (!resume) dropRetry();
+  const kn = resume?.kn ?? (await cardKeyNetwork());
+  const app = resume?.app ?? newAppKey(kn); // one-time key; d comes back encrypted to it
   try {
-    for (const { role, env } of envelopes()) {
-      openStage('signin');
-      const salt = toHex(envelopeSalt(env));
-      const att = await postJSON('/api/attestor/attest', {
-        x_access_token: `mock:${xId}`, x_id: xId, salt, network: n, app_pk: app.pk,
-      });
-      const secret = await openOne(env, xId, att, app, kn);
+    const list = envelopes();
+    for (let i = resume?.i ?? 0; i < list.length; i++) {
+      const { role, env } = list[i];
+      let att = i === resume?.i ? resume.att : null;
+      if (!att) {
+        openStage('signin');
+        const salt = toHex(envelopeSalt(env));
+        att = await postJSON('/api/attestor/attest', {
+          x_access_token: `mock:${xId}`, x_id: xId, salt, network: n, app_pk: app.pk,
+        });
+      }
+      let secret;
+      try {
+        secret = await openOne(env, xId, att, app, kn);
+      } catch (e) {
+        throw keepForRetry(e, app, att.expiry, () => mockClaim(xId, { kn, app, i, att }));
+      }
       if (secret) return unsealed(secret, xId, role);
     }
   } finally {
-    app.wipe();
+    wipeUnlessKept(app);
   }
   if ($('ostep-key').dataset.state === 'active') openStage('open');
   showClaimError(cannotOpenText(xId));
@@ -623,6 +694,7 @@ function signedOut() {
 }
 
 async function sessionClaim() {
+  dropRetry();
   for (const id of ['session-open', 'signout-btn', 'signin-btn']) $(id).disabled = true;
   show('claim-error', false);
   openStage('signin');
@@ -653,7 +725,7 @@ async function sessionClaim() {
     if (!xId || !Number.isSafeInteger(r.expiry) || !Array.isArray(r.attestations)) throw new Error('the sign-in checker gave an incomplete answer');
     await openAttested(xId, r.expiry, list.map((_, i) => r.attestations[i] ?? null), app, kn, true);
   } finally {
-    app?.wipe();
+    wipeUnlessKept(app);
     $('session-open').disabled = false;
     $('signout-btn').disabled = false;
   }
@@ -674,17 +746,28 @@ function sessionErrorText(e) {
  * Open the card with attestations for `xId` (one per envelope, in envelopes() order; null = none). Recipient first, then
  * the sender's reclaim copy: on NEAR each try is one transaction, so stop at the first that opens.
  */
-async function openAttested(xId, expiry, atts, app, kn, fromSession = false) {
+async function openAttested(xId, expiry, atts, app, kn, fromSession = false, from = 0) {
   const list = envelopes();
-  for (let i = 0; i < list.length; i++) {
+  for (let i = from; i < list.length; i++) {
     const a = atts[i];
     if (!a?.identity || !a?.attestation) continue;
-    const secret = await openOne(list[i].env, xId, { identity: a.identity, attestation: a.attestation, expiry }, app, kn);
+    let secret;
+    try {
+      secret = await openOne(list[i].env, xId, { identity: a.identity, attestation: a.attestation, expiry }, app, kn);
+    } catch (e) {
+      // "Try again" resumes at this envelope with the same key and attestations (the same request to the relayer).
+      throw keepForRetry(e, app, expiry, () => openAttested(xId, expiry, atts, app, kn, fromSession, i));
+    }
     if (secret) return unsealed(secret, xId, list[i].role);
   }
   // The key network did its part; this account's key just does not open this card. Fail the last step, not the key step.
   if ($('ostep-key').dataset.state === 'active') openStage('open');
   showClaimError(cannotOpenText(xId) + (fromSession ? ' If you have another X account, sign in with that one below.' : ''));
+  if (fromSession) {
+    // As sessionClaim's ending does; needed here too when this was reached through "Try again", where that does not run.
+    show('session-open', false);
+    show('signin', true);
+  }
 }
 
 $('session-open').addEventListener('click', () => sessionClaim().catch(showClaimError));
@@ -736,6 +819,7 @@ function takeKeptCard() {
 }
 
 async function startOAuth() {
+  dropRetry();
   const kn = keyNetwork(state.link.network, config); // throws for a network with no key network (mainnet)
   if (attestorUp === false) {
     // Down when last checked: check again, and either way ask for a fresh tap (no jump to X after async work).
@@ -770,7 +854,7 @@ async function finishOAuth({ stash, params }) {
     const atts = envelopes().map((_, i) => ({ identity: params.get(`i${i}`), attestation: params.get(`a${i}`) }));
     await openAttested(xId, expiry, atts, app, kn);
   } finally {
-    app.wipe();
+    wipeUnlessKept(app);
   }
 }
 
@@ -802,6 +886,23 @@ $('mock-go').addEventListener('click', () => {
   mockClaim(xId)
     .catch(showClaimError)
     .finally(() => ($('mock-go').disabled = false));
+});
+
+$('retry-key').addEventListener('click', () => {
+  const r = state.retry;
+  if (!r) return;
+  clearTimeout(r.timer);
+  state.retry = null; // the run owns the key now; it is kept again only if this try ends the same way
+  show('retry-key', false);
+  show('claim-error', false);
+  const busy = ['signin-btn', 'mock-go', 'session-open', 'signout-btn'];
+  for (const id of busy) $(id).disabled = true;
+  r.run()
+    .catch(showClaimError)
+    .finally(() => {
+      wipeUnlessKept(r.app);
+      for (const id of busy) $(id).disabled = false;
+    });
 });
 
 $('send-start').addEventListener('click', () => {

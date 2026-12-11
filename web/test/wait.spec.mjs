@@ -1,0 +1,338 @@
+// The wait for the card's key (claim page, testnet path through /api/near/claim), end to end: a slow key release says
+// it is still working; a timeout or a dropped connection keeps the sign-in, and "Try again" re-sends the identical
+// request (the relayer re-reads its transaction, so a late key is used); the session path, the X sign-in return, a reload
+// mid-wait and the sender's reclaim copy. The last tests start a second dev stack in slow-MPC mode (DEV_MPC_DELAY_MS) to
+// run the long wait through the real relayer, and time the amount read from the chain against the usable card.
+// Helpers are copies of the ones in e2e.spec.mjs (a spec file cannot import another without running its tests).
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { expect, test } from '@playwright/test';
+
+const STILL_WAITING = 'Still waiting for the key network. It can take a minute or more; keep this page open. The card stays sealed and safe while you wait.';
+const TRY_AGAIN = 'Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.';
+
+/** Fails the test on any CSP violation, page error, or request that leaves our origin. */
+function guard(page, origin) {
+  const problems = [];
+  page.on('console', (m) => {
+    if (/Content Security Policy|Refused to/i.test(m.text())) problems.push(`console: ${m.text()}`);
+  });
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  page.on('request', (r) => {
+    const u = r.url();
+    if (!u.startsWith(origin + '/') && !u.startsWith('data:') && !u.startsWith('blob:')) problems.push(`off-origin request: ${u}`);
+  });
+  return problems;
+}
+
+/** Makes a testnet card for X id `to` with reclaim id 5678 on /s; returns its sealed link. */
+async function makeCard(page, { to = '1234', from = '5678' } = {}) {
+  await page.goto(`/s#to=${to}&a=0.05&from=${from}`);
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#from-confirm').check();
+  await page.locator('#make').click();
+  await page.locator('#result[data-ready="1"]:visible, #form-error:visible').first().waitFor({ timeout: 30_000 });
+  await expect(page.locator('#result')).toBeVisible();
+  return page.locator('#sealed').inputValue();
+}
+
+async function signIn(page, xId) {
+  await page.locator('#signin-btn').click();
+  await page.locator('#mock-id').fill(xId);
+  await page.locator('#mock-go').click();
+}
+
+/** Records every POST body sent to /api/near/claim and answers it as `plan()` says: 'abort', 'timeout', a delay, or pass. */
+async function claimRoute(page, plan) {
+  const bodies = [];
+  await page.route('**/api/near/claim', async (route) => {
+    bodies.push(route.request().postData());
+    const what = await plan(bodies.length);
+    if (what === 'abort') return route.abort('failed');
+    if (what === 'timeout') return route.fulfill({ status: 504, json: { error: 'near_timeout', tx: 'LateTx' } });
+    return route.continue().catch(() => {}); // a request the page dropped (reload) cannot be continued
+  });
+  return bodies;
+}
+
+/** Records the paths of every /api/ request a page makes. */
+function apiCalls(page) {
+  const calls = [];
+  page.on('request', (r) => {
+    const p = new URL(r.url()).pathname;
+    if (p.startsWith('/api/')) calls.push(p);
+  });
+  return calls;
+}
+
+test.beforeEach(async ({ context, baseURL }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+});
+
+test('a slow key release: past 15 s the page says it is still working (keep the page open), then the card opens', async ({ page, baseURL }) => {
+  const sealed = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.clock.install(); // time runs normally; fastForward jumps it, so the test does not wait 15 s
+  let release;
+  const held = new Promise((r) => (release = r));
+  const bodies = await claimRoute(claim, () => held);
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect.poll(() => bodies.length).toBe(1);
+  await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'active');
+  await claim.clock.fastForward(13_000);
+  await expect(claim.locator('#progress')).toBeHidden();
+  await claim.clock.fastForward(3_000);
+  await expect(claim.locator('#progress')).toHaveText(STILL_WAITING);
+  await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'active');
+  await expect(claim.locator('#mock-go')).toBeDisabled(); // no second claim while this one is pending
+  release();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#progress')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+test('the connection drops while waiting: said in plain words, the key step failed, and Try again re-sends the same request', async ({ page, baseURL }) => {
+  const sealed = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  let plan = 'abort';
+  const bodies = await claimRoute(claim, () => plan);
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#claim-error')).toHaveText(
+    `Could not open the card: The connection dropped while waiting for the key network. The card stays sealed and safe. ${TRY_AGAIN}`,
+    { timeout: 30_000 },
+  );
+  await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
+  await expect(claim.locator('#retry-key')).toBeVisible();
+  // Then the relayer times out on the retry: the same offer, with the timeout's words.
+  plan = 'timeout';
+  await claim.locator('#retry-key').click();
+  await expect(claim.locator('#claim-error')).toHaveText(
+    `Could not open the card: The key network is taking longer than usual to answer. The card stays sealed and safe. ${TRY_AGAIN}`,
+  );
+  await expect(claim.locator('#retry-key')).toBeVisible();
+  plan = 'pass';
+  await claim.locator('#retry-key').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#retry-key')).toBeHidden();
+  await expect(claim.locator('#claim-error')).toBeHidden();
+  expect(bodies).toHaveLength(3);
+  expect(new Set(bodies).size).toBe(1); // byte-identical: the same app key and attestation, so the relayer can re-read it
+  expect(calls.filter((p) => p === '/api/attestor/attest')).toHaveLength(1); // no new sign-in
+  expect(problems).toEqual([]);
+});
+
+test('after a timeout a new sign-in drops the kept key: a fresh request, and Try again is gone', async ({ page, baseURL }) => {
+  const sealed = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  let plan = 'timeout';
+  const bodies = await claimRoute(claim, () => plan);
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#retry-key')).toBeVisible({ timeout: 30_000 });
+  plan = 'pass';
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#retry-key')).toBeHidden();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(bodies).toHaveLength(2);
+  expect(JSON.parse(bodies[1]).app_public_key).not.toBe(JSON.parse(bodies[0]).app_public_key);
+  expect(problems).toEqual([]);
+});
+
+test('returning visitor: a key release that times out keeps the sign-in; Try again opens the card, Open stays usable', async ({ page, baseURL }) => {
+  const first = await makeCard(page);
+  const second = await makeCard(page);
+  const claim = await page.context().newPage();
+  await claim.goto(first);
+  await signIn(claim, '1234'); // leaves a sign-in session on this browser
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  const again = await page.context().newPage();
+  const problems = guard(again, baseURL);
+  const calls = apiCalls(again);
+  let release;
+  const held = new Promise((r) => (release = r));
+  const bodies = await claimRoute(again, (n) => (n === 1 ? held.then(() => 'timeout') : 'pass'));
+  await again.goto(second);
+  await again.locator('#session-open').click();
+  await expect.poll(() => bodies.length).toBe(1);
+  await expect(again.locator('#session-open')).toBeDisabled(); // pending: no second tap
+  release();
+  await expect(again.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 30_000 });
+  await expect(again.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
+  await expect(again.locator('#retry-key')).toBeVisible();
+  await expect(again.locator('#session-open')).toBeVisible();
+  await expect(again.locator('#session-open')).toBeEnabled();
+  await again.locator('#retry-key').click();
+  await expect(again.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(bodies).toHaveLength(2);
+  expect(bodies[1]).toBe(bodies[0]);
+  expect(calls.filter((p) => p === '/api/attestor/session/attest')).toHaveLength(1);
+  expect(problems).toEqual([]);
+});
+
+test('X sign-in return: a timed-out key release offers Try again, which re-sends the same request and opens the card', async ({ page, context, baseURL }) => {
+  const sealed = await makeCard(page);
+  const frag = sealed.split('#')[1];
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto('/s');
+  // What the attestor's OAuth callback returns for X account 1234, and the stash the sign-in button leaves.
+  const ret = await claim.evaluate(async (frag) => {
+    const seal = await import('/lib/seal.browser.js');
+    const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const link = seal.parseSealedLink(`#${frag}`);
+    const app = seal.ckdAppKey();
+    const params = new URLSearchParams({ x_id: '1234' });
+    const envs = [link.recipient, link.sender].filter(Boolean);
+    for (let i = 0; i < envs.length; i++) {
+      const r = await fetch('/api/attestor/attest', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ x_access_token: 'mock:1234', x_id: '1234', salt: hex(seal.envelopeSalt(envs[i])), network: 't', app_pk: app.appPkHex }),
+      });
+      const att = await r.json();
+      if (i === 0) params.set('expiry', String(att.expiry));
+      params.set(`i${i}`, att.identity);
+      params.set(`a${i}`, att.attestation);
+    }
+    sessionStorage.setItem('zcard-claim-pending', JSON.stringify({ frag, kind: 'ckd', a: app.aHex, pk: app.appPkHex }));
+    return params.toString();
+  }, frag);
+  let plan = 'timeout';
+  const bodies = await claimRoute(claim, () => plan);
+  await claim.goto(`/c#${ret}`);
+  await expect(claim.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toContainText(TRY_AGAIN);
+  expect(new URL(claim.url()).hash).toBe(`#${frag}`); // the attestations are still gone from the address bar
+  plan = 'pass';
+  await claim.locator('#retry-key').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  expect(bodies).toEqual([bodies[0], bodies[0]]);
+  expect(problems).toEqual([]);
+});
+
+test('reload while the key is on its way: the card opens afterwards with Open the card', async ({ page, baseURL }) => {
+  const sealed = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  let release;
+  const held = new Promise((r) => (release = r));
+  const bodies = await claimRoute(claim, (n) => (n === 1 ? held : 'pass'));
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect.poll(() => bodies.length).toBe(1);
+  await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'active');
+  await claim.reload();
+  release();
+  await expect(claim.locator('#session-open')).toHaveText('Open the card as X account #1234');
+  await expect(claim.locator('#open-steps')).toBeHidden();
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
+test("sender's reclaim copy: a timeout on the first (recipient) key release says so, not can't open; Try again carries on to the sender's copy", async ({ page, baseURL }) => {
+  const sealed = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  let plan = 'timeout';
+  const bodies = await claimRoute(claim, () => plan);
+  await claim.goto(sealed);
+  await signIn(claim, '5678');
+  await expect(claim.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).not.toContainText("can't open");
+  plan = 'pass';
+  await claim.locator('#retry-key').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#opened-as')).toContainText('#5678, the sender');
+  // The recipient copy's request again (same body), then the sender copy's own.
+  expect(bodies).toHaveLength(3);
+  expect(bodies[1]).toBe(bodies[0]);
+  expect(JSON.parse(bodies[2]).identity).not.toBe(JSON.parse(bodies[0]).identity);
+  expect(problems).toEqual([]);
+});
+
+test('the amount read never holds up the card: with the chain read hanging, the card opens and its link copies', async ({ page, baseURL }) => {
+  const sealed = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  const chain = [];
+  await claim.route('**/api/lightwalletd/**', (route) => chain.push(route)); // never answered
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect.poll(() => chain.length).toBeGreaterThan(0); // the scan started, after the card key was known
+  await expect(claim.locator('#amount-note')).toHaveText(/^the link says 0\.05 ZEC; (checking|Connecting to) the Zcash network…$/);
+  await claim.locator('#copy-gift').click();
+  expect(await claim.evaluate(() => navigator.clipboard.readText())).toMatch(/^https:\/\/gift\.zodl\.com\/#/);
+  await expect(claim.locator('#ostep-open')).toHaveAttribute('data-state', 'done');
+  for (const r of chain) await r.abort('failed').catch(() => {});
+  await expect(claim.locator('#amount-note')).toContainText('could not read the Zcash network just now');
+  expect(problems).toEqual([]);
+});
+
+// ---- a second dev stack in slow-MPC mode: the long wait through the real relayer ----
+
+test.describe('slow key network (dev stack with DEV_MPC_DELAY_MS)', () => {
+  let child;
+  let origin;
+  const logs = [];
+  test.beforeAll(async () => {
+    child = spawn(process.execPath, [fileURLToPath(new URL('../dev-server.mjs', import.meta.url))], {
+      env: { ...process.env, WEB_PORT: '0', ATTESTOR_PORT: '0', KEYSERVICE_PORT: '0', RELAYER_PORT: '0', DEV_MPC_DELAY_MS: '6000', DEV_MPC_TIMEOUT_MS: '4000' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    origin = await new Promise((resolve, reject) => {
+      let buf = '';
+      child.stdout.on('data', (d) => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 1);
+          const m = /^web dev server\s+(http:\/\/\S+)/.exec(line);
+          if (m) resolve(m[1]);
+          if (line.startsWith('{')) logs.push(JSON.parse(line));
+        }
+      });
+      child.on('exit', (code) => reject(new Error(`slow dev stack exited (${code})`)));
+    });
+  });
+  test.afterAll(() => child?.kill());
+
+  test('the MPC answers after the relayer gave up: still-waiting line, then Try again gets the late key with no second transaction', async ({ page, context }) => {
+    // Same dev keys (services/*/.dev-data), so a card made on the main stack opens on this one.
+    const sealed = await makeCard(page);
+    const claim = await context.newPage();
+    const problems = guard(claim, origin);
+    await claim.clock.install();
+    const posts = [];
+    claim.on('request', (r) => r.url().endsWith('/api/near/claim') && posts.push(r.postData()));
+    await claim.goto(origin + '/c#' + sealed.split('#')[1]);
+    await signIn(claim, '1234');
+    await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'active');
+    await claim.clock.fastForward(16_000);
+    await expect(claim.locator('#progress')).toHaveText(STILL_WAITING);
+    // The relayer stops waiting at 4 s with near_timeout; the MPC's answer lands at 6 s.
+    await expect(claim.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 15_000 });
+    await expect(claim.locator('#progress')).toBeHidden();
+    await claim.locator('#retry-key').click();
+    await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 15_000 });
+    expect(posts).toEqual([posts[0], posts[0]]);
+    const identity = JSON.parse(posts[0]).identity;
+    const mine = logs.filter((e) => e.identity === identity || (e.tx && logs.some((m) => m.event === 'mock_claim' && m.identity === identity && m.tx === e.tx)));
+    expect(mine.filter((e) => e.event === 'mock_claim')).toHaveLength(1); // one transaction
+    expect(mine.filter((e) => e.event === 'claim_repeat')).toHaveLength(1); // the retry was answered from it
+    expect(problems).toEqual([]);
+  });
+});
