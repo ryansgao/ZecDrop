@@ -751,6 +751,12 @@ test('plain card link on /c opens with no sign-in; claiming here is off without 
   await expect(page.locator('#here')).toBeVisible();
   await expect(page.locator('#here-off')).toContainText('no Zcash network connection');
   await expect(page.locator('#here-actions')).toBeHidden();
+  // D1/D3: where to get Zodl, and which wallets take the money (research 2026-12-11).
+  await expect(page.locator('#get-zodl a').first()).toHaveAttribute('href', 'https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439');
+  await expect(page.locator('#get-zodl a').nth(1)).toHaveAttribute('href', 'https://play.google.com/store/apps/details?id=co.electriccoin.zcash');
+  await page.locator('#wallets summary').click();
+  await expect(page.locator('#wallets')).toContainText('Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge');
+  await expect(page.locator('#wallets')).toContainText('Put it in Zodl first');
   expect(problems).toEqual([]);
 });
 
@@ -778,7 +784,12 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   const grpc = [];
   page.context().on('request', (r) => r.url().includes('/api/lightwalletd/') && grpc.push(r.url()));
   await page.locator('#send-go').click();
-  await expect(page.locator('#here-error')).toContainText('Unified Address');
+  // D2: the refusal says what the address is and the way out.
+  await expect(page.locator('#here-error')).toContainText('This is a transparent address (it starts with t), which would make the money public');
+  await expect(page.locator('#here-error')).toContainText('put the money in Zodl first');
+  await page.locator('#send-to').fill('hello');
+  await page.locator('#send-go').click();
+  await expect(page.locator('#here-error')).toContainText('This is not a testnet Zcash address. A shielded address starts with utest1.');
   expect(grpc).toEqual([]);
 
   // Damaged key (checksum): refused, nothing shown.

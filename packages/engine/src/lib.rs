@@ -455,19 +455,65 @@ pub async fn scan<C: LightClient>(
 
 /// The Ironwood receiver of a destination address. Only Unified Addresses with an Orchard
 /// receiver qualify: after NU6.3 that receiver takes Ironwood outputs, and anything else
-/// (transparent, Sapling-only) would make the sweep not fully shielded or not Ironwood.
+/// (transparent, TEX, Sapling-only, Sprout) would make the sweep not fully shielded or not Ironwood.
+/// Each refusal says what the address is and what to do instead (BACKLOG D2); the message is shown
+/// to the person claiming, so it names wallets, not types.
 pub fn ironwood_recipient(params: &Params, address: &str) -> Result<orchard::Address> {
-    match Address::decode(params, address.trim()) {
-        Some(Address::Unified(ua)) => ua.orchard().copied().ok_or_else(|| {
-            Error::Recipient("this Unified Address has no Orchard receiver; use a shielded Zcash address (u1…)".into())
-        }),
-        Some(_) => Err(Error::Recipient(
-            "only a Unified Address (u1… / utest1… / uregtest1…) with an Orchard receiver can take a fully shielded sweep".into(),
+    let a = address.trim();
+    let net = params.network_type();
+    let ua = ua_prefix(net);
+    let via_zodl = "Or put the money in Zodl first (Copy link for Zodl, above), then send it on from there.";
+    let refuse = |m: String| Err(Error::Recipient(m));
+    match Address::decode(params, a) {
+        Some(Address::Unified(u)) => match u.orchard() {
+            Some(o) => Ok(*o),
+            None => refuse(format!(
+                "This unified address has no Orchard receiver, so the money could not arrive privately. \
+                 Copy your wallet's shielded address instead (Zodl, Zingo, Zkool and Cake give one that works). {via_zodl}"
+            )),
+        },
+        Some(Address::Transparent(_)) => refuse(format!(
+            "This is a transparent address (it starts with t), which would make the money public. \
+             Paste your wallet's shielded address ({ua}…). Exchanges and wallets such as Trust, Exodus and Coinbase only \
+             give transparent addresses. {via_zodl}"
         )),
-        None => Err(Error::Recipient(format!(
-            "not a {} Zcash address",
-            zcard::network_name(params.network_type())
-        ))),
+        Some(Address::Tex(_)) => refuse(format!(
+            "This is a TEX address (tex1…), which exchanges such as Binance use: it only takes public money. {via_zodl}"
+        )),
+        #[allow(unreachable_patterns)]
+        Some(Address::Sapling(_)) => refuse(format!(
+            "This is a Sapling address (zs…), an older kind of shielded address this page cannot pay. \
+             Use your wallet's unified address ({ua}…). {via_zodl}"
+        )),
+        None => {
+            let other = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest]
+                .into_iter()
+                .filter(|n| *n != net)
+                .find(|n| Address::decode(&Params::new(*n), a).is_some());
+            if let Some(o) = other {
+                return refuse(format!(
+                    "This is a {} address, but this card is on {}. Use an address from a {} wallet ({ua}…).",
+                    zcard::network_name(o),
+                    zcard::network_name(net),
+                    zcard::network_name(net)
+                ));
+            }
+            if a.starts_with("zc") || (a.starts_with("zt") && !a.starts_with("ztestsapling")) {
+                return refuse(format!(
+                    "This looks like a Sprout address (zc…), a retired kind that can no longer receive. \
+                     Use your wallet's unified address ({ua}…). {via_zodl}"
+                ));
+            }
+            refuse(format!("This is not a {} Zcash address. A shielded address starts with {ua}.", zcard::network_name(net)))
+        }
+    }
+}
+
+fn ua_prefix(n: NetworkType) -> &'static str {
+    match n {
+        NetworkType::Main => "u1",
+        NetworkType::Test => "utest1",
+        NetworkType::Regtest => "uregtest1",
     }
 }
 
@@ -751,6 +797,47 @@ mod tests {
         assert_eq!(ironwood_recipient(&pm, &card.address).unwrap_err().kind(), "recipient");
         // Not an address.
         assert!(ironwood_recipient(&p, "hello").is_err());
+    }
+
+    #[test]
+    fn address_refusals_name_the_kind_and_the_way_out() {
+        use zcash_keys::address::UnifiedAddress;
+        use zcash_transparent::address::TransparentAddress;
+        let (_payment, p, usk) = card_from_link(&test_link()).unwrap();
+        let orch = FullViewingKey::from(usk.orchard()).address_at(0u32, zip32::Scope::External);
+        let sap = usk.sapling().to_diversifiable_full_viewing_key().default_address().1;
+        let ua = |o: Option<orchard::Address>, s: Option<sapling::PaymentAddress>, t: Option<TransparentAddress>| {
+            Address::Unified(Box::new(UnifiedAddress::from_receivers(o, s, t, None, None).unwrap()))
+        };
+        let msg = |params: &Params, a: &str| match ironwood_recipient(params, a) {
+            Err(Error::Recipient(m)) => m,
+            other => panic!("expected a recipient refusal for {a}, got {:?}", other.map(|_| ())),
+        };
+        // Accepted: any UA with an Orchard receiver, with or without other receivers.
+        assert_eq!(ironwood_recipient(&p, &ua(Some(orch), None, None).encode(&p)).unwrap(), orch);
+        assert_eq!(ironwood_recipient(&p, &ua(Some(orch), Some(sap), Some(TransparentAddress::PublicKeyHash([7; 20]))).encode(&p)).unwrap(), orch);
+        // Refused, each with its reason.
+        let m = msg(&p, &ua(None, Some(sap), None).encode(&p));
+        assert!(m.contains("no Orchard receiver") && m.contains("Zodl first"), "{m}");
+        let m = msg(&p, &Address::Transparent(TransparentAddress::PublicKeyHash([7; 20])).encode(&p));
+        assert!(m.contains("transparent address") && m.contains("utest1") && m.contains("Zodl first"), "{m}");
+        let m = msg(&p, &Address::Transparent(TransparentAddress::ScriptHash([7; 20])).encode(&p));
+        assert!(m.contains("transparent address"), "{m}");
+        let m = msg(&p, &Address::Tex([7; 20]).encode(&p));
+        assert!(m.contains("TEX address") && m.contains("Binance"), "{m}");
+        let m = msg(&p, &Address::Sapling(Box::new(sap)).encode(&p));
+        assert!(m.contains("Sapling address"), "{m}");
+        let main = Params::new(NetworkType::Main);
+        let m = msg(&p, &ua(Some(orch), None, None).encode(&main));
+        assert!(m.contains("mainnet address, but this card is on testnet"), "{m}");
+        let m = msg(&main, &ua(Some(orch), None, None).encode(&p));
+        assert!(m.contains("testnet address, but this card is on mainnet") && m.contains("(u1…)"), "{m}");
+        let m = msg(&main, "zcU1Cd6zYyZCd2VJF8yKgmzjxdiiU1rgTTjEwoN1CGUWCziPkUTXUjXmX7TMqdMNsTfuiGN1jQoVN4kGxUR4sAPN4XZ7pxb");
+        assert!(m.contains("Sprout"), "{m}");
+        let m = msg(&p, "hello");
+        assert!(m.contains("This is not a testnet Zcash address") && m.contains("utest1"), "{m}");
+        // Surrounding spaces from a paste are fine.
+        assert!(ironwood_recipient(&p, &format!("  {}\n", ua(Some(orch), None, None).encode(&p))).is_ok());
     }
 
     #[test]

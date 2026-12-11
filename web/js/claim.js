@@ -518,10 +518,11 @@ async function sessionClaim() {
   for (const id of ['session-open', 'signout-btn', 'signin-btn']) $(id).disabled = true;
   show('claim-error', false);
   progress('Opening the card with your sign-in on this browser…');
-  const kn = await cardKeyNetwork();
-  const app = newAppKey(kn);
+  let app = null;
   const list = envelopes();
   try {
+    const kn = await cardKeyNetwork();
+    app = newAppKey(kn);
     let r;
     try {
       r = await postJSON('/api/attestor/session/attest', {
@@ -541,7 +542,7 @@ async function sessionClaim() {
     if (!xId || !Number.isSafeInteger(r.expiry) || !Array.isArray(r.attestations)) throw new Error('the sign-in checker gave an incomplete answer');
     await openAttested(xId, r.expiry, list.map((_, i) => r.attestations[i] ?? null), app, kn, true);
   } finally {
-    app.wipe();
+    app?.wipe();
     $('session-open').disabled = false;
     $('signout-btn').disabled = false;
   }

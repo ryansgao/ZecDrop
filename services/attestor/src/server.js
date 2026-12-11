@@ -191,7 +191,12 @@ export function createAttestor({
     if (path === '/session/end') {
       // Ends every session of this id issued until now, on every browser (a copied cookie dies too).
       if (s) {
-        cutoffs.bump(s.xId);
+        try {
+          cutoffs.bump(s.xId);
+        } catch (e) {
+          // The in-memory cutoff is set before the write, so it applies until a restart; the cookie is still cleared.
+          log({ event: 'session_cutoff_write_failed', x_id: s.xId, message: String(e?.message || e) });
+        }
         log({ event: 'session_end', x_id: s.xId });
       }
       return { body: { signed_in: false }, cookie: clearSessionCookie };

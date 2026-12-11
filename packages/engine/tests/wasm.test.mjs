@@ -68,9 +68,9 @@ async function fakeServer(routes) {
 test('checkAddress: a Unified Address with an Orchard receiver on the right network only', () => {
   assert.doesNotThrow(() => checkAddress('r', regtestCard.address));
   assert.doesNotThrow(() => checkAddress('regtest', regtestCard.address));
-  assert.throws(() => checkAddress('t', regtestCard.address), /^Error: recipient: not a testnet Zcash address/);
-  assert.throws(() => checkAddress('r', 'tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd'), /recipient: only a Unified Address/);
-  assert.throws(() => checkAddress('r', 'hello'), /recipient:/);
+  assert.throws(() => checkAddress('t', regtestCard.address), /^Error: recipient: This is a regtest address, but this card is on testnet/);
+  assert.throws(() => checkAddress('r', 'tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd'), /recipient: This is a transparent address .* \(uregtest1…\)/);
+  assert.throws(() => checkAddress('r', 'hello'), /recipient: This is not a regtest Zcash address/);
   assert.throws(() => checkAddress('x', regtestCard.address), /unknown network/);
 });
 
