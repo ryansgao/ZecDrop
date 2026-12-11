@@ -51,6 +51,11 @@
       <p class="small">Signed in as <b id="session-name"></b> on this browser. <button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></p>
       <button id="session-open" class="primary" type="button" hidden>Open the card</button>
     </div>
+    <ol id="open-steps" class="steps small" hidden>
+      <li id="ostep-signin">Check your sign-in</li>
+      <li id="ostep-key">Get the card's key from the NEAR key network (usually 7 to 10 seconds)<span class="keybar" aria-hidden="true"><span></span></span></li>
+      <li id="ostep-open">Open the card</li>
+    </ol>
     <p id="progress" class="small" aria-live="polite" hidden></p>
     <div id="claim-error" class="error" role="alert" hidden></div>
   </section>
@@ -61,7 +66,7 @@
     <p id="amount-warn" class="banner warn" role="alert" hidden></p>
     <p id="bearer-note" class="banner hint" hidden>This link is the money: anyone who has it can take it. Claim it soon, and don't share this page's link.</p>
     <h2>Put it in Zodl</h2>
-    <p class="small" id="get-zodl">No wallet yet? Zodl is free, and it is the only wallet that takes this link directly: <a href="https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439" rel="noopener noreferrer">iPhone (App Store)</a> · <a href="https://play.google.com/store/apps/details?id=co.electriccoin.zcash" rel="noopener noreferrer">Android (Google Play)</a>. Install it, then come back to this page.</p>
+    <p class="small" id="get-zodl">No wallet yet? Zodl is free, and it is the only wallet known to take this link directly: <a href="https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439" rel="noopener noreferrer">iPhone (App Store)</a> · <a href="https://play.google.com/store/apps/details?id=co.electriccoin.zcash" rel="noopener noreferrer">Android (Google Play)</a>. Install it, then come back to this page.</p>
     <ol>
       <li>Tap <b>Copy link for Zodl</b> (you stay on this page).</li>
       <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem.</li>
@@ -80,7 +85,7 @@
         <summary>Which wallets can take it?</summary>
         <ul class="small">
           <li><b>Paste the link:</b> Zodl.</li>
-          <li><b>Send to my Zcash address</b> (below): Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge, or a Gemini shielded deposit address. Copy your wallet's shielded address (it starts with u1).</li>
+          <li><b>Send to my Zcash address</b> (below): Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge, or a Gemini shielded deposit address. Copy your wallet's shielded address (it starts with <span class="ua-prefix">u1</span>).<span class="testnet-only" hidden> This card is on testnet: the address must come from a testnet wallet, not the store apps.</span></li>
           <li><b>Not directly:</b> Coinbase, Kraken, Binance and other exchanges, Trust Wallet and Exodus take Zcash only at public (transparent) addresses. Put it in Zodl first, then send it on from there.</li>
         </ul>
       </details>
@@ -89,7 +94,7 @@
         <button id="pass-start" type="button">Pass it on</button>
       </div>
       <div id="send-form" hidden>
-        <label for="send-to">Your Zcash address (a unified address, u1…)</label>
+        <label for="send-to">Your Zcash address (a unified address, <span class="ua-prefix">u1</span>…)</label>
         <input id="send-to" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="u1…">
         <button id="send-go" class="primary" type="button">Send the money there</button>
       </div>

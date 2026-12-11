@@ -110,8 +110,41 @@ function progress(text) {
   show('progress', !!text);
 }
 
+// ---- the wait while a card opens (BACKLOG C3) ----
+// Measured on live testnet 2026-12-11: sign-in check ~1 s, key release 8.5-9.2 s (NEAR claim + MPC answer), opening
+// ~0.5 s, then the amount from the chain ~2 s. Honest stages, not an optimistic "success": the page cannot know the card
+// is yours, or what it holds, until the key arrives and opens it.
+function openStage(name) {
+  const order = ['signin', 'key', 'open'];
+  const at = order.indexOf(name);
+  show('open-steps', true);
+  order.forEach((n, i) => ($(`ostep-${n}`).dataset.state = i < at ? 'done' : i === at ? 'active' : ''));
+}
+
+function openStagesEnd(ok) {
+  for (const n of ['signin', 'key', 'open']) {
+    const li = $(`ostep-${n}`);
+    if (li.dataset.state === 'active') li.dataset.state = ok ? 'done' : 'failed';
+  }
+  if (ok) show('open-steps', false);
+}
+
+// Loaded once and shared: started while the key is released, so opening does not wait for it (BACKLOG C2).
+let cardModuleP = null;
+const cardModule = () => (cardModuleP ??= loadCardModule(config).catch((e) => {
+  cardModuleP = null;
+  throw e;
+}));
+
+/** While the key network works: fetch the card module, and start the claim engine (its WASM) if this page will scan. */
+function warmUp() {
+  cardModule().catch(() => {});
+  if (state.link.network !== 'm' && config.lightwalletd !== false) here.engine ??= createEngine();
+}
+
 function showClaimError(e) {
   progress('');
+  openStagesEnd(false);
   setText('claim-error', typeof e === 'string' ? e : `Could not open the card: ${errorLine(e)}`);
   show('claim-error', true);
   for (const id of ['signin-btn', 'mock-go', 'signout-btn']) $(id).disabled = false;
@@ -163,7 +196,9 @@ async function relayerClaim(body) {
 /** d for an attested identity, as 48-byte G1 hex, from the card's key network. Checked against MPK before it is used. */
 async function getKey(att, app, kn) {
   if (kn.kind === 'near') {
-    progress('Asking the key network for your key. This takes 5 to 15 seconds…');
+    openStage('key');
+    progress('');
+    warmUp();
     const resp = await relayerClaim({ identity: att.identity, expiry: att.expiry, attestation: att.attestation, app_public_key: app.pk });
     const d = ckdUnmask(resp, app.a);
     // e(d, G2) == e(Q, MPK): the answer is the key for THIS identity under the pinned master key, whoever relayed it.
@@ -204,8 +239,8 @@ async function cardKeyNetwork() {
 }
 
 async function unsealed(secret, xId, role) {
-  progress('Opened. Preparing the Zodl link…');
-  const cards = await loadCardModule(config);
+  openStage('open');
+  const cards = await cardModule();
   const card = await cards.makeCard(toHex(secret), state.link.network, state.link.height, null);
   secret.fill(0);
   if (!card.link || !card.link.startsWith('https://gift.zodl.com/#')) throw new Error('card module gave no gift.zodl.com link');
@@ -215,6 +250,7 @@ async function unsealed(secret, xId, role) {
     : `Opened as X account #${xId}, the sender: this is your reclaim copy. Redeeming it takes the money back.`);
   setText('card-address', card.address);
   progress('');
+  openStagesEnd(true);
   show('signin', false);
   show('opened', true);
   $('opened').dataset.ready = '1';
@@ -309,8 +345,15 @@ async function checkAmount(stated, version, row = 'amount-note') {
   }
 }
 
+const UA_PREFIX = { m: 'u1', t: 'utest1', r: 'uregtest1' };
+
 function setupHere() {
   show('here', true);
+  // Address hints follow the card's network (a testnet card needs a testnet address).
+  const ua = UA_PREFIX[state.net] || 'u1';
+  for (const el of document.querySelectorAll('.ua-prefix')) el.textContent = ua;
+  for (const el of document.querySelectorAll('.testnet-only')) el.hidden = state.net === 'm';
+  $('send-to').placeholder = `${ua}…`;
   let off = null;
   if (state.net === 'm') off = 'Claiming in the browser is testnet-only for now. Use Zodl above.';
   else if (config.lightwalletd === false) off = 'This site has no Zcash network connection set up, so claiming here is off. Use Zodl above.';
@@ -461,7 +504,7 @@ async function mockClaim(xId) {
   const app = newAppKey(kn); // one-time key; d comes back encrypted to it
   try {
     for (const { role, env } of envelopes()) {
-      progress('Checking your X account…');
+      openStage('signin');
       const salt = toHex(envelopeSalt(env));
       const att = await postJSON('/api/attestor/attest', {
         x_access_token: `mock:${xId}`, x_id: xId, salt, network: n, app_pk: app.pk,
@@ -517,7 +560,7 @@ function signedOut() {
 async function sessionClaim() {
   for (const id of ['session-open', 'signout-btn', 'signin-btn']) $(id).disabled = true;
   show('claim-error', false);
-  progress('Opening the card with your sign-in on this browser…');
+  openStage('signin');
   let app = null;
   const list = envelopes();
   try {
@@ -603,6 +646,7 @@ async function startOAuth() {
 
 async function finishOAuth({ stash, params }) {
   $('signin-btn').disabled = true;
+  openStage('signin');
   const xId = normXId(params.get('x_id'));
   const expiry = Number(params.get('expiry'));
   if (!xId || !Number.isSafeInteger(expiry)) throw new Error('sign-in returned no X account');
@@ -654,7 +698,7 @@ $('send-start').addEventListener('click', () => {
 $('send-go').addEventListener('click', () => {
   const to = $('send-to').value.trim();
   if (!to) {
-    setText('here-error', 'Paste your Zcash address first (a unified address, starting u1 on mainnet).');
+    setText('here-error', `Paste your Zcash address first (a unified address, starting ${UA_PREFIX[state.net] || 'u1'}).`);
     return show('here-error', true);
   }
   claimHere('send', to);

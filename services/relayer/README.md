@@ -2,7 +2,7 @@
 
 The claim page cannot pay NEAR gas, so on networks `t` and `m` it hands the gate's `claim` arguments to this service.
 The relayer checks the claim the way the gate would, sends `gate.claim(identity, expiry, attestation, app_public_key)`
-from its own account (300 Tgas, no deposit), waits for the FINAL outcome, including the MPC network's answer through
+from its own account (300 Tgas, no deposit), waits for the executed outcome (EXECUTED_OPTIMISTIC, since 2026-12-11), including the MPC network's answer through
 the signer's yield/resume callback, and returns the signer's `{ big_y, big_c }` (FORMAT-v1 sections 3.1 and 4,
 `docs/NEAR.md`). It never sees `a`, `d` or the card. The response is public on chain anyway; only the holder of `a`
 can unmask it.
@@ -73,7 +73,7 @@ sent, or may still land) is kept the same way; an error before any transaction (
 | other transaction failure, bad return value | 502 `near_failed`, `near_bad_response` |
 | RPC refused the transaction / RPC unreachable | 502 `near_rejected` / `near_unavailable` |
 | relayer account out of balance or allowance, key removed | 503 `relayer_unfunded` |
-| not FINAL within 60 s of submission | 504 `near_timeout` (with `tx`: it may still land; the same body gets the same error, a fresh sign-in sends a new claim) |
+| not executed within 60 s of submission | 504 `near_timeout` (with `tx`: it may still land; the same body gets the same error, a fresh sign-in sends a new claim) |
 
 ## How the near backend sends
 
@@ -93,9 +93,14 @@ sent, or may still land) is kept the same way; an error before any transaction (
 - **Errors through `FailoverRpcProvider`.** It tries every URL, then throws one `FailoverRpcError` holding each URL's
   error, so the backend unwraps it (`rpcCause`) before deciding: a timeout from any URL means "may still land" (never
   re-sign), otherwise the first typed RPC error (`InvalidNonce`, `NotEnoughBalance`, allowance, removed key) decides.
-- **FINAL.** The MPC network answers about 6 blocks after the claim, through a yield/resume callback, so a plain
-  `send_tx` wait can time out. The relayer polls `tx` with `wait_until: FINAL` until it reports a final
-  `SuccessValue` or `Failure`, retrying `TIMEOUT_ERROR`, `UNKNOWN_TRANSACTION` and transport errors, bounded at 60 s.
+- **Executed, not final (since 2026-12-11, BACKLOG C2).** The MPC network answers about 6 blocks after the claim,
+  through a yield/resume callback, so a plain `send_tx` wait can time out. The relayer polls `tx` with
+  `wait_until: EXECUTED_OPTIMISTIC` until it reports a `SuccessValue` or `Failure` with every receipt executed,
+  retrying `TIMEOUT_ERROR`, `UNKNOWN_TRANSACTION` and transport errors, bounded at 60 s. Waiting for FINAL cost ~1-2 s
+  per claim and protects nothing here: the claim page accepts the answer only if e(d, G2) = e(Q, MPK) under the pinned
+  master key, and d = msk·H(identity) is the same on any retry, so a reverted block can neither forge nor change a key.
+  New transactions reuse a final block hash for up to 60 s (one RPC less per claim). Measured live 2026-12-11 before
+  the change: submit 1.8-2.5 s, FINAL 5.8-6.7 s, whole key release 8.5-9.2 s seen from the page.
 - **RPC.** `NEAR_RPC_URL` is a comma list tried in order (`FailoverRpcProvider`). Default, checked live 2026-12-04:
   `https://rpc.testnet.fastnear.com` (FastNEAR, listed public endpoint; ~0.4 s), then `https://near-testnet.drpc.org`
   (~1 s). `https://rpc.testnet.near.org` still answers (~4 s) but is no longer in NEAR's provider list

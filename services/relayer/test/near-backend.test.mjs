@@ -79,7 +79,7 @@ function fakeProvider({ outcome = () => ({ final_execution_status: 'FINAL', stat
     },
     async viewTransactionStatus({ txHash, accountId, waitUntil }) {
       assert.equal(accountId, RELAYER);
-      assert.equal(waitUntil, 'FINAL');
+      assert.equal(waitUntil, 'EXECUTED_OPTIMISTIC'); // executed is enough: the page checks the key (BACKLOG C2)
       const n = (p.polls.get(txHash) ?? 0) + 1;
       p.polls.set(txHash, n);
       const r = outcome(txHash, n);
@@ -174,13 +174,13 @@ test('gate panics map to stable error codes, with the tx hash', async () => {
   assert.equal(failureToError({ InvalidTxError: { NotEnoughBalance: {} } }, 'h').code, 'near_failed');
 });
 
-test('timeout then final: send times out, polls see TIMEOUT / UNKNOWN_TRANSACTION / not final, then FINAL', async () => {
+test('timeout then executed: send times out, polls see TIMEOUT / UNKNOWN_TRANSACTION / not executed, then EXECUTED_OPTIMISTIC', async () => {
   const seq = [
     new TransactionTimeoutError(),
     new UnknownTransactionError('h'),
-    { final_execution_status: 'EXECUTED_OPTIMISTIC', status: { SuccessValue: '' } },
-    { final_execution_status: 'FINAL', status: 'Started' },
-    { final_execution_status: 'FINAL', status: { SuccessValue: successValue(REAL) } },
+    { final_execution_status: 'INCLUDED', status: { SuccessValue: '' } }, // included, receipts not executed yet
+    { final_execution_status: 'EXECUTED_OPTIMISTIC', status: 'Started' }, // the yield/resume callback still pending
+    { final_execution_status: 'EXECUTED_OPTIMISTIC', status: { SuccessValue: successValue(REAL) } },
   ];
   const p = fakeProvider({
     onSend: () => {
@@ -352,4 +352,23 @@ test('through FailoverRpcProvider: a send that times out on every RPC keeps its 
     assert.equal(f.fake.sends.length, 2, 'the same signed transaction, once per RPC; never re-signed');
     assert.equal(f.fake.sends[1].hash, f.fake.sends[0].hash);
   });
+});
+
+test('block hash: one viewBlock serves claims for 60 s, then it is fetched again (BACKLOG C2: one RPC less per claim)', async () => {
+  const p = fakeProvider();
+  let reads = 0;
+  const vb = p.viewBlock;
+  p.viewBlock = async (q) => {
+    reads++;
+    return vb(q);
+  };
+  let t = 1_000_000;
+  const b = await backend(p, { now: () => t });
+  await b.claim(ARGS);
+  t += 30_000;
+  await b.claim(ARGS);
+  assert.equal(reads, 1, 'second claim within 60 s reuses the block hash');
+  t += 31_000;
+  await b.claim(ARGS);
+  assert.equal(reads, 2, 'older than 60 s: fetched again');
 });

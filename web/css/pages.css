@@ -43,5 +43,12 @@ ol.steps li[data-state="active"] { color: var(--fg); font-weight: 600; }
 ol.steps li[data-state="done"] { color: var(--ok); }
 ol.steps li[data-state="done"]::after { content: " ✓"; }
 ol.steps li[data-state="failed"] { color: var(--err); }
+/* The key release takes 7-10 s (measured 2026-12-11): a bar that fills to 90% over 9 s, then jumps to full on the answer. */
+.keybar { display: block; height: 0.35rem; margin-top: 0.3rem; border-radius: 0.2rem; background: var(--line); overflow: hidden; }
+.keybar > span { display: block; height: 100%; width: 0; background: var(--accent); }
+li[data-state="active"] .keybar > span { animation: keyfill 9s cubic-bezier(0.2, 0.6, 0.4, 1) forwards; }
+li[data-state="done"] .keybar > span { width: 100%; }
+@keyframes keyfill { to { width: 90%; } }
+@media (prefers-reduced-motion: reduce) { li[data-state="active"] .keybar > span { animation: none; width: 50%; } }
 #new-link { font: 12px/1.4 ui-monospace, monospace; margin-top: 0.5rem; }
 h3 { font-size: 1rem; margin: 1.25rem 0 0.5rem; }

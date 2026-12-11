@@ -55,6 +55,7 @@ function fakeRpc({ permission, chainId = 'testnet', sendErrors = [] }) {
       state.polls++;
       if (state.polls === 1) return { error: { name: 'HANDLER_ERROR', cause: { name: 'TIMEOUT_ERROR', info: {} }, code: -32000, message: 'Server error' } };
       assert.equal(p.sender_account_id, RELAYER);
+      assert.equal(p.wait_until, 'EXECUTED_OPTIMISTIC'); // the real RPC client asks for the executed outcome
       assert.equal(p.tx_hash, state.sent.at(-1).hash);
       const value = Buffer.from(JSON.stringify(vector.claims[0].response)).toString('base64');
       return {

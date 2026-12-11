@@ -233,8 +233,17 @@ test('returning visitor (B2): after one sign-in the next card opens with one tap
   await expect(again.locator('#signin')).toBeHidden();
   await again.waitForTimeout(300);
   expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session']);
+  // C3: while the key network works, the page shows which stage it is in (held here for 1.5 s to look).
+  await again.route('**/api/near/claim', async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
   await again.locator('#session-open').click();
+  await expect(again.locator('#ostep-signin')).toHaveAttribute('data-state', 'done');
+  await expect(again.locator('#ostep-key')).toHaveAttribute('data-state', 'active');
+  await expect(again.locator('#ostep-key .keybar')).toBeVisible();
   await expect(again.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(again.locator('#open-steps')).toBeHidden();
   await expect(again.locator('#opened-as')).toHaveText('Opened as X account #1234.');
   await expect(again.locator('#session-open')).toBeHidden();
   await again.locator('#copy-gift').click();
@@ -600,6 +609,7 @@ test('relayer errors are shown in plain words, and the sign-in can be retried', 
   await signIn(claim, '1234');
   await expect(claim.locator('#claim-error')).toContainText("as many cards today as it pays network fees for", { timeout: 30_000 });
   await expect(claim.locator('#claim-error')).toContainText('the card stays sealed and safe');
+  await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed'); // the stage that failed is marked
   fail = 'attestation_expired';
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: Your sign-in expired before the key network answered (it lasts 5 minutes). Sign in again.');
@@ -757,6 +767,8 @@ test('plain card link on /c opens with no sign-in; claiming here is off without 
   await page.locator('#wallets summary').click();
   await expect(page.locator('#wallets')).toContainText('Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge');
   await expect(page.locator('#wallets')).toContainText('Put it in Zodl first');
+  await expect(page.locator('#wallets')).toContainText('it starts with utest1). This card is on testnet');
+  await expect(page.locator('#send-to')).toHaveAttribute('placeholder', 'utest1…');
   expect(problems).toEqual([]);
 });
 

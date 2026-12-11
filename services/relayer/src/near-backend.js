@@ -1,10 +1,14 @@
 // NEAR backend: sends gate.claim(identity, expiry, attestation, app_public_key) as a function call from the relayer's
-// function-call access key, waits for the FINAL outcome (the MPC network answers through a yield/resume callback a few
+// function-call access key, waits for the EXECUTED outcome (the MPC network answers through a yield/resume callback a few
 // blocks later) and returns the signer's { big_y, big_c }.
+// Why executed, not FINAL (BACKLOG C2, 2026-12-11): waiting for finality added ~1-2 s to every claim, and finality buys
+// nothing here. The answer is checked by the claim page before use (e(d, G2) == e(Q, MPK) against the pinned master
+// key), so a relayer or a fork can never pass off a wrong key; and a fork that dropped the claim would only undo the
+// gate's bookkeeping for a key that is deterministic anyway (d = msk·H(identity), the same on any retry).
 //
 // Nonces: every send goes through one queue. Inside it the relayer reserves nonce+1, signs, and submits with
 // wait_until INCLUDED, so transaction n is in a block before n+1 is signed and two claims at once can never collide or
-// overtake each other. Only the inclusion is serialised; waiting for FINAL happens outside the queue.
+// overtake each other. Only the inclusion is serialised; waiting for the outcome happens outside the queue.
 // InvalidNonce (another process used the key, or our cached nonce is stale) refetches the nonce and re-signs: the
 // rejected transaction never executed, so re-signing cannot double-send. (One edge remains: if an earlier attempt at the
 // same signed transaction reached a node but its answer was lost, InvalidNonce can mean "ours already landed", and the
@@ -91,10 +95,12 @@ export function rpcCause(e) {
   return e.errors.find((x) => x instanceof TransactionTimeoutError) ?? e.errors.find((x) => x instanceof RpcError) ?? e.errors.at(-1);
 }
 
+const DONE_STATUSES = ['EXECUTED_OPTIMISTIC', 'EXECUTED', 'FINAL'];
+/** All receipts executed (the yield/resume callback included) and an outcome is known. */
 function isFinal(r) {
   const s = r?.status;
   return (
-    r?.final_execution_status === 'FINAL' &&
+    DONE_STATUSES.includes(r?.final_execution_status) &&
     s && typeof s === 'object' && ('SuccessValue' in s || 'Failure' in s)
   );
 }
@@ -142,6 +148,10 @@ export function createNearBackend({
   let publicKey = null;
   let nonce = null; // last nonce used (bigint) or null = ask the chain
   let queue = Promise.resolve();
+  // A recent final block hash for new transactions, reused for BLOCK_HASH_MAX_AGE_MS (a transaction stays valid for
+  // about a day of blocks after its block hash), so a claim saves one RPC round trip. Dropped on any send error.
+  let recentBlock = null; // { hash, at }
+  const BLOCK_HASH_MAX_AGE_MS = 60_000;
 
   async function readGateConfig() {
     const c = await provider.callFunction({ contractId: gateAccountId, method: 'config', args: {}, blockQuery: { finality: 'final' } });
@@ -210,7 +220,11 @@ export function createNearBackend({
             const ak = await withDeadline(provider.viewAccessKey({ accountId, publicKey, finalityQuery: { finality: 'optimistic' } }), sendTimeoutMs);
             nonce = BigInt(ak.nonce);
           }
-          block = await withDeadline(provider.viewBlock({ finality: 'final' }), sendTimeoutMs);
+          if (!recentBlock || now() - recentBlock.at > BLOCK_HASH_MAX_AGE_MS) {
+            const b = await withDeadline(provider.viewBlock({ finality: 'final' }), sendTimeoutMs);
+            recentBlock = { hash: b.header.hash, at: now() };
+          }
+          block = { header: { hash: recentBlock.hash } };
         } catch (err) {
           const e = rpcCause(err);
           log({ event: 'rpc_failed', error: e?.constructor?.name, message: String(e?.message || e) });
@@ -227,6 +241,7 @@ export function createNearBackend({
           return hash;
         } catch (err) {
           const e = rpcCause(err);
+          recentBlock = null;
           if (e instanceof InvalidNonceError && attempt < nonceRetries) {
             log({ event: 'invalid_nonce', tx: hash, tried: String(n) });
             nonce = null;
@@ -254,14 +269,14 @@ export function createNearBackend({
     });
   }
 
-  /** Poll the transaction until FINAL, bounded by finalTimeoutMs. */
+  /** Poll the transaction until every receipt has executed (EXECUTED_OPTIMISTIC or later), bounded by finalTimeoutMs. */
   async function waitFinal(hash) {
     const deadline = now() + finalTimeoutMs;
     for (;;) {
       const left = deadline - now();
       if (left <= 0) throw new HttpError(504, 'near_timeout', { tx: hash });
       try {
-        const r = await withDeadline(provider.viewTransactionStatus({ txHash: hash, accountId, waitUntil: 'FINAL' }), left);
+        const r = await withDeadline(provider.viewTransactionStatus({ txHash: hash, accountId, waitUntil: 'EXECUTED_OPTIMISTIC' }), left);
         if (isFinal(r)) return r;
       } catch (err) {
         const e = rpcCause(err);
