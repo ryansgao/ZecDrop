@@ -742,10 +742,16 @@ test('X sign-in error return (#error=…) restores the card and shows the error;
 
   // No stash in this tab: the attestation fragment is wiped from the address bar, and the page says why. A success
   // return set the session (this browser signed in as 1234 above), so it says so instead of "sign in from there".
-  for (const [stray, says] of [['/c#x_id=1234&expiry=1&i0=aa&a0=bb', 'You are signed in with X now'], ['/c#error=x_denied', 'sign in from there']]) {
+  // An error return says what went wrong and does not claim a card was there: a send-page sign-in that took over 10
+  // minutes also lands here (#error=signin_expired), with no card at all (F9).
+  for (const [stray, says] of [
+    ['/c#x_id=1234&expiry=1&i0=aa&a0=bb', 'You are signed in with X now, but the card is not in this tab'],
+    ['/c#error=x_denied', 'X sign-in was cancelled or refused. Try signing in again. No card is waiting for this sign-in in this tab: open the card link again (or go back to the send page) and sign in from there.'],
+    ['/c#error=signin_expired', 'The X sign-in took more than 10 minutes, or the site restarted during it. Try signing in again. No card is waiting'],
+  ]) {
     const p = await context.newPage();
     await p.goto(stray);
-    await expect(p.locator('#bad-link')).toContainText('the card is not in this tab');
+    if (stray.includes('error=')) await expect(p.locator('#bad-link')).not.toContainText('the card is not in this tab');
     await expect(p.locator('#bad-link')).toContainText(says);
     expect(new URL(p.url()).hash).toBe('');
     await expect(p.locator('#card')).toBeHidden();
@@ -1079,7 +1085,10 @@ test('sign-in service down: "Sign in with X" stays on the card with a message in
     starts++;
     return route.fulfill({ status: 200, contentType: 'text/plain', body: 'stop here' });
   });
+  // The check runs when the card shows; wait for its answer, so the tap does not race it.
+  const health = claim.waitForResponse('**/api/attestor/health');
   await claim.goto(card.sealed);
+  await health;
   await claim.locator('#signin-btn').click();
   await expect(claim.locator('#claim-error')).toContainText('X sign-in is unavailable right now');
   await expect(claim.locator('#claim-error')).toContainText('The card is safe on this page');
@@ -1095,6 +1104,28 @@ test('sign-in service down: "Sign in with X" stays on the card with a message in
   await claim.locator('#signin-btn').click();
   await expect.poll(() => starts).toBe(1);
   expect(problems).toEqual([]);
+});
+
+test('a card kept for a sign-in that never came back is removed on the next card visit once past 15 minutes; a newer one stays (F9)', async ({ page, context }) => {
+  const card = await makeCard(page);
+  const frag = card.sealed.split('#')[1];
+  const p = await context.newPage();
+  await p.goto('/s');
+  const keep = (t) => p.evaluate(({ frag, t }) => localStorage.setItem('zcard-claim-card', JSON.stringify({ frag, t })), { frag, t });
+  const kept = () => p.evaluate(() => localStorage.getItem('zcard-claim-card'));
+  await keep(Date.now() - 5 * 60 * 1000); // a sign-in still in progress elsewhere: kept
+  await p.goto(card.sealed);
+  await expect(p.locator('#card')).toBeVisible();
+  expect(await kept()).not.toBeNull();
+  await keep(Date.now() - 16 * 60 * 1000); // abandoned (Back from X, tab closed): a record of which card was viewed
+  await p.goto('/s');
+  await p.goto(card.sealed);
+  await expect(p.locator('#card')).toBeVisible();
+  await expect.poll(kept).toBeNull();
+  await p.evaluate(() => localStorage.setItem('zcard-claim-card', 'not json'));
+  await p.goto('/s');
+  await p.goto(card.sealed);
+  await expect.poll(kept).toBeNull();
 });
 
 test('X sign-in that comes back in another tab: the card is shown again there and opens with one tap', async ({ page, context, baseURL }) => {

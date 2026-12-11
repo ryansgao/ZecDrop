@@ -78,6 +78,12 @@ if (returned) {
     // "Open the card as …" (one tap, no second trip to X).
     restored = true;
     if (returned.kind === 'error') oauthError = oauthErrorText(returned.error);
+  } else if (!stash && returned.kind === 'error') {
+    // Not necessarily a card: an expired send-page sign-in also comes back here (the attestor no longer knows where
+    // it started), so say what went wrong and both ways back, without claiming a card was in this tab.
+    setText('bad-link', `${oauthErrorText(returned.error)} No card is waiting for this sign-in in this tab: open the card ` +
+      'link again (or go back to the send page) and sign in from there.');
+    show('bad-link', true);
   } else if (!stash) {
     setText('bad-link', 'You came back from X sign-in, but the card is not in this tab (it was opened in another tab, ' +
       'or the browser cleared it). Open the card link again and sign in from there.');
@@ -96,6 +102,10 @@ if (returned) {
     oauthDone = { stash, params };
   }
 }
+
+// A card kept for a sign-in that never came back (Back from X, a closed tab) is only a record of which card was viewed:
+// a later visit removes it once it is too old to be used (takeKeptCard).
+if (!returned) dropStaleKeptCard();
 
 const noCard = returned && !oauthDone && !oauthError && !restored; // a sign-in return with no card: explained above
 const bearerGift = returned ? null : bearerLinkFromFragment(location.hash);
@@ -1116,6 +1126,20 @@ function takeKeptCard() {
     return null;
   }
   return kept.frag;
+}
+
+function dropStaleKeptCard() {
+  try {
+    const kept = JSON.parse(localStorage.getItem(CARD_KEPT));
+    const age = Date.now() - kept?.t;
+    if (kept !== null && !(age >= 0 && age <= CARD_KEPT_MS)) localStorage.removeItem(CARD_KEPT);
+  } catch {
+    try {
+      localStorage.removeItem(CARD_KEPT); // unreadable: never usable
+    } catch {
+      // storage blocked
+    }
+  }
 }
 
 async function startOAuth() {
