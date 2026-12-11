@@ -32,8 +32,12 @@ row's last result below differs, this line is newer.
 
 **2026-12-12, short links and the X preview (BACKLOG A3/A4, branch `r3-a3a4`, built, not deployed):** the send page posts
 `https://<site>/d/<id>` (43 characters instead of 562-682); the attestor keeps the link's public sealed fields and
-answers `/d/<id>` with X's preview tags and a refresh to the long link (`docs/SHORT-LINKS.md`). Attestor 66, relayer 51,
-key service 28, seal 58, web unit 49, web Playwright 71 pass (6 skipped, as before) on that branch (commit 54fe768).
+answers `/d/<id>` with X's preview tags and a refresh to the long link (`docs/SHORT-LINKS.md`). Review fixes the same
+day: the send page no longer says the post always leads to the reclaim copy (a short link reaches it only for the
+store's `keep_days`, 365 by default; the long link is shown open to keep), the preview names the sender's reclaim
+account as a second reader, a `/d` read over the limit gets an HTML page, bad `DROPS_*` settings stop the start, and
+store-full and per-address write tags are logged (live check of the per-address limit: `deploy/README.md`). Attestor 68,
+relayer 51, key service 28, seal 58, web unit 50, web Playwright 71 pass (6 skipped, as before) on that branch.
 
 Test results below: clean-state rerun by an independent verifier on 2026-12-04 after round 2, plus the follow-up fixes
 (dust floor, readable sign-in error) run the same day. Seal, key service, attestor, relayer, web and gate rows rerun
