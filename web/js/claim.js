@@ -413,6 +413,9 @@ async function openBearer(giftLink) {
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
 const here = {
   engine: null, busy: false, done: false, newCard: null, moveStarted: false, scan: null, scanAt: 0, amountRow: null, passing: false,
+  // A pass-on card restored from this browser with a move into it started on an earlier visit (restorePassOn): that move
+  // left no entry in `sent`, so until this page sees where the money went the new card may hold it.
+  movedEarlier: false,
   // This page's sweeps that reached the network and were not refused, until one is in a block or none can be any more:
   // { txid, targetHeight, expiryHeight, valueZats, kind }. While any is here, nothing may say "nothing moved".
   sent: [], watching: false, kind: null,
@@ -554,6 +557,7 @@ async function claimHere(kind, to) {
   const endpoint = location.origin + LIGHTWALLETD_PATH;
   let reachedScan = false;
   let refusal = null;
+  let cardGone = false; // the refusal is that the card was already claimed
   let attempt = null; // this try's sweep, once it is handed to the network
   try {
     // A bad address is refused before anything touches the network.
@@ -579,7 +583,10 @@ async function claimHere(kind, to) {
     // Checking again from this page is free; a sealed card reopened by reload costs one of its few opens an hour
     // (relayer per-identity limit), so a wait says to stay (sweepRefusalText `sealed`).
     refusal = sweepRefusalText(sum, Date.now(), { sealed: !!state.link });
-    if (refusal) throw new Error(refusal);
+    if (refusal) {
+      cardGone = cardChainState(sum).state === 'claimed';
+      throw new Error(refusal);
+    }
     const holds = `The card holds ${zatsToZec(BigInt(sum.balanceZats))} ZEC.`;
     const moving = `${zatsToZec(BigInt(sum.sweepZats))} ZEC`;
     const fee = `${zatsToZec(BigInt(sum.feeZats))} ZEC network fee`;
@@ -644,6 +651,7 @@ async function claimHere(kind, to) {
     here.passing = here.sent.some((c) => c.kind === 'pass');
     const { text, hideNewCard } = sweepFailureText({
       message, kind, refusal, rescan, newCard: !!here.newCard && !$('new-card').hidden, mayHaveSent: here.sent.length > 0,
+      sentKinds: here.sent.map((c) => c.kind), movedEarlier: here.movedEarlier, cardGone,
     });
     if (hideNewCard) show('new-card', false);
     setText('here-error', text);
@@ -698,6 +706,7 @@ function restorePassOn() {
   here.newCard = { link: kept.link, address: kept.address, amount: kept.amount };
   $('new-saved').checked = kept.saved === true;
   here.moveStarted = kept.moveStarted === true;
+  here.movedEarlier = here.moveStarted;
   showNewCard(here.newCard);
   setText('new-card-restored', here.moveStarted
     ? 'This browser made this new card earlier, to pass the card on, and started moving the money into it. If that move went through, the money is in this new card.'
@@ -726,6 +735,7 @@ function showSent(c, confirmed) {
   if (confirmed) {
     for (const n of ['scan', 'prove', 'send']) step(n, 'done');
     here.sent = [c];
+    here.movedEarlier = false; // this page now knows where the money went
     // The send is in a block: no pass-on into the new card can be any more (it spent the same money).
     if (c.kind === 'send') sendReplacesNewCard(true);
   }
@@ -733,15 +743,17 @@ function showSent(c, confirmed) {
 
 /**
  * A send to the user's own address went out (`mined`: it is in a block). A new card made earlier for Pass it on stays
- * empty then, so it is no longer shown or kept. While a pass-on of this page into it may still be on the network, the
- * send may yet lose the race to it: the card stays shown and kept until the send is in a block.
+ * empty then, so it is no longer shown or kept. While a pass-on into it may still be on the network (an earlier try of
+ * this page, or a move started on an earlier visit), the send may yet lose the race to it: the card stays shown and
+ * kept until the send is in a block.
  */
 function sendReplacesNewCard(mined) {
   if (!here.newCard) return;
-  if (!mined && here.sent.some((c) => c.kind === 'pass')) return;
+  if (!mined && (here.sent.some((c) => c.kind === 'pass') || here.movedEarlier)) return;
   forgetPassOn();
   here.newCard = null;
   here.moveStarted = false;
+  here.movedEarlier = false;
   show('new-card', false);
   show('new-card-restored', false);
 }
@@ -749,14 +761,16 @@ function sendReplacesNewCard(mined) {
 /** Another claim is in a block, so none of this page's sweeps can ever be: say so, and nothing more to do here. */
 function showDropped() {
   const pass = here.sent.some((c) => c.kind === 'pass');
+  // The claim in a block may be the move into the new card started on an earlier visit: then the card stays.
+  const movedEarlier = here.movedEarlier && !!here.newCard;
   here.sent = [];
   here.done = true;
   here.passing = false;
   step('confirm', 'failed');
   show('tx', false);
-  if (pass) show('new-card', false);
+  if (pass && !movedEarlier) show('new-card', false);
   for (const id of ['here-actions', 'send-form', 'here-progress', 'new-saved-row']) show(id, false);
-  setText('here-error', sweepDroppedText({ pass }));
+  setText('here-error', sweepDroppedText({ pass, movedEarlier }));
   show('here-error', true);
   here.engine?.call('forget').catch(() => {});
 }

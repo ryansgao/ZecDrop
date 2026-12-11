@@ -1635,7 +1635,9 @@ test('Pass it on: the native share sheet also counts as saving the new link', as
   // A failure after the link is saved leaves the move on offer, and says to keep the new link.
   await page.locator('#pass-start').click();
   await expect(page.locator('#here-error')).toContainText('stub stops here');
-  await expect(page.locator('#here-error')).toContainText('Keep the new card link above');
+  // Nothing was broadcast (no 'broadcasting' step), so nothing is in the new card; its saved link stays for the next try.
+  await expect(page.locator('#here-error')).toContainText('Nothing has moved into the new card yet. Its link stays the same: the next try moves the money into it.');
+  await expect(page.locator('#new-card')).toBeVisible();
   await expect(page.locator('#pass-start')).toBeEnabled();
   expect(problems).toEqual([]);
   // Opened again in this browser: the kept card says a move into it was started.
@@ -1655,7 +1657,7 @@ test('Pass it on, then Send to my address: the unused new card is not shown as h
       if (m.op === 'checkAddress') return reply({ result: true });
       if (m.op === 'scan') return reply({ result: { balanceZats: 50000000, spendableZats: 50000000, sweepZats: 49990000, feeZats: 10000, unsupportedOrchardZats: 0, blocksToWait: 0 } });
       if (m.op === 'passOnCard') return reply({ result: ${JSON.stringify(NEW)} });
-      if (m.op === 'sweep') return m.to.includes('fail') ? reply({ error: 'server: the network server refused it' }) : reply({ result: { txid: '${TXID}', valueZats: 49990000, feeZats: 10000 } });
+      if (m.op === 'sweep') return m.to.includes('fail') ? reply({ error: 'server: transaction rejected (-25): the network server refused it' }) : reply({ result: { txid: '${TXID}', valueZats: 49990000, feeZats: 10000 } });
       if (m.op === 'status') return reply({ result: { confirmations: 10, height: 100, tip: 109 } });
       if (m.op === 'forget') return reply({ result: true });
       reply({ error: 'unknown op ' + m.op });
@@ -1939,6 +1941,41 @@ test('a sweep the server took but that never confirms: dropped when another clai
   const calls = await p2.evaluate(() => window.__engineCalls);
   expect(calls.filter((c) => c.op === 'passOnCard')).toHaveLength(1);
   await p2.close();
+});
+
+test('a new card kept from an earlier visit, with a move into it started then: a conflict or a claimed card never hides it or says not to send its link', async ({ context, baseURL }) => {
+  // Visit 1: the move's broadcast answer is lost, then the tab is closed.
+  const first = await context.newPage();
+  await claimConfig(first);
+  await stubEngine(first, { scan: [{ result: summary() }], passOnCard: [{ result: NEW_CARD }], sweep: [sweepAnswer(TX_A, { error: LOST_ANSWER })], status: [unmined()] });
+  await openStubbedCard(first, 23);
+  await passOnAndMove(first);
+  await expect(first.locator('#here-error')).toContainText('It may still go through');
+  await first.close();
+  // Visit 2: the card still shows its money (that move is not in a block yet); moving again meets it as a conflict.
+  const page = await context.newPage();
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: [{ result: summary() }, { result: summary() }, { result: summary() }, { result: CLAIMED }],
+    sweep: [sweepAnswer(TX_B, { error: SPEND_CONFLICT })],
+  });
+  await openStubbedCard(page, 23);
+  await expect(page.locator('#new-card-restored')).toContainText('started moving the money into it');
+  await expect(page.locator('#new-link')).toHaveValue(NEW_CARD.link);
+  await page.locator('#pass-start').click();
+  const err = page.locator('#here-error');
+  await expect(err).toContainText('This browser started moving the money into the new card above on an earlier visit: keep its link');
+  await expect(err).not.toContainText('do not send its link');
+  await expect(page.locator('#new-card')).toBeVisible();
+  // That move is now in a block: the card reads claimed, and the new card still stays, with the same advice.
+  await page.locator('#pass-start').click();
+  await expect(err).toContainText('This card was already claimed');
+  await expect(err).toContainText('keep its link');
+  await expect(err).not.toContainText('do not send its link');
+  await expect(page.locator('#new-card')).toBeVisible();
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('zecdrop-pass-on:')))).toHaveLength(1);
+  expect(problems).toEqual([]);
 });
 
 test('status polls failing after a broadcast: the line says the server cannot be reached, and the sent transaction stays shown (F3)', async ({ page }) => {

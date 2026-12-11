@@ -427,14 +427,25 @@ export function engineErrorText(message, { amountRow = false } = {}) {
  * { text, hideNewCard }.
  *  - `mayHaveSent`: a sweep of this page reached the network and was not refused (its answer was lost, or it is still
  *    waiting for a block): then nothing may say "nothing moved", the new card's link must stay, and the page watches it.
- *  - `newCard`: a pass-on card's link is on screen. If nothing of ours went out, it holds nothing: hide it.
- *  - `refusal`: the page's own reason not to sweep (sweepRefusalText), used when nothing went out.
+ *    `sentKinds` are those sweeps' kinds: the money may be on its way where they sent it, not where this click aimed.
+ *  - `newCard`: a pass-on card's link is on screen. Its link was saved before any move into it (two taps), and the
+ *    next try moves the money into that same card, so it stays while the card can still be passed on; it goes only
+ *    when the money is gone or being taken by another transaction (`cardGone`, a spend conflict, or an empty rescan).
+ *  - `movedEarlier`: that card was restored from this browser, which started a move into it on an earlier visit that
+ *    this page never saw end. The money may be in it, so it always stays, with its link.
+ *  - `refusal`: the page's own reason not to sweep (sweepRefusalText), used when nothing went out; `cardGone` when that
+ *    reason is that the card was already claimed.
  *  - `rescan`: a scan made right after a refused broadcast: an empty card there means another claim was confirmed.
  */
-export function sweepFailureText({ message, kind, newCard = false, mayHaveSent = false, refusal = null, rescan = null }) {
-  const where = kind === 'pass' ? 'into the new card above' : 'to your address';
+export function sweepFailureText({
+  message, kind, newCard = false, mayHaveSent = false, refusal = null, rescan = null, sentKinds = null, movedEarlier = false,
+  cardGone = false,
+}) {
   const cls = refusal ? 'refusal' : engineErrorKind(message);
   if (mayHaveSent) {
+    const kinds = new Set(sentKinds?.length ? sentKinds : [kind]);
+    const where = kinds.size > 1 ? 'to your address or into the new card above'
+      : kinds.has('pass') ? 'into the new card above' : 'to your address';
     const keep = newCard ? ' Keep the new card link above until this page shows the result: if the money moved, it is there.' : '';
     if (cls === 'lost') {
       return {
@@ -449,15 +460,27 @@ export function sweepFailureText({ message, kind, newCard = false, mayHaveSent =
       hideNewCard: false,
     };
   }
+  const earlier = newCard && movedEarlier;
+  const emptied = (cls === 'conflict' || cls === 'refused') && rescan && BigInt(rescan.balanceZats ?? 1) === 0n;
+  const gone = cardGone || cls === 'conflict' || emptied;
   let text;
-  if ((cls === 'conflict' || cls === 'refused') && rescan && BigInt(rescan.balanceZats ?? 1) === 0n) {
-    text = 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed just before yours, ' +
-      'so nothing moved from your side. This card is now empty.';
+  if (emptied) {
+    text = earlier
+      ? 'The money on this card was already moved out: by the earlier move into the new card above, or by someone else. ' +
+        'Nothing moved from this try. This card is now empty.'
+      : 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed just before yours, ' +
+        'so nothing moved from your side. This card is now empty.';
   } else {
     text = cls === 'refusal' ? refusal : engineErrorText(message);
   }
-  if (newCard) text += ' Nothing was moved into the new card that was shown, so do not send its link.';
-  return { text, hideNewCard: !!newCard };
+  if (earlier) {
+    text += ' This browser started moving the money into the new card above on an earlier visit: keep its link, because if that move went through, the money is there.';
+  } else if (newCard && gone) {
+    text += ' Nothing was moved into the new card that was shown, so do not send its link.';
+  } else if (newCard && kind === 'pass') {
+    text += ' Nothing has moved into the new card yet. Its link stays the same: the next try moves the money into it.';
+  }
+  return { text, hideNewCard: newCard && gone && !earlier };
 }
 
 /** The line above the transaction id once a sweep is handed to the network: in a block (`confirmed`) or not yet. */
@@ -487,7 +510,13 @@ export function watchLineText({ confirmations = 0, height = null, kind, failures
 }
 
 /** Another claim of the card is in a block, so the page's own sweep can never be. */
-export function sweepDroppedText({ pass = false } = {}) {
+export function sweepDroppedText({ pass = false, movedEarlier = false } = {}) {
+  if (movedEarlier) {
+    // The claim in a block may be the move into the new card that this browser started on an earlier visit.
+    return 'Another transaction moving this card\'s money was confirmed first, so the one from this visit was dropped. ' +
+      'This browser started moving the money into the new card above on an earlier visit: keep its link, because if that ' +
+      'move is the one that went through, the money is there.';
+  }
   return 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed first. ' +
     `Your transaction was dropped, so nothing reached ${pass ? 'the new card: do not send its link' : 'your address'}.`;
 }

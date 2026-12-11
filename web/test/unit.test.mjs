@@ -11,7 +11,7 @@ import {
   bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText,
   dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
   blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
-  sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText,
+  sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText, SEALED_STAY,
   sendSignInErrorText, senderScopeText, shownHandle,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
@@ -687,13 +687,58 @@ test('failed claim: what the page says depends on whether a sweep of its own may
   r = sweepFailureText({ message: ZEBRA_EXPIRED, kind: 'send', rescan: funded });
   assert.match(r.text, /^The Zcash network refused this transaction because it expired/);
   // An empty card after a lost race, with the old new-card panel: no "keep the new card" hint, the panel goes.
-  r = sweepFailureText({ message: 'x', kind: 'pass', newCard: true, refusal: 'This card was already claimed about 1 minute ago.' });
+  r = sweepFailureText({ message: 'x', kind: 'pass', newCard: true, refusal: 'This card was already claimed about 1 minute ago.', cardGone: true });
   assert.match(r.text, /^This card was already claimed/);
   assert.doesNotMatch(r.text, /Keep the new card/);
   assert.equal(r.hideNewCard, true);
   // A server failure before any broadcast: nothing moved, try again.
   r = sweepFailureText({ message: DOWN_502, kind: 'send' });
   assert.equal(r.text, 'Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  // Pass it on in two taps: the new card's link was saved before the move. A failure that sent nothing, on a card that
+  // still holds the money, keeps that card (the next try moves the money into it); a send that fails says nothing of it.
+  r = sweepFailureText({ message: DOWN_502, kind: 'pass', newCard: true });
+  assert.equal(r.hideNewCard, false);
+  assert.match(r.text, /Nothing moved\. .* Nothing has moved into the new card yet\. Its link stays the same: the next try moves the money into it\.$/);
+  r = sweepFailureText({ message: ZEBRA_EXPIRED, kind: 'send', newCard: true, rescan: funded });
+  assert.equal(r.hideNewCard, false);
+  assert.doesNotMatch(r.text, /new card/);
+  // ... but a card whose money is gone or being taken: the panel goes (as above).
+  r = sweepFailureText({ message: ZEBRA_EXPIRED, kind: 'pass', newCard: true, rescan: empty });
+  assert.equal(r.hideNewCard, true);
+  // Earlier tries decide where the money may be going, not this click: an earlier pass-on, then a Send.
+  r = sweepFailureText({ message: LOST, kind: 'send', newCard: true, mayHaveSent: true, sentKinds: ['pass'] });
+  assert.match(r.text, /on its way into the new card above/);
+  r = sweepFailureText({ message: ZEBRA_CONFLICT, kind: 'send', newCard: true, mayHaveSent: true, sentKinds: ['pass'] });
+  assert.match(r.text, /may already have moved the money into the new card above/);
+  r = sweepFailureText({ message: LOST, kind: 'send', mayHaveSent: true, sentKinds: ['pass', 'send'] });
+  assert.match(r.text, /on its way to your address or into the new card above/);
+  // A new card restored from this browser, with a move into it started on an earlier visit this page never saw end:
+  // the money may be in it, so it is never hidden or called empty, whatever this try met.
+  for (const o of [
+    { message: 'x', refusal: 'This card was already claimed about 1 minute ago.', cardGone: true },
+    { message: ZEBRA_CONFLICT, rescan: funded },
+    { message: ZEBRA_EXPIRED, rescan: empty },
+    { message: DOWN_502 },
+  ]) {
+    r = sweepFailureText({ kind: 'pass', newCard: true, movedEarlier: true, ...o });
+    assert.equal(r.hideNewCard, false, o.message);
+    assert.match(r.text, /started moving the money into the new card above on an earlier visit: keep its link/, o.message);
+    assert.doesNotMatch(r.text, /do not send its link|Another claim of this card/, o.message);
+  }
+  assert.match(sweepDroppedText({ pass: true, movedEarlier: true }), /keep its link, because if that move is the one that went through, the money is there\.$/);
+  assert.doesNotMatch(sweepDroppedText({ pass: true, movedEarlier: true }), /do not send its link/);
+});
+
+test('sealed cards: a refusal that means waiting says to wait on this page (each reopen costs one of the card\'s opens)', () => {
+  const pending = { balanceZats: 5_000_000, spendableZats: 0, blocksToWait: 3, tip: 100, birthday: 90 };
+  assert.equal(sweepRefusalText(pending, Date.now()), 'The money on this card is not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min).');
+  assert.equal(sweepRefusalText(pending, Date.now(), { sealed: true }), `The money on this card is not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min). ${SEALED_STAY}`);
+  assert.match(SEALED_STAY, /^Try again from this page: reloading or reopening the link opens the card again, and a card can be opened only a few times an hour\.$/);
+  const unfunded = { balanceZats: 0, spendableZats: 0, tip: 100, birthday: 90, tipTime: Math.floor(Date.now() / 1000) };
+  assert.ok(sweepRefusalText(unfunded, Date.now(), { sealed: true }).endsWith(SEALED_STAY));
+  // Already claimed is not a wait: no tail.
+  const claimed = { balanceZats: 0, spendableZats: 0, spentZats: 5_000_000, lastSpentHeight: 99, tip: 100 };
+  assert.ok(!sweepRefusalText(claimed, Date.now(), { sealed: true }).includes(SEALED_STAY));
 });
 
 test('sent, confirmations, dropped and expired lines: "now empty" only once it is in a block (F3/F4/F7)', () => {
