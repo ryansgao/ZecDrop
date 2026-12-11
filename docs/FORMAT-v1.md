@@ -281,7 +281,10 @@ All binary values in JSON are lowercase hex.
   with tag `real`, and returns `return_to#x_id=…&expiry=…&i0=…&a0=…`. The start sets an HttpOnly cookie
   `__Host-zcard_oauth_state = base64url(SHA-256(state))` (`Secure; Path=/`, so a sibling subdomain cannot plant one;
   `zcard_oauth_state` scoped to the callback path only for a loopback callback); a callback without it is refused (redirected to
-  `return_to#error=state_not_bound_to_browser` when the state is known, otherwise HTTP 400). `POST /attest` returns 403.
+  `return_to#error=state_not_bound_to_browser` when the state is known; a state no longer known, after its 10 minutes or
+  an attestor restart, goes to `<first return origin>/c#error=signin_expired`). Every failure at the start or callback
+  after `return_to` is checked returns as `return_to#error=<code>` rather than an HTTP error body; only a missing
+  `state` or a bad or foreign `return_to` is answered with HTTP 400. `POST /attest` returns 403.
 - **Sign-in session** (since 2026-12-11; X never skips its consent screen for a returning user): a callback whose
   `/2/users/me` succeeded also sets `__Host-zecdrop_session = base64url(P) "." base64url(HMAC-SHA256(K,
   "zecdrop-session-v1\0" || base64url(P)))`, `P = JSON {v:1, x:<id>, u:<handle>, iat, exp}` (unix ms), `K = SHA-256(

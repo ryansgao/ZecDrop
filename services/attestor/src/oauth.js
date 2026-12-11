@@ -5,6 +5,7 @@
 //   Authorization codes live ~30 s; access tokens 2 h (no offline.access requested, so no refresh token).
 import { sha256 } from '@noble/hashes/sha2.js';
 import { randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { HttpError } from './http.js';
 import { X_API_BASE } from './x-identity.js';
 
 export const AUTHORIZE_URL = 'https://x.com/i/oauth2/authorize';
@@ -37,7 +38,7 @@ export class PendingStore {
   put(value) {
     const t = this.now();
     if (this.map.size >= this.max) for (const [k, v] of this.map) if (t - v.at > this.ttlMs) this.map.delete(k);
-    if (this.map.size >= this.max) throw new Error('too many pending sign-ins');
+    if (this.map.size >= this.max) throw new HttpError(503, 'busy'); // too many sign-ins in flight
     const state = b64url(randomBytes(32));
     this.map.set(state, { ...value, at: t });
     return state;

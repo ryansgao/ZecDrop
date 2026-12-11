@@ -74,8 +74,9 @@ test('send-page sign-in (signin=1): X proves the id, a session is set, nothing i
   // card parameters with signin=1 are refused, and return_to must still be one of ours
   for (const extra of [{ app_pk: '00' }, { salts: '00' }, { network: 't' }]) {
     const r = await fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: `${PAGE}/s`, signin: '1', ...extra }), { redirect: 'manual' });
-    assert.equal(r.status, 400);
-    assert.equal((await r.json()).error, 'signin_takes_no_card');
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), `${PAGE}/s#error=signin_takes_no_card`);
+    assert.equal(r.headers.get('set-cookie'), null);
   }
   const evil = await fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://evil.example/s', signin: '1' }), { redirect: 'manual' });
   assert.equal(evil.status, 400);

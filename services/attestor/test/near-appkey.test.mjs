@@ -137,7 +137,7 @@ test('POST /attest (mock) on t/m: signs a valid 144-byte CKD key; refuses wrong 
 
 const OAUTH = { clientId: 'cid', redirectUri: 'https://zecdrop.example/api/attestor/oauth/callback', returnOrigins: ['https://zecdrop.example'] };
 
-test('GET /oauth/start on t/m: a valid CKD key starts the sign-in; a bad one is 400 before any state or cookie', async (t) => {
+test('GET /oauth/start on t/m: a valid CKD key starts the sign-in; a bad one goes back to the page as #error=bad_app_pk before any state or cookie', async (t) => {
   const s = await start({ mode: 'real', oauth: OAUTH, fetch: async () => new Response('{}', { status: 500 }) });
   t.after(s.close);
   const start_ = (params) => fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://zecdrop.example/c', salts: salt, ...params }), { redirect: 'manual' });
@@ -151,9 +151,10 @@ test('GET /oauth/start on t/m: a valid CKD key starts the sign-in; a bad one is 
     ['32-byte key on t', { network: 't', app_pk: bytesToHex(randomBytes(32)) }],
     ['144-byte key on r', { network: 'r', app_pk: ckdKeyHex(5n) }],
   ]) {
+    // Refused before any state or cookie, and sent back to the page with a readable code (never a raw JSON page).
     const r = await start_(params);
-    assert.equal(r.status, 400, what);
-    assert.equal((await r.json()).error, 'bad_app_pk', what);
+    assert.equal(r.status, 302, what);
+    assert.equal(r.headers.get('location'), 'https://zecdrop.example/c#error=bad_app_pk', what);
     assert.equal(r.headers.get('set-cookie'), null, what);
   }
   assert.equal((await start_({ network: 'r', app_pk: bytesToHex(randomBytes(32)) })).status, 302, 'r keeps the X25519 key');

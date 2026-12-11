@@ -5,6 +5,8 @@
 //   GET  /oauth/start?return_to=&app_pk=&network=&salts=<hex>[,<hex>]   -> 302 to X's authorize page (PKCE S256)
 //                                                              + HttpOnly cookie holding H(state)
 //   GET  /oauth/callback?code=&state=                       -> 302 to return_to#x_id=&expiry=&i0=&a0=[&i1=&a1=]
+// Sign-in failures after return_to is known come back as 302 to return_to#error=<code> (never a raw JSON page); a
+// state the attestor no longer knows (expired or restarted) goes to <first return origin>/c#error=signin_expired.
 // In real mode the only way to an attestation is /oauth/callback: the X token there came from our own code exchange
 // (our client id, our PKCE verifier), so it was issued to this app for this sign-in. POST /attest would trust any
 // bearer token the caller holds, e.g. one minted for some other X app the victim once authorised, so it is 403.
@@ -264,9 +266,22 @@ export function createAttestor({
   /** Returns { location, cookie }: the cookie carries H(state) so only this browser can finish the sign-in. */
   function oauthStart(url, req) {
     if (!oauth) throw new HttpError(501, 'oauth_not_configured');
-    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
     const q = url.searchParams;
+    // A bad or foreign return_to is the one failure answered here (JSON 400): there is no page of ours to send the
+    // browser back to, and sending it to that address would make this an open redirect.
     const returnTo = returnTarget(q.get('return_to'));
+    try {
+      return oauthStartFor(q, req, returnTo);
+    } catch (e) {
+      // Every other failure (rate limit, bad card parameters, too many pending sign-ins) is a full-page navigation away
+      // from the card: send the browser back to it with a readable #error=<code> instead of a raw JSON page.
+      if (!(e instanceof HttpError)) log({ event: 'error', message: String(e?.message || e) });
+      return { location: `${returnTo}#${new URLSearchParams({ error: e instanceof HttpError ? e.code : 'internal' })}`, cookie: null };
+    }
+  }
+
+  function oauthStartFor(q, req, returnTo) {
+    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
     const stateCookie = (state) => `${stateName}=${stateHash(state)}; Max-Age=${STATE_COOKIE_MAX_AGE}; ${cookieAttrs}`;
     const authorize = (state, challenge) => buildAuthorizeUrl({ clientId: oauth.clientId, redirectUri: oauth.redirectUri, state, challenge, authorizeUrl });
     if (q.get('signin') === '1') {
@@ -295,19 +310,28 @@ export function createAttestor({
     // The state must come back to the browser that started it. Checked before take(), so a forged callback (someone
     // else's code + state, no cookie) neither attests nor burns the pending entry.
     const h = stateHash(state);
+    // A state this process no longer knows: the sign-in took longer than the pending entry lives (10 min, = the state
+    // cookie's Max-Age), or the attestor restarted meanwhile. Its return_to is gone with it, so the browser goes to the
+    // pages' own claim page (a fixed origin from config, never one from the request) with a readable error. No code
+    // exchange and no attestation happen on this path.
+    const expiredBack = () => `${oauth.returnOrigins[0]}/c#${new URLSearchParams({ error: 'signin_expired' })}`;
     if (!readCookies(req, stateName).some((c) => sameString(c, h))) {
       // Not this browser's sign-in (or the cookie was lost, e.g. an app hand-off on a phone). Do not attest and do not
       // burn the entry; if the state is known, send the browser back to its card page with a readable error.
       const known = pending.peek(state);
       if (known) return `${known.returnTo}#${new URLSearchParams({ error: 'state_not_bound_to_browser' })}`;
-      throw new HttpError(400, 'state_not_bound_to_browser');
+      return expiredBack();
     }
     const cookies = [`${stateName}=; Max-Age=0; ${cookieAttrs}`];
     res.setHeader('set-cookie', cookies);
     const p = pending.take(state);
-    if (!p) throw new HttpError(400, 'bad_state');
+    if (!p) return expiredBack();
     const back = (params) => `${p.returnTo}#${new URLSearchParams(params)}`;
-    if (q.get('error') || !q.get('code')) return back({ error: 'x_denied' });
+    // Only access_denied means the person said no; any other error from X (server_error, temporarily_unavailable,
+    // invalid_request), or no code at all, is X failing, not the person refusing.
+    const xError = q.get('error');
+    if (xError === 'access_denied') return back({ error: 'x_denied' });
+    if (xError || !q.get('code')) return back({ error: 'x_error' });
     let token;
     try {
       token = await exchangeCode({ code: q.get('code'), verifier: p.verifier, ...oauth, fetch, base: xApiBase });
@@ -366,7 +390,7 @@ export function createAttestor({
       }
       if (req.method === 'GET' && url.pathname === '/oauth/start') {
         const { location, cookie } = oauthStart(url, req);
-        res.writeHead(302, { location, 'set-cookie': cookie, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        res.writeHead(302, { location, ...(cookie ? { 'set-cookie': cookie } : {}), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         return res.end();
       }
       if (req.method === 'GET' && url.pathname === '/oauth/callback') {

@@ -7,7 +7,8 @@ import { bls12_381 } from '@noble/curves/bls12-381.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js';
 import { attestationMessage } from '../src/attestation.js';
-import { clientIp, isLoopbackAddress } from '../src/http.js';
+import { HttpError, clientIp, isLoopbackAddress } from '../src/http.js';
+import { PendingStore } from '../src/oauth.js';
 import { computeIdentity, isXId } from '../src/identity.js';
 import { STATE_COOKIE, createAttestor } from '../src/server.js';
 import { mockWhoAmI } from '../src/x-identity.js';
@@ -187,9 +188,10 @@ test('OAuth 2.0 PKCE: start redirects with S256 challenge; callback exchanges, a
   assert.equal(createHash('sha256').update(verifier).digest('base64url'), auth.searchParams.get('code_challenge'));
   assert.ok(fetch.calls.some((c) => c.url.endsWith('/2/oauth2/revoke')));
 
-  // state is single-use
+  // state is single-use: a replay attests nothing and goes back to the claim page as an expired sign-in
   const again = await callback(s, `code=the-code&state=${state}`, cookie);
-  assert.equal(again.status, 400);
+  assert.equal(again.status, 302);
+  assert.equal(again.headers.get('location'), 'https://zec.example/c#error=signin_expired');
 });
 
 test('OAuth state is bound to the starting browser: HttpOnly/SameSite=Lax/Secure cookie with H(state), required at callback', async (t) => {
@@ -214,8 +216,12 @@ test('OAuth state is bound to the starting browser: HttpOnly/SameSite=Lax/Secure
   const wrongCookie = await callback(s, `code=the-code&state=${attacker.state}`, victim.cookie);
   assert.equal(wrongCookie.status, 302);
   assert.equal(errOf(wrongCookie).get('error'), 'state_not_bound_to_browser');
-  // An unknown state still gets a bare 400.
-  assert.equal((await callback(s, 'code=the-code&state=unknown-state')).status, 400);
+  // An unknown state goes to the pages' own claim page (fixed by config, not by the request) as an expired sign-in.
+  const unknown = await callback(s, 'code=the-code&state=unknown-state');
+  assert.equal(unknown.status, 302);
+  assert.equal(unknown.headers.get('location'), 'https://zec.example/c#error=signin_expired');
+  // A callback with no state at all is still a bare 400.
+  assert.equal((await callback(s, 'code=the-code')).status, 400);
   assert.equal(fetch.calls.length, 0, 'no code exchange without the cookie');
 
   // Neither failure consumed a pending entry: the real owners still finish.
@@ -244,6 +250,91 @@ test('OAuth: return_to outside the allowlist is refused; X denial returns an err
   const { state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt });
   const denied = await callback(s, `error=access_denied&state=${state}`, cookie);
   assert.equal(new URL(denied.headers.get('location')).hash, '#error=x_denied');
+});
+
+test('OAuth: an X-side error (server_error, temporarily_unavailable) or a callback with no code is x_error, not "refused"', async (t) => {
+  const fetch = fakeX();
+  const s = await start({ mode: 'real', fetch, oauth: OAUTH });
+  t.after(s.close);
+  for (const q of ['error=server_error', 'error=temporarily_unavailable', 'error=invalid_request', '']) {
+    const { state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt });
+    const r = await callback(s, `${q}${q ? '&' : ''}state=${state}`, cookie);
+    assert.equal(r.status, 302, q);
+    assert.equal(r.headers.get('location'), 'https://zec.example/c#error=x_error', q);
+  }
+  assert.equal(fetch.calls.length, 0, 'no code exchange');
+});
+
+test('OAuth: a sign-in slower than 10 minutes, or one the attestor forgot in a restart, returns to the claim page as signin_expired', async (t) => {
+  let clock = T0;
+  const fetch = fakeX({ meId: '1234' });
+  const s = await start({ mode: 'real', fetch, oauth: OAUTH, now: () => clock });
+  t.after(s.close);
+  const q = { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt };
+  // Cookie still sent (a browser that kept it), entry past its 10 minutes.
+  const slow = await oauthStart(s, q);
+  clock += 601_000;
+  const late = await callback(s, `code=the-code&state=${slow.state}`, slow.cookie);
+  assert.equal(late.status, 302);
+  assert.equal(late.headers.get('location'), 'https://zec.example/c#error=signin_expired');
+  assert.match(late.headers.get('set-cookie'), new RegExp(`^${STATE_COOKIE}=; Max-Age=0;`), 'the stale state cookie is cleared');
+  // Cookie gone too (its Max-Age is the same 10 minutes): the same readable return, not a bare 400.
+  const slow2 = await oauthStart(s, q);
+  clock += 601_000;
+  const late2 = await callback(s, `code=the-code&state=${slow2.state}`);
+  assert.equal(late2.headers.get('location'), 'https://zec.example/c#error=signin_expired');
+  // A restarted attestor (a new instance with the same config) does not know the state.
+  const before = await oauthStart(s, q);
+  const restarted = await start({ mode: 'real', fetch, oauth: OAUTH, now: () => clock });
+  t.after(restarted.close);
+  const after = await callback(restarted, `code=the-code&state=${before.state}`, before.cookie);
+  assert.equal(after.status, 302);
+  assert.equal(after.headers.get('location'), 'https://zec.example/c#error=signin_expired');
+  assert.equal(fetch.calls.length, 0, 'no code exchange, no attestation');
+});
+
+test('OAuth start: failures after return_to is checked go back to the page as #error=<code> with no state cookie; a bad return_to stays a JSON 400', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, perIp: { limit: 1, windowMs: 60_000 } });
+  t.after(s.close);
+  const q = (extra) => `${s.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt, ...extra });
+  assert.equal((await globalThis.fetch(q(), { redirect: 'manual' })).status, 302); // uses the one request this minute
+  const limited = await globalThis.fetch(q(), { redirect: 'manual' });
+  assert.equal(limited.status, 302);
+  assert.equal(limited.headers.get('location'), 'https://zec.example/c#error=rate_limited');
+  assert.equal(limited.headers.get('set-cookie'), null);
+  assert.equal(limited.headers.get('cache-control'), 'no-store');
+  // Never an open redirect: a foreign return_to is refused as JSON even with the limiter spent.
+  const evil = await globalThis.fetch(q({ return_to: 'https://evil.example/c' }), { redirect: 'manual' });
+  assert.equal(evil.status, 400);
+  assert.equal((await evil.json()).error, 'return_to_not_allowed');
+
+  const s2 = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH });
+  t.after(s2.close);
+  const bad = await globalThis.fetch(`${s2.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://zec.example/c', app_pk: ckdPk, network: 'x', salts: salt }), { redirect: 'manual' });
+  assert.equal(bad.headers.get('location'), 'https://zec.example/c#error=bad_network');
+  assert.equal(bad.headers.get('set-cookie'), null);
+});
+
+test('OAuth: the per-id limit spent at the callback returns #error=rate_limited, with the session still set (X proved the id)', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX({ meId: '1234' }), oauth: OAUTH, perXId: { limit: 1, windowMs: 3_600_000 } });
+  t.after(s.close);
+  const q = { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt };
+  const first = await oauthStart(s, q);
+  const ok = await callback(s, `code=the-code&state=${first.state}`, first.cookie);
+  assert.equal(new URLSearchParams(new URL(ok.headers.get('location')).hash.slice(1)).get('x_id'), '1234');
+  const second = await oauthStart(s, q);
+  const limited = await callback(s, `code=the-code&state=${second.state}`, second.cookie);
+  assert.equal(limited.status, 302);
+  const frag = new URLSearchParams(new URL(limited.headers.get('location')).hash.slice(1));
+  assert.equal(frag.get('error'), 'rate_limited');
+  for (const k of ['x_id', 'i0', 'a0']) assert.equal(frag.get(k), null, k);
+  assert.ok(limited.headers.getSetCookie().some((c) => /zecdrop_session=[^;]+; Max-Age=/.test(c)), 'session cookie set');
+});
+
+test('PendingStore: too many sign-ins in flight is a 503 busy (sent back to the page), not an internal error', () => {
+  const p = new PendingStore({ max: 1, now: () => T0 });
+  p.put({});
+  assert.throws(() => p.put({}), (e) => e instanceof HttpError && e.status === 503 && e.code === 'busy');
 });
 
 test('OAuth: an X id of 2^64 or more from /2/users/me is refused', async (t) => {
