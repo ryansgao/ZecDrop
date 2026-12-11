@@ -303,7 +303,8 @@ export function cardChainState({
         state: 'behind',
         text: 'not visible yet: the Zcash network server this page uses is behind',
         warn: `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
-          "so it cannot see this card's money yet. Nothing has moved. Try again later, or use Copy link for Zodl above.",
+          "so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl below, or later tap Send to my " +
+          'Zcash address or Pass it on: each reads the network again.',
       };
     }
     const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
@@ -381,7 +382,10 @@ export function engineErrorKind(message) {
   return 'user';
 }
 
+// The claim-here lines sit below the Copy link for Zodl button; the Amount row and its warning above it (claim.html), and
+// nothing re-reads the amount by itself: the claim buttons do.
 const NEXT_ZODL = 'Try again in a minute, or use Copy link for Zodl above.';
+const AMOUNT_NEXT = 'Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.';
 
 /** Why the network refused a transaction, in words: ' because …', or the server's own words without its code. */
 function refusalReason(m) {
@@ -409,15 +413,15 @@ export function engineErrorText(message, { amountRow = false } = {}) {
       return `The Zcash network refused this transaction${refusalReason(m)}. Nothing moved: the money is still on this card. Try again in a minute.`;
     case 'busy':
       return amountRow
-        ? `could not read the Zcash network just now: this site's connection to it is busy. ${NEXT_ZODL}`
+        ? `could not read the Zcash network just now: this site's connection to it is busy. ${AMOUNT_NEXT}`
         : `This site's connection to the Zcash network is busy. Nothing moved. ${NEXT_ZODL}`;
     case 'chain':
       return amountRow
-        ? 'could not read the Zcash network: the server this site uses is on a different Zcash network. Use Copy link for Zodl above.'
+        ? 'could not read the Zcash network: the server this site uses is on a different Zcash network. Use Copy link for Zodl below.'
         : 'The Zcash network server this site uses is on a different Zcash network, so this page cannot move the card. Nothing moved. Use Copy link for Zodl above.';
     case 'unreachable':
       return amountRow
-        ? `could not read the Zcash network just now. ${NEXT_ZODL}`
+        ? `could not read the Zcash network just now. ${AMOUNT_NEXT}`
         : `Could not reach the Zcash network server just now. Nothing moved. ${NEXT_ZODL}`;
     default:
       return m.replace(/^(link|server|chain|scan|recipient|funds|build): /, '');

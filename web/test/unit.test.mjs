@@ -583,7 +583,7 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   // A server whose newest block is old, or that is below the card's birthday, cannot see the money: not "empty".
   const stale = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 40 * 60 }, NOW);
   assert.equal(stale.state, 'behind');
-  assert.equal(stale.warn, "The Zcash network server this page uses is behind (its newest block is about 40 minutes old), so it cannot see this card's money yet. Nothing has moved. Try again later, or use Copy link for Zodl above.");
+  assert.equal(stale.warn, "The Zcash network server this page uses is behind (its newest block is about 40 minutes old), so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl below, or later tap Send to my Zcash address or Pass it on: each reads the network again.");
   const ahead = cardChainState({ balanceZats: 0, spendableZats: 0, tip: 100, birthday: 120, tipTime: null }, NOW);
   assert.equal(ahead.state, 'behind');
   assert.match(ahead.warn, /^The Zcash network server this page uses is behind, so it cannot see/);
@@ -627,7 +627,13 @@ test('engine errors in words: no raw gRPC text, "nothing moved" only when true, 
     const t = engineErrorText(m);
     assert.equal(t, 'Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
     const row = engineErrorText(m, { amountRow: true });
-    assert.equal(row, 'could not read the Zcash network just now. Try again in a minute, or use Copy link for Zodl above.');
+    assert.equal(row, 'could not read the Zcash network just now. Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.');
+  }
+  // The Amount row and its warning sit above the Copy link for Zodl button (claim.html), the claim-here lines below it.
+  for (const m of [DOWN_502, RATE_LIMITED, 'chain: wrong network']) {
+    assert.doesNotMatch(engineErrorText(m, { amountRow: true }), /above/, m);
+    assert.match(engineErrorText(m, { amountRow: true }), /Copy link for Zodl below\b/, m);
+    assert.match(engineErrorText(m), /Copy link for Zodl above\./, m);
   }
   assert.equal(engineErrorKind(RATE_LIMITED), 'busy');
   assert.equal(engineErrorText(RATE_LIMITED), "This site's connection to the Zcash network is busy. Nothing moved. Try again in a minute, or use Copy link for Zodl above.");

@@ -1381,7 +1381,7 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   // The amount check right after opening reads the chain (this run's claimed server answers 502); wait for it first.
   await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network');
   // F3: in words, with a next step; no raw gRPC text.
-  await expect(page.locator('#opened-amount')).toContainText('Try again in a minute, or use Copy link for Zodl above.');
+  await expect(page.locator('#opened-amount')).toContainText('Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.');
   await expect(page.locator('#opened-amount')).not.toContainText('code:');
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill('tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd');
@@ -2009,7 +2009,7 @@ test('a light-wallet server that never answers: the amount check and a claim fai
   await claimConfig(page, { engineDeadlines: { scanStallMs: 400, statusMs: 400, sendStallMs: 400 } });
   await stubEngine(page, { scan: [{ hang: true }] });
   await page.goto(`/c#${bearerFragment('t', 17)}`);
-  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Try again in a minute, or use Copy link for Zodl above.');
+  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.');
   await page.locator('#pass-start').click();
   await expect(page.locator('#here-error')).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
   await expect(page.locator('#step-scan')).toHaveAttribute('data-state', 'failed');
