@@ -135,7 +135,8 @@ export function createAttestor({
 
   /** Core: the X id is already proven; build signed attestations for each salt. */
   function attestFor(xId, salts, network, appPk) {
-    if (!xidLimiter.hit(xId)) throw new HttpError(429, 'rate_limited');
+    // Its own code: this is one X account's hour, not the per-IP minute ('rate_limited'), and the page says so.
+    if (!xidLimiter.hit(xId)) throw new HttpError(429, 'xid_rate_limited');
     const expiry = Math.floor(now() / 1000) + ttlSec;
     return salts.map((salt) => {
       const identity = computeIdentity(xId, salt, network);

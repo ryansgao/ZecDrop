@@ -122,7 +122,17 @@ test('rate limit per X id', async (t) => {
   const b = { x_access_token: 'mock:77', x_id: '77', salt, network: 'r', app_pk: appPk };
   assert.equal((await post(s.base, b)).status, 200);
   assert.equal((await post(s.base, b)).status, 200);
-  assert.equal((await post(s.base, b)).status, 429);
+  assert.deepEqual(await post(s.base, b), { status: 429, json: { error: 'xid_rate_limited' } });
+});
+
+test('OAuth: over the per-X-id hour the callback returns #error=xid_rate_limited (not the per-IP code)', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, perXId: { limit: 1, windowMs: 3_600_000 } });
+  t.after(s.close);
+  for (const want of [null, 'xid_rate_limited']) {
+    const { state, cookie } = await oauthStart(s, { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt });
+    const frag = new URLSearchParams(new URL((await callback(s, `code=the-code&state=${state}`, cookie)).headers.get('location')).hash.slice(1));
+    assert.equal(frag.get('error'), want);
+  }
 });
 
 const OAUTH = { clientId: 'cid', redirectUri: 'https://att.example/oauth/callback', returnOrigins: ['https://zec.example'] };

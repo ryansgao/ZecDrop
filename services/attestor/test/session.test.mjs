@@ -161,7 +161,9 @@ test('the session is checked like a sign-in: bad network, salts and app keys ref
   ]) assert.equal((await sessionPost(s, '/session/attest', bad, { cookie })).status, 400, JSON.stringify(bad).slice(0, 80));
   const ok = { network: 't', salts: [salt], app_pk: ckdPk };
   assert.equal((await sessionPost(s, '/session/attest', ok, { cookie })).status, 200);
-  assert.equal((await sessionPost(s, '/session/attest', ok, { cookie })).status, 429);
+  const over = await sessionPost(s, '/session/attest', ok, { cookie });
+  assert.equal(over.status, 429);
+  assert.equal((await over.json()).error, 'xid_rate_limited', 'the per-account hour, told apart from the per-IP minute');
 });
 
 test('per-id budget: reading the session costs nothing, each card opened costs one (as a sign-in did before sessions)', async (t) => {

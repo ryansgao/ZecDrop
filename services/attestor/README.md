@@ -47,7 +47,7 @@ ATTESTOR_MODE=mock npm start               # 127.0.0.1:8787; or `node ../dev.mjs
 | `POST /session/mock { x_access_token: "mock:<id>", handle }` | **Mock mode only** (real mode: 403 `mock_signin_disabled_in_real_mode`): the send page's stand-in for X sign-in; sets a session with that handle |
 | `GET /oauth/callback?code=&state=` | requires that cookie to match H(state) (else 400 `state_not_bound_to_browser`, nothing consumed, no code exchange), exchanges the code at `https://api.x.com/2/oauth2/token`, calls `/2/users/me` with that token, attests each salt (recipient and sender envelopes), revokes the token, clears the cookie, 302 to `return_to#x_id=&expiry=&i0=&a0=[&i1=&a1=]`. The X token never reaches the browser |
 
-Expiry is now + 300 s. Rate limits: 20 attestations per X id per hour, 240 requests per IP per minute (in memory; a flood guard sized for ~60 people signing in behind one NAT, ~4 requests each). One card opened costs one unit
+Expiry is now + 300 s. Rate limits: 20 attestations per X id per hour (429 `xid_rate_limited`; `#error=xid_rate_limited` on the callback), 240 requests per IP per minute (429 `rate_limited`) (in memory; a flood guard sized for ~60 people signing in behind one NAT, ~4 requests each). One card opened costs one unit
 of the per-id budget whether it came through X or the sign-in session (a reclaim copy rides in the same call); reading
 the session (`POST /session`) costs none. So a recipient can open 20 cards an hour; the relayer's own per-identity
 limit (6 claims per card per hour) is the tighter one for retries of a single card.
