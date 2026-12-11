@@ -1,0 +1,14 @@
+{
+  "format": "FORMAT rev 4: sender proof p over the envelope-v2.json link. Signature cross-checked with an independent Ed25519 (Python cryptography / OpenSSL)",
+  "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+  "attestorPublicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+  "mode": "real",
+  "xId": "1234",
+  "handle": "alice_99",
+  "iat": 1796976000,
+  "linkVector": "envelope-v2.json",
+  "digestHex": "ff9749f1a645d1e5b0ddf5c08accf856ae7b5abed67df95b7ab9514321c771bf",
+  "messageHex": "7a656364726f702d73656e6465722d76313a7265616c003132333400616c6963655f393900000000006b1bad80ff9749f1a645d1e5b0ddf5c08accf856ae7b5abed67df95b7ab9514321c771bf",
+  "signatureHex": "9378caa77039e81f4fbe13e0f0ab0bd08fddc31632dd5bc61acea563088d709edaf62728d6070b146c7133b05e59490ee112b7882314785aec6030704134d70e",
+  "p": "1234.1796976000.k3jKp3A56B9PvhPg8KsL0I_dwxYy3VvGGs6lYwiNcJ7a9ico1gcLFGxxM7BeWUkO4RK3iCMUeFrsYDBwQTTXDg"
+}

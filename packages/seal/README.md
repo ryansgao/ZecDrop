@@ -20,7 +20,7 @@ The envelope library for sealed cards: FORMAT-v1 sections 2 (sealed link), 3 (en
 
 ```bash
 npm install          # local only
-npm test             # tsc build + esbuild bundle + node --test (46 tests, ~4 s)
+npm test             # tsc build + esbuild bundle + node --test (58 tests, ~8 s)
 npm run typecheck    # src + tests + scripts
 npm run vectors      # regenerate the known-answer vectors (only when the format changes on purpose)
 ```
@@ -43,8 +43,15 @@ openEnvelope(envelope, dG1Hex, xId, network, { hashToG1?, mpkG2Hex? })  // -> se
 envelopeIdentity(envelope, xId, network)            // identity the attestor / key service needs
 mockMasterKey()                                      // -> { msk: bigint, mskHex, mpkHex }
 mockExtract(msk | mskHex, identity, hashToG1?)       // -> dHex = msk·Q
-buildSealedLink({ origin, network, height, recipient, sender?, amount?, from? }) // -> https://host/c#v=1&...
-parseSealedLink(urlOrFragment)                       // -> same object (envelopes as Uint8Array)
+buildSealedLink({ origin, network, height, recipient, sender?, amount?, from?, proof? }) // -> https://host/c#v=1&...
+parseSealedLink(urlOrFragment)                       // -> same object (envelopes as Uint8Array; p kept as written)
+
+// Sender proof (FORMAT-v1 section 2.1, src/sender.ts; BACKLOG A2)
+sealedLinkFields(link)                               // 'v=..&n=..&h=..&r=..[&s=..][&a=..][&from=..]', fixed order, no p
+senderProofDigest(link)                              // SHA-256 of that: the card_hash the attestor signs over
+senderProofMessage({ xId, handle, iat, digest, mode }) // the signed bytes
+senderProofParam(xId, iat, signature64)              // -> the p value
+verifySenderProof(parsedLink, attestorPubHex, mode)  // -> { xId, handle, iat } or null; never throws
 appKeypair() / sealToAppKey(dBytesOrHex, appPkHex) / openWithAppKey(encryptedDHex, appSk)
 
 // NEAR CKD (FORMAT-v1 section 3.1, src/near.ts)

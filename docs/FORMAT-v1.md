@@ -1,6 +1,14 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2) and the v=2 link (rev 3, 2026-12-11)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11) and the sender proof (rev 4, 2026-12-11)
 
-The one contract every part of this repo shares. Change it only by bumping `v`.
+The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
+never needed to open a card.
+
+Rev 4 (2026-12-11) adds the optional link key **`p`**, the sender proof (section 2.1): the attestor's Ed25519 signature
+that whoever made the link was signed in with X as the account in `p`, under the handle in `from`, over a hash of every
+other key of the link. The claim page shows "@handle — checked with X" before anyone signs in when it verifies, and the
+usual "the link says" otherwise. Envelopes, `meta` and every other key are unchanged; links without `p` are exactly as
+before. A claim page older than rev 4 refuses a link that carries `p` (unknown key); only our own page parses these
+links, and it is deployed as one piece.
 
 Rev 3 (2026-12-11) adds sealed link **`v=2`**: the same keys and envelope layout, but the envelopes are version `0x02`
 and their AEAD also binds the link's `v`, `n`, `h`, `a` and `from`, so editing any of them in a posted link makes the
@@ -32,7 +40,7 @@ https://gift.zodl.com/#v=1&key=<zgift bech32m>&height=<birthday>[&amount=<ZEC de
 ## 2. The sealed link (what gets posted on X)
 
 ```
-https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<envelope for sender>[&a=<ZEC>][&from=<sender display>]
+https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<envelope for sender>[&a=<ZEC>][&from=<sender display>][&p=<sender proof>]
 ```
 
 - `n`: network (mainnet / testnet / regtest). `h`: birthday height of the card (section 1 `height`). It lives in the
@@ -48,9 +56,10 @@ https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<en
   be told apart). `s` itself is not bound: dropping the sender envelope only drops the reclaim copy. A `v=2` link must
   carry only `0x02` envelopes and a `v=1` link only `0x01` ones; the parser refuses a mix.
   What binding proves: the fields are what the card's maker wrote. It does not prove the maker is the X account named
-  in `from` (that needs the sender to sign in; backlog A2), nor that the card holds `a` (only the chain says that).
+  in `from` (that is the sender proof `p`, section 2.1), nor that the card holds `a` (only the chain says that).
 - **Display rule (both versions).** Before the card opens, the claim page shows `a` and `from` only as "the link says
-  …". After it opens, it scans the card and shows the on-chain balance as the amount, with a warning if it holds less
+  …". The one exception is a sender proof that verifies (section 2.1): then `from` shows as "@handle — checked with X".
+  After it opens, it scans the card and shows the on-chain balance as the amount, with a warning if it holds less
   than `a` or nothing. Where it cannot read the chain (mainnet, or no light-wallet server) it says what the amount rests
   on, still as "the link says …" (a fresh `v=2` link can state any amount; the binding only shows it was not edited),
   and that the wallet shows the real amount.
@@ -59,11 +68,50 @@ https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<en
   - `a` and `from` are display only. The claim page shows the on-chain amount after unsealing and must not copy `a`,
     `from` or any other link field into the unsealed card link (section 1) it hands to the wallet.
   - ~~Making any of them authenticated needs a `v` bump (put them in the aad or the sealed bytes).~~ Done as `v=2`.
-- Only base64url and decimal characters, plus `&`, `=`, and `.` in `a`. Fragments pass through X's link shortener, which
-  can read them; the seal, not the `#`, protects the card.
+- Only base64url and decimal characters, plus `&`, `=`, and `.` in `a` and `p`. Fragments pass through X's link
+  shortener, which can read them; the seal, not the `#`, protects the card.
 - Parser (packages/seal `parseSealedLink`) is strict: unknown or duplicate keys, a query string, a path other than `/c`,
   padded or wrong-length envelopes, `a` with more than 8 decimals, and `from` outside `[A-Za-z0-9_-]{1,64}` are
-  refused. Builders emit the keys in the order `v, n, h, r, s, a, from`.
+  refused. `p` is the exception: it is kept as written (at most 256 characters, not duplicated) whatever its shape,
+  because it is never needed to open the card and a damaged one must only mean "not checked". Builders emit the keys
+  in the order `v, n, h, r, s, a, from, p`, and accept only a well-formed `p`.
+
+### 2.1 Sender proof `p` (rev 4)
+
+```
+p      = <sender X id> "." <iat> "." base64url(signature[64])          # id canonical decimal, iat unix seconds
+digest = SHA-256(utf8(<the link's keys v, n, h, r, s, a, from, in that order, without p>))
+msg    = utf8("zecdrop-sender-v1:<mode>") || 0x00 || utf8(x_id) || 0x00 || utf8(handle) || 0x00 || u64_be(iat) || digest[32]
+signature = Ed25519(attestor key, msg)                                 # mode = mock | real, as in section 4
+```
+
+- `handle` is the link's `from`, which must be an X handle (`[A-Za-z0-9_]{1,15}`); otherwise there is nothing to check.
+  `iat` is when X confirmed this id and handle: the attestor's sign-in session (section 5), at most 30 days before the
+  card was made. The canonical key string is the builder's own encoding (packages/seal `sealedLinkFields`), so the
+  digest does not depend on the order the posted link happens to use.
+- **What it binds:** the sender's id and handle, the sign-in time, both envelopes (so the recipient, the reclaim copy
+  and, through their `meta`, the fields twice over), `v`, `n`, `h`, `a` and `from`. Editing, adding or removing any of
+  them, or moving `p` onto another card, makes it fail. Dropping `s` breaks the proof (unlike the envelope binding),
+  which only costs the checked label; the card still opens.
+- **Who signs:** the attestor, at `POST /session/sender` (section 5), for the id and handle of its own sign-in session,
+  never values from the request. The page sends only `digest`; the attestor never sees the envelopes. The tag differs
+  from the release attestation's (`zcard-attest-v1:`) at its second byte, so neither signature can stand for the other.
+- **Who checks:** the claim page, before sign-in: strict Ed25519 (RFC 8032, @noble/curves, non-canonical encodings
+  refused) against the attestor key the card's gate contract holds (`attestor_public_key` in the gate's `config` view,
+  which `set_attestor_public_key` can rotate). The page reads it from the relayer's `GET /config` (`/api/near/config`),
+  which reads the gate's view and re-reads it after a rotation; the page uses it only if the `gate` it names is the
+  card's pinned `GATE`. Mode: `real` for the pinned gate; `mock` for the dev server's mock gate and for regtest, so a
+  mock proof (anyone can get one in dev) never shows as checked on a real page. No proof, a malformed or failing one,
+  no handle in `from`, or no key: the sender is shown as "the link says", exactly as without `p`.
+- **What it proves:** a browser signed in with X as that account (id, and the handle it had at `iat`) asked for this
+  exact link. It does not prove the card is funded (only the chain says that), and it is only as strong as the
+  attestor key and the relayer that serves it: the page trusts the relayer for the key rather than reading NEAR itself
+  (its CSP allows no third-party connection). The page shows the account number and the date beside the handle, because
+  handles change hands and the number does not.
+- **Length:** `p` is 117 characters for a 19-digit X id (`&p=` makes 120): a typical sealed link with a reclaim copy
+  goes from 562 to 682 characters on `https://zecdrop.ships.sh` (amount `0.05`, `from` five characters). In a short
+  path (backlog A3, `/d/<id>`), `p` would be stored with the envelopes and the digest computed over the same canonical
+  key string, so nothing in the proof changes.
 
 ## 3. Envelope (identity-based encryption, Boneh–Franklin style over BLS12-381)
 
@@ -243,7 +291,13 @@ All binary values in JSON are lowercase hex.
   `{x_id, expiry, attestations:[{identity, attestation}]}` (same checks, rate limit and signed message as the
   callback), `POST /session/end` clears it and ends every session of that id issued until then, on every browser (a
   per-id cutoff kept next to the attestor key; a session with `iat` ≤ its id's cutoff is refused). The claim page
-  never opens a card by itself through a session: one tap, because each try is a key-network claim recorded on NEAR. All three answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS`
+  never opens a card by itself through a session: one tap, because each try is a key-network claim recorded on NEAR.
+  **Sender (rev 4):** `GET /oauth/start?return_to=<page>/s&signin=1` (no `network`, `salts` or `app_pk`: 400
+  `signin_takes_no_card` otherwise) runs the same X sign-in but attests nothing; its callback sets the session and
+  returns `return_to#signed_in=1` (or `#error=…`). `POST /session/sender {card_hash: hex 32}` → `{x_id, handle, iat,
+  signature}`: the section 2.1 signature for the session's id and handle (`iat` = the session's, in seconds; 401
+  `no_session`, 409 `no_handle`, 400 `bad_card_hash`). Mock mode only: `POST /session/mock {x_access_token:
+  "mock:<id>", handle}` sets a session with that handle (real mode: 403). All the `/session*` routes answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS`
   (mock mode: a loopback origin) and `Sec-Fetch-Site`, if sent, is `same-origin`; they send no CORS headers. What a
   session proves: this browser completed X sign-in as that id within 30 days.
 - **Mock mode** (loopback only): `POST /attest { x_access_token: "mock:<id>", x_id, salts, network, app_pk }` signs with

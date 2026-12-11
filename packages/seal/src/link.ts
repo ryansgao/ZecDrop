@@ -1,10 +1,11 @@
 /**
  * FORMAT-v1 section 2: the sealed link posted on X.
  *
- *   https://<our host>/c#v=<1|2>&n=<m|t|r>&h=<birthday>&r=<envelope>&s=<envelope>[&a=<ZEC>][&from=<sender display>]
+ *   https://<our host>/c#v=<1|2>&n=<m|t|r>&h=<birthday>&r=<envelope>&s=<envelope>[&a=<ZEC>][&from=<sender display>][&p=<sender proof>]
  *
  * v=1: n, h, a and from are unauthenticated (anyone can edit them). v=2 (FORMAT-v2): the envelopes are version 2
  * and their AEAD binds `linkMeta(...)`, so an edited field makes the card refuse to open. Same keys, same order.
+ * p (rev 4): the attestor's signature that the sender signed in with X as `from` (sender.ts). Never needed to open.
  */
 import { SealError } from './errors.ts';
 import { networkCode, type Network, type NetworkCode } from './network.ts';
@@ -29,6 +30,11 @@ export interface SealedLink {
   from?: string;
   /** v=2 only: the canonical field string the envelopes bind; pass it to openEnvelope as `meta`. */
   meta?: string;
+  /**
+   * Sender proof (`p`) as written in the link. Advisory: the parser keeps any bounded value (a malformed or forged one
+   * only means "not checked") and `verifySenderProof` decides. The builder accepts only a well-formed one.
+   */
+  proof?: string;
 }
 
 export interface SealedLinkInput extends Omit<SealedLink, 'network' | 'recipient' | 'sender' | 'version' | 'meta'> {
@@ -40,7 +46,10 @@ export interface SealedLinkInput extends Omit<SealedLink, 'network' | 'recipient
 const AMOUNT_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/; // ≤ 21M ZEC, ≤ 8 decimals (zatoshi)
 const FROM_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const HEIGHT_RE = /^(0|[1-9][0-9]{0,9})$/;
-const KEYS = ['v', 'n', 'h', 'r', 's', 'a', 'from'] as const;
+const KEYS = ['v', 'n', 'h', 'r', 's', 'a', 'from', 'p'] as const;
+/** p = <sender X id>.<sign-in time, unix s>.<Ed25519 signature, 64 bytes base64url> (sender.ts). */
+export const SENDER_PROOF_RE = /^([1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{86})$/;
+const PROOF_MAX = 256;
 
 function envBytes(e: Uint8Array | string, what: string): Uint8Array {
   const b = typeof e === 'string' ? b64uDecode(e, what) : e;
@@ -90,11 +99,10 @@ function checkFields(x: { height: number; amount?: string; from?: string }) {
 }
 
 /**
- * Build the sealed link. Parameter order is fixed: v, n, h, r, s, a, from. For v=2, seal the envelopes with
- * `linkMeta` of the same network, height, amount and from; a mismatch only shows when the card is opened.
+ * The link's keys without `p`, in the fixed order v, n, h, r, s, a, from: the bytes a sender proof covers (sender.ts).
+ * Takes a parsed link or builder input; the result is the same whatever order the original link used.
  */
-export function buildSealedLink(x: SealedLinkInput): string {
-  const origin = checkOrigin(x.origin);
+export function sealedLinkFields(x: Omit<SealedLinkInput, 'origin'> | SealedLink): string {
   checkFields(x);
   let n: NetworkCode;
   try {
@@ -111,7 +119,20 @@ export function buildSealedLink(x: SealedLinkInput): string {
   if (sb) parts.push(`s=${b64uEncode(sb)}`);
   if (x.amount !== undefined) parts.push(`a=${x.amount}`);
   if (x.from !== undefined) parts.push(`from=${x.from}`);
-  return `${origin}/c#${parts.join('&')}`;
+  return parts.join('&');
+}
+
+/**
+ * Build the sealed link. Parameter order is fixed: v, n, h, r, s, a, from, p. For v=2, seal the envelopes with
+ * `linkMeta` of the same network, height, amount and from; a mismatch only shows when the card is opened.
+ */
+export function buildSealedLink(x: SealedLinkInput): string {
+  const origin = checkOrigin(x.origin);
+  const fields = sealedLinkFields(x);
+  if (x.proof === undefined) return `${origin}/c#${fields}`;
+  if (typeof x.proof !== 'string' || !SENDER_PROOF_RE.test(x.proof))
+    throw new SealError('bad-link', 'p must be <x id>.<unix seconds>.<64-byte signature, base64url>');
+  return `${origin}/c#${fields}&p=${x.proof}`;
 }
 
 /**
@@ -160,6 +181,13 @@ export function parseSealedLink(link: string): SealedLink {
   if (s !== undefined) out.sender = envBytes(s, 'sender');
   if (m.has('a')) out.amount = m.get('a');
   if (m.has('from')) out.from = m.get('from');
+  // p is kept as written (bounded), whatever its shape: it is never needed to open the card, so a damaged or forged
+  // one must leave the card openable and only show as "not checked" (sender.ts verifySenderProof).
+  const p = m.get('p');
+  if (p !== undefined) {
+    if (p.length > PROOF_MAX) throw new SealError('bad-link', 'p is too long');
+    out.proof = p;
+  }
   checkFields(out);
   for (const env of [out.recipient, out.sender]) {
     if (env && env[0] !== ENV_VERSION_FOR_LINK[version])

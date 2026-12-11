@@ -25,7 +25,10 @@ export {
   type ParsedEnvelope,
   type MockMasterKey,
 } from './envelope.ts';
-export { buildSealedLink, parseSealedLink, linkMeta, type SealedLink, type SealedLinkInput } from './link.ts';
+export { buildSealedLink, parseSealedLink, linkMeta, sealedLinkFields, SENDER_PROOF_RE, type SealedLink, type SealedLinkInput } from './link.ts';
+export {
+  X_HANDLE_RE, senderProofDigest, senderProofMessage, senderProofParam, verifySenderProof, type SenderProof,
+} from './sender.ts';
 export { APP_BLOB_VERSION, appKeypair, sealToAppKey, openWithAppKey, type AppKeypair } from './appkey.ts';
 export {
   NEAR_CKD_DST,
