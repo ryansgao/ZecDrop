@@ -1889,6 +1889,38 @@ test('a refused broadcast with nothing of ours out: "another transaction is movi
   expect(problems).toEqual([]);
 });
 
+test('a pass-on refused as a conflict hides the new card: Pass it on starts over, and its card needs saving again before money moves (F9)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: Array.from({ length: 6 }, () => ({ result: summary() })),
+    passOnCard: [{ result: NEW_CARD }],
+    sweep: [sweepAnswer(TX_A, { error: SPEND_CONFLICT })],
+    status: [unmined()],
+  });
+  await openStubbedCard(page, 13);
+  await passOnAndMove(page);
+  const err = page.locator('#here-error');
+  await expect(err).toContainText('Nothing was moved into the new card that was shown, so do not send its link.');
+  await expect(page.locator('#new-card')).toBeHidden();
+  // The button no longer names a card that is not on screen, and the save tick is gone with the card.
+  await expect(page.locator('#pass-start')).toHaveText('Pass it on');
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  await expect(page.locator('#new-saved-row')).toBeHidden();
+  await expect(page.locator('#new-saved')).not.toBeChecked();
+  const kept = await page.evaluate(() => Object.entries(localStorage).find(([k]) => k.startsWith('zecdrop-pass-on:'))?.[1]);
+  expect(JSON.parse(kept)).toMatchObject({ saved: false, moveStarted: false }); // a reload does not say money may be in it
+  // One tap shows the same card again and waits for its link to be saved: no money moves on that tap.
+  const link = await page.locator('#new-link').inputValue();
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await expect(page.locator('#new-link')).toHaveValue(link);
+  await expect(page.locator('#pass-start')).toHaveText('Move the money into the new card');
+  await expect(page.locator('#pass-start')).toBeDisabled();
+  expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'sweep')).toHaveLength(1);
+  expect(problems).toEqual([]);
+});
+
 test('a refusal for another reason (Zebra answers -25 for all) is not called a race: the money is still on the card (F4)', async ({ page, baseURL }) => {
   await claimConfig(page);
   await stubEngine(page, {
@@ -1953,6 +1985,38 @@ test('a sweep the server took but that never confirms: dropped when another clai
   await p2.close();
 });
 
+test('two tabs on one card: a move into the new card started in the other tab is known here, so this tab\'s conflict never says to drop that card (F9)', async ({ context, baseURL }) => {
+  // Tab A makes the new card and saves its link.
+  const a = await context.newPage();
+  await claimConfig(a);
+  await stubEngine(a, { scan: [{ result: summary() }], passOnCard: [{ result: NEW_CARD }], sweep: [{ hang: true }] });
+  await openStubbedCard(a, 29);
+  await a.locator('#pass-start').click();
+  await expect(a.locator('#new-card')).toBeVisible();
+  await a.locator('#new-saved').check();
+  // Tab B opens the same card: it shows A's new card, no move started yet.
+  const b = await context.newPage();
+  const problems = guard(b, baseURL);
+  await claimConfig(b);
+  await stubEngine(b, { scan: [{ result: summary() }], sweep: [sweepAnswer(TX_B, { error: SPEND_CONFLICT })] });
+  await openStubbedCard(b, 29);
+  await expect(b.locator('#new-card-restored')).toContainText('did not start moving the money into it');
+  await expect(b.locator('#new-link')).toHaveValue(NEW_CARD.link);
+  // A starts the move (its sweep is proving); then B taps Move too and meets A's transaction as a conflict.
+  await a.locator('#pass-start').click();
+  await expect.poll(() => b.evaluate(() => Object.values(localStorage).some((v) => JSON.parse(v).moveStarted === true))).toBe(true);
+  await b.locator('#pass-start').click();
+  const err = b.locator('#here-error');
+  await expect(err).toContainText('keep its link');
+  await expect(err).not.toContainText('do not send its link');
+  await expect(b.locator('#new-card')).toBeVisible();
+  // B's own writes keep the started move on record for a later visit.
+  await b.locator('#new-saved').uncheck();
+  await b.locator('#new-saved').check();
+  expect(await b.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('zecdrop-pass-on:')).map(([, v]) => JSON.parse(v).moveStarted))).toEqual([true]);
+  expect(problems).toEqual([]);
+});
+
 test('a new card kept from an earlier visit, with a move into it started then: a conflict or a claimed card never hides it or says not to send its link', async ({ context, baseURL }) => {
   // Visit 1: the move's broadcast answer is lost, then the tab is closed.
   const first = await context.newPage();
@@ -1975,7 +2039,7 @@ test('a new card kept from an earlier visit, with a move into it started then: a
   await expect(page.locator('#new-link')).toHaveValue(NEW_CARD.link);
   await page.locator('#pass-start').click();
   const err = page.locator('#here-error');
-  await expect(err).toContainText('This browser started moving the money into the new card above on an earlier visit: keep its link');
+  await expect(err).toContainText('This browser started moving the money into the new card above, on an earlier visit or in another tab: keep its link');
   await expect(err).not.toContainText('do not send its link');
   await expect(page.locator('#new-card')).toBeVisible();
   // That move is now in a block: the card reads claimed, and the new card still stays, with the same advice.

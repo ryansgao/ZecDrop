@@ -416,8 +416,9 @@ async function openBearer(giftLink) {
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
 const here = {
   engine: null, busy: false, done: false, newCard: null, moveStarted: false, scan: null, scanAt: 0, amountRow: null, passing: false,
-  // A pass-on card restored from this browser with a move into it started on an earlier visit (restorePassOn): that move
-  // left no entry in `sent`, so until this page sees where the money went the new card may hold it.
+  // A pass-on card restored from this browser with a move into it started on an earlier visit (restorePassOn) or in
+  // another tab (the storage listener): that move left no entry in `sent`, so until this page sees where the money went
+  // the new card may hold it.
   movedEarlier: false,
   // This page's sweeps that reached the network and were not refused, until one is in a block or none can be any more:
   // { txid, targetHeight, expiryHeight, valueZats, kind }. While any is here, nothing may say "nothing moved".
@@ -656,7 +657,7 @@ async function claimHere(kind, to) {
       message, kind, refusal, rescan, newCard: !!here.newCard && !$('new-card').hidden, mayHaveSent: here.sent.length > 0,
       sentKinds: here.sent.map((c) => c.kind), movedEarlier: here.movedEarlier, cardGone,
     });
-    if (hideNewCard) show('new-card', false);
+    if (hideNewCard) passOnStartOver();
     setText('here-error', text);
     show('here-error', true);
     show('here-progress', false);
@@ -673,6 +674,19 @@ function passOnGate() {
   $('pass-start').textContent = 'Move the money into the new card';
   show('new-saved-row', true);
   $('pass-start').disabled = !$('new-saved').checked;
+}
+
+/**
+ * The new card was hidden because nothing reached it (the page says not to send its link): Pass it on starts over.
+ * The same card comes back on the next tap (it is kept), but its link must be saved again before money moves into it.
+ */
+function passOnStartOver() {
+  show('new-card', false);
+  show('new-saved-row', false);
+  $('pass-start').textContent = 'Pass it on';
+  $('new-saved').checked = false;
+  here.moveStarted = false;
+  if (here.newCard) keepPassOn(here.newCard);
 }
 
 // The new card made for "Pass it on", kept in this browser (localStorage) under the old card's address with no expiry:
@@ -696,6 +710,23 @@ function forgetPassOn() {
     // nothing kept
   }
 }
+
+// Another tab of this browser started the move into the same new card (it writes the kept entry before its broadcast;
+// the storage event reaches only the other tabs): from then on this tab treats it as a move started earlier, so a
+// failure here never says to drop that card, and this tab's own writes keep the move on record.
+addEventListener('storage', (e) => {
+  if (e.key !== PASS_ON_KEY() || !here.newCard) return;
+  let kept = null;
+  try {
+    kept = JSON.parse(e.newValue || 'null');
+  } catch {
+    return;
+  }
+  if (kept?.moveStarted === true && kept.link === here.newCard.link) {
+    here.moveStarted = true;
+    here.movedEarlier = true;
+  }
+});
 
 /** On opening a card this browser already started to pass on: show that new card again, with what is known. */
 function restorePassOn() {

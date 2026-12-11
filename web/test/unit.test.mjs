@@ -736,7 +736,7 @@ test('failed claim: what the page says depends on whether a sweep of its own may
   ]) {
     r = sweepFailureText({ kind: 'pass', newCard: true, movedEarlier: true, ...o });
     assert.equal(r.hideNewCard, false, o.message);
-    assert.match(r.text, /started moving the money into the new card above on an earlier visit: keep its link/, o.message);
+    assert.match(r.text, /started moving the money into the new card above, on an earlier visit or in another tab: keep its link/, o.message);
     assert.doesNotMatch(r.text, /do not send its link|Another claim of this card/, o.message);
   }
   assert.match(sweepDroppedText({ pass: true, movedEarlier: true }), /keep its link, because if that move is the one that went through, the money is there\.$/);

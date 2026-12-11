@@ -480,7 +480,7 @@ export function sweepFailureText({
     text = cls === 'refusal' ? refusal : engineErrorText(message);
   }
   if (earlier) {
-    text += ' This browser started moving the money into the new card above on an earlier visit: keep its link, because if that move went through, the money is there.';
+    text += ' This browser started moving the money into the new card above, on an earlier visit or in another tab: keep its link, because if that move went through, the money is there.';
   } else if (newCard && gone) {
     text += ' Nothing was moved into the new card that was shown, so do not send its link.';
   } else if (newCard && kind === 'pass') {
@@ -518,10 +518,10 @@ export function watchLineText({ confirmations = 0, height = null, kind, failures
 /** Another claim of the card is in a block, so the page's own sweep can never be. */
 export function sweepDroppedText({ pass = false, movedEarlier = false } = {}) {
   if (movedEarlier) {
-    // The claim in a block may be the move into the new card that this browser started on an earlier visit.
+    // The claim in a block may be the move into the new card that this browser started on an earlier visit or in another tab.
     return 'Another transaction moving this card\'s money was confirmed first, so the one from this visit was dropped. ' +
-      'This browser started moving the money into the new card above on an earlier visit: keep its link, because if that ' +
-      'move is the one that went through, the money is there.';
+      'This browser started moving the money into the new card above, on an earlier visit or in another tab: keep its ' +
+      'link, because if that move is the one that went through, the money is there.';
   }
   return 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed first. ' +
     `Your transaction was dropped, so nothing reached ${pass ? 'the new card: do not send its link' : 'your address'}.`;
