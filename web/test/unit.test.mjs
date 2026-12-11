@@ -854,6 +854,44 @@ test('engine deadlines: a silent scan fails as a server error and the next call 
   }
 });
 
+test('engine deadlines: a status poll stuck behind a sweep that is proving fails alone; the proof goes on (F9)', async () => {
+  const workers = [];
+  class FakeWorker {
+    constructor() {
+      this.sent = [];
+      this.terminated = false;
+      workers.push(this);
+      queueMicrotask(() => this.onmessage?.({ data: { ready: true } }));
+    }
+    postMessage(m) { this.sent.push(m); }
+    terminate() { this.terminated = true; }
+    reply(data) { this.onmessage?.({ data }); }
+  }
+  const saved = globalThis.Worker;
+  globalThis.Worker = FakeWorker;
+  try {
+    const { createEngine } = await import('../js/engine.js');
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const engine = createEngine({ scanStallMs: 60, statusMs: 60, sendStallMs: 60 });
+    await sleep(0);
+    const w = workers[0];
+    // A retry's sweep is proving (CPU in the worker); the confirmation poll's answer cannot be read until it is done.
+    const sweep = engine.call('sweep', {});
+    w.reply({ id: w.sent[0].id, progress: { stage: 'proving' } });
+    const poll = engine.call('status', {});
+    await assert.rejects(poll, /^Error: server: GetTransaction: the Zcash network server is not answering$/);
+    assert.equal(w.terminated, false);
+    w.reply({ id: w.sent[0].id, result: { txid: 'aa' } });
+    assert.deepEqual(await sweep, { txid: 'aa' });
+    // With no proof running, a silent poll still stops the worker.
+    const lone = engine.call('status', {});
+    await assert.rejects(lone, /not answering/);
+    assert.equal(w.terminated, true);
+  } finally {
+    globalThis.Worker = saved;
+  }
+});
+
 // ---- sender checked with X (BACKLOG A2; FORMAT-v1 section 2, key p) ----
 // The pages' own bundle verifies; the signatures here come from node:crypto's Ed25519 (OpenSSL), not @noble, so the
 // two implementations are checked against each other.

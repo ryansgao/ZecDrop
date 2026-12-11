@@ -9,7 +9,7 @@
 // still waiting fails with it; the next call starts a fresh worker, which needs a fresh scan. The deadline starts
 // once the worker has loaded its WASM, so a slow download of the engine is not mistaken for a silent server.
 //  - scan: 30 s without progress;
-//  - status: 20 s in all;
+//  - status: 20 s in all (while a sweep is proving, only that poll fails: the worker is busy, not silent);
 //  - sweep: none while it proves (no network, can take a minute), 45 s once it reports "broadcasting". Its error then
 //    starts "server: SendTransaction", like a broadcast whose answer was lost: the transaction may have gone out.
 
@@ -39,7 +39,16 @@ export function createEngine(deadlines = {}) {
     p.timer = null;
     if (!loaded) return;
     const dl = deadlineOf(p);
-    if (dl && dl.ms > 0) p.timer = setTimeout(() => stall(dl.error), dl.ms);
+    if (dl && dl.ms > 0) p.timer = setTimeout(() => expire(p, dl.error), dl.ms);
+  };
+
+  // A worker proving a sweep is busy, not silent: a status poll queued behind the proof cannot be answered until it
+  // ends, so that poll fails alone and the proof goes on (the page polls again). Any other silent call stops the worker.
+  const expire = (p, message) => {
+    const proving = [...pending.values()].some((q) => q.op === 'sweep' && q.stage !== 'broadcasting');
+    if (p.op !== 'status' || !proving) return stall(message);
+    pending.delete(p.id);
+    p.reject(new Error(message));
   };
 
   const failAll = (message) => {
@@ -94,7 +103,7 @@ export function createEngine(deadlines = {}) {
     new Promise((resolve, reject) => {
       worker ??= spawn();
       const id = next++;
-      const p = { op, resolve, reject, onProgress, stage: null, timer: null };
+      const p = { id, op, resolve, reject, onProgress, stage: null, timer: null };
       pending.set(id, p);
       arm(p);
       worker.postMessage({ id, op, ...args });
