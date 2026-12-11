@@ -998,6 +998,10 @@ test('sender display: handles lowercased; the note says what an edit does for th
   for (const n of [v1, v2]) {
     assert.match(n, /@eionmusk made it for one X account, and only that account can open it: a checked sender does not mean the card was meant for you/);
   }
+  // With a reclaim copy (s=) the sender's own account can open it too: "only that account" would be untrue (F9).
+  const reclaim = senderCheckedNote(who, 2, true);
+  assert.doesNotMatch(reclaim, /only that account can open it/);
+  assert.match(reclaim, /@eionmusk made it for one X account\. Only that account can open it, and @eionmusk too, through the copy kept for taking it back: a checked sender does not mean the card was meant for you/);
 });
 
 test('send page: a failed X sign-in in plain words with a next step, never a raw code; the way on without signing in', () => {
@@ -1016,7 +1020,8 @@ test('send page, signed in: says what the sign-in can do on this browser', () =>
   assert.equal(senderScopeText({ x_id: '5678', handle: 'bob', expires: 1, sender_only: true }),
     'This sign-in only marks the links you make here, cannot open any card, and ends within an hour.');
   const full = senderScopeText({ x_id: '5678', handle: 'bob', expires: 1_799_568_000 });
-  assert.match(full, /^This browser stays signed in until 10 Jan 2027 from opening a card here, so it can also open cards sealed to this account, including the reclaim copies of the cards you make\. Sign out when you are done if others use this device\.$/);
+  // Not "from opening a card here": a send-page sign-in before the sender-session change also made a 30-day one (F9).
+  assert.match(full, /^This browser stays signed in to this X account until 10 Jan 2027, so it can also open cards sealed to this account, including the reclaim copies of the cards you make\. Sign out when you are done if others use this device\.$/);
 });
 
 test('send page sign-in return: #signed_in=1 or #error=…, nothing else', () => {

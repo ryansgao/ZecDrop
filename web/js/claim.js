@@ -129,7 +129,7 @@ if (state.link) {
     setText('from', fromCheckedText(who));
     $('from').classList.add('ok');
     $('from').dataset.checked = '1';
-    setText('fields-note', senderCheckedNote(who, l.version));
+    setText('fields-note', senderCheckedNote(who, l.version, !!l.sender));
   });
   if (oauthError) showClaimError(oauthError);
   if (config.mode !== 'mock' && l.network !== 'm') checkAttestor();
@@ -1010,11 +1010,14 @@ async function sessionClaim() {
       });
     } catch (e) {
       if (e.status === 401) {
-        // The session ended in the meantime (signed out elsewhere, or expired): back to the X sign-in.
+        // The session ended in the meantime (signed out elsewhere, or expired), or a send-page sign-in in another tab
+        // replaced it with its one-hour sender session, which opens nothing: back to the X sign-in.
         progress('');
         openStagesHide();
         signedOut();
-        setText('claim-error', 'Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
+        setText('claim-error', e.message === 'sender_only_session'
+          ? "This browser's sign-in is now the send page's one-hour sign-in, which cannot open cards. Sign in with X to open the card."
+          : 'Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
         show('claim-error', true);
         for (const id of ['signin-btn', 'signout-btn']) $(id).disabled = false;
         return;

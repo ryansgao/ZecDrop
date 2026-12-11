@@ -133,16 +133,19 @@ export function fromCheckedText(who) {
  * `version` is the link's v: only a v=2 link refuses to open once edited (its envelopes bind the fields); a v=1 link
  * opens anyway, and only loses the checked sender.
  */
-export function senderCheckedNote(who, version) {
+export function senderCheckedNote(who, version, hasReclaim = false) {
   const h = shownHandle(who.handle);
   const edited = version === 2
     ? 'A link changed after it was made does not open, and its sender no longer shows as checked. '
     : 'A link changed after it was made no longer shows its sender as checked. ';
+  // A link with a reclaim copy (s=) is also sealed to the sender's own account.
+  const who2 = hasReclaim
+    ? `@${h} made it for one X account. Only that account can open it, and @${h} too, through the copy kept for taking it back`
+    : `@${h} made it for one X account, and only that account can open it`;
   return `Whoever made this link was signed in with X as @${h} (X account #${who.xId}); X confirmed that ` +
     `handle on ${dayText(who.iat)}. Handles can change; the account number does not. Anyone can state any amount in a ` +
-    `link, so the amount is read from the Zcash network once the card opens. ${edited}@${h} made it for one X ` +
-    'account, and only that account can open it: a checked sender does not mean the card was meant for you, since ' +
-    'anyone can pass a link on.';
+    `link, so the amount is read from the Zcash network once the card opens. ${edited}${who2}: a checked sender does ` +
+    'not mean the card was meant for you, since anyone can pass a link on.';
 }
 
 /**
@@ -205,7 +208,7 @@ export function sendSignInErrorText(code) {
 export function senderScopeText(s) {
   if (s.sender_only) return 'This sign-in only marks the links you make here, cannot open any card, and ends within an hour.';
   const until = Number.isSafeInteger(s.expires) ? ` until ${dayText(s.expires)}` : '';
-  return `This browser stays signed in${until} from opening a card here, so it can also open cards sealed to this ` +
+  return `This browser stays signed in to this X account${until}, so it can also open cards sealed to this ` +
     'account, including the reclaim copies of the cards you make. Sign out when you are done if others use this device.';
 }
 

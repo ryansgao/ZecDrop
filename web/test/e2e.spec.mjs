@@ -511,7 +511,7 @@ test('signed-in sender (A2): the link carries a sender proof, and the claim page
   await expect(claim.locator('#from')).toHaveAttribute('data-checked', '1');
   await expect(claim.locator('#fields-note')).toContainText('signed in with X as @bob (X account #5678)');
   await expect(claim.locator('#fields-note')).toContainText('A link changed after it was made does not open'); // a v=2 link
-  await expect(claim.locator('#fields-note')).toContainText('@bob made it for one X account, and only that account can open it');
+  await expect(claim.locator('#fields-note')).toContainText('@bob made it for one X account. Only that account can open it, and @bob too, through the copy kept for taking it back'); // s= present
   await expect(claim.locator('#signin-btn')).toBeVisible(); // shown before the recipient signs in
   await expect(claim.locator('#session')).toBeHidden();
   expect(calls).toContain('/api/near/config'); // the attestor key, as the gate holds it
@@ -1164,6 +1164,23 @@ test('regtest card: key service errors are shown in words, not as a raw code', a
   await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Start again from the button above.', { timeout: 30_000 });
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
+test('returning visitor: the session became the send page\'s one-hour sign-in meanwhile; the page says that, not that the sign-in ended (F9)', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '9999');
+  await expect(claim.locator('#claim-error')).toBeVisible({ timeout: 30_000 });
+  await claim.reload();
+  await expect(claim.locator('#session-open')).toBeVisible();
+  // A send-page sign-in in another tab replaced the cookie after this page read the full session.
+  await claim.route('**/api/attestor/session/attest', (r) => r.fulfill({ status: 401, json: { error: 'sender_only_session' } }));
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#claim-error')).toHaveText("This browser's sign-in is now the send page's one-hour sign-in, which cannot open cards. Sign in with X to open the card.");
+  await expect(claim.locator('#signin-btn')).toBeVisible();
   expect(problems).toEqual([]);
 });
 
