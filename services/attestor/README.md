@@ -42,7 +42,10 @@ ATTESTOR_MODE=mock npm start               # 127.0.0.1:8787; or `node ../dev.mjs
 | `POST /session`, `POST /session/attest { network, salts: [hex], app_pk }`, `POST /session/end` | Returning visitors (BACKLOG B2): the callback also sets a 30-day sign-in session cookie (`__Host-zecdrop_session`, HttpOnly, Secure, SameSite=Strict, Path=/, HMAC keyed from the signing seed; `src/session.js`). These routes answer only `Origin` ∈ `OAUTH_RETURN_ORIGINS` (mock: loopback origins) with `Sec-Fetch-Site` absent or `same-origin`, and send no CORS headers: an attestation for someone's id under another app key would release their card key. `/session` says who is signed in, `/session/attest` attests the session's id with the same checks and limits as the callback, `/session/end` clears it and ends every session of that id on every browser (cutoff file `session-cutoffs.json` next to the key, so it survives restarts). Format: `docs/FORMAT-v1.md` §5 |
 | `GET /oauth/callback?code=&state=` | requires that cookie to match H(state) (else 400 `state_not_bound_to_browser`, nothing consumed, no code exchange), exchanges the code at `https://api.x.com/2/oauth2/token`, calls `/2/users/me` with that token, attests each salt (recipient and sender envelopes), revokes the token, clears the cookie, 302 to `return_to#x_id=&expiry=&i0=&a0=[&i1=&a1=]`. The X token never reaches the browser |
 
-Expiry is now + 300 s. Rate limits: 20 attestations per X id per hour, 60 requests per IP per minute (in memory).
+Expiry is now + 300 s. Rate limits: 20 attestations per X id per hour, 60 requests per IP per minute (in memory). One card opened costs one unit
+of the per-id budget whether it came through X or the sign-in session (a reclaim copy rides in the same call); reading
+the session (`POST /session`) costs none. So a recipient can open 20 cards an hour; the relayer's own per-identity
+limit (6 claims per card per hour) is the tighter one for retries of a single card.
 
 ## Modes
 
@@ -83,3 +86,17 @@ open a card on a real-mode key service, even if a signing key were reused.
 - ~~A proxy in front of the attestor must pass `Cookie` / `Set-Cookie` through (the web dev server's `/api/attestor/*`
   proxy forwards neither as of 2026-12-04)~~: it forwards both now (web/README).
 - The claim page reads the callback fragment; that page is not built here.
+
+## Operator attestations (testnet only) and what they expose
+
+`bin/operator-attest.mjs` signs an attestation for any X id with the attestor key, with no X sign-in. It exists so the
+sealed path can be checked live end to end without an X account (`tests/testnet/sealed-open-live.mjs`, and a daily smoke
+of the deployed testnet site). It refuses network `m`, but that is a check in the tool, not a limit on the key: **anyone
+who can run it can open any card whose gate trusts this key.** It adds no power beyond what reading the key file already
+gives (a shell on the attestor host can sign anything with the key), but it makes that power one command.
+
+Rules that follow, before any mainnet gate exists:
+- The mainnet gate gets its own attestor key, never this testnet key (the attestation message names the network, and the
+  gate checks the key it holds, so a separate key keeps testnet operator signatures worthless on mainnet).
+- The mainnet attestor image ships without `bin/operator-attest.mjs`, and its host gives no shell to anything else.
+

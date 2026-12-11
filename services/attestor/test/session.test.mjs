@@ -164,6 +164,23 @@ test('the session is checked like a sign-in: bad network, salts and app keys ref
   assert.equal((await sessionPost(s, '/session/attest', ok, { cookie })).status, 429);
 });
 
+test('per-id budget: reading the session costs nothing, each card opened costs one (as a sign-in did before sessions)', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, perXId: { limit: 3, windowMs: 60_000 } });
+  t.after(s.close);
+  const { cookie } = await signIn(s); // 1 of 3: the X sign-in itself attests the first card
+  for (let i = 0; i < 10; i++) {
+    const r = await sessionPost(s, '/session', {}, { cookie });
+    assert.equal((await r.json()).signed_in, true);
+  }
+  // A card with a reclaim copy sends two salts in one call: still one unit.
+  const two = { network: 't', salts: [salt, salt], app_pk: ckdPk };
+  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 200); // 2 of 3
+  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 200); // 3 of 3
+  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 429);
+  // Over the budget the session itself is untouched: the visitor is still signed in, just told to wait.
+  assert.equal((await (await sessionPost(s, '/session', {}, { cookie })).json()).signed_in, true);
+});
+
 test('sign-out clears the cookie', async (t) => {
   const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH });
   t.after(s.close);

@@ -281,12 +281,34 @@ test('returning visitor signed in as another account: the card does not open, an
   await claim.locator('#session-open').click();
   await expect(claim.locator('#claim-error')).toContainText('If you have another X account, sign in with that one below.', { timeout: 30_000 });
   await expect(claim.locator('#session-open')).toBeHidden();
+  // The key arrived; it just is not this card's key: the key step is done and the last step failed, not the key network.
+  await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'done');
+  await expect(claim.locator('#ostep-open')).toHaveAttribute('data-state', 'failed');
   await expect(claim.locator('#signin-btn')).toBeVisible();
   await expect(claim.locator('#signin-btn')).toBeEnabled();
   await expect(claim.locator('#opened')).toBeHidden();
   // Signing in as the right account from here still works (the mock sign-in replaces the session).
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
+test('returning visitor whose session ended elsewhere: the tap says so, clears the steps and offers the X sign-in', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '9999');
+  await expect(claim.locator('#claim-error')).toBeVisible({ timeout: 30_000 });
+  await claim.reload();
+  await expect(claim.locator('#session-open')).toBeVisible();
+  // Ended on another browser: this browser still shows the session, the server now refuses it.
+  await claim.route('**/api/attestor/session/attest', (r) => r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"no_session"}' }));
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#claim-error')).toContainText('Your sign-in on this browser has ended');
+  await expect(claim.locator('#open-steps')).toBeHidden();
+  await expect(claim.locator('#signin-btn')).toBeVisible();
+  await expect(claim.locator('#signin-btn')).toBeEnabled();
   expect(problems).toEqual([]);
 });
 

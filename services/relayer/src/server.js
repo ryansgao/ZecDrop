@@ -165,7 +165,7 @@ export function createRelayer({
    *  finds itself listening on anything but loopback. */
   function server() {
     const srv = createServer(handler);
-    srv.requestTimeout = 120_000; // a claim can wait ~60 s for FINAL
+    srv.requestTimeout = 120_000; // a claim can wait ~60 s for its executed outcome
     if (backend.kind === 'mock') {
       srv.on('listening', () => {
         const a = srv.address();

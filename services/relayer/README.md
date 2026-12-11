@@ -87,9 +87,9 @@ sent, or may still land) is kept the same way; an error before any transaction (
   after review).
 - **Nonces.** One queue for all sends: reserve nonce+1, sign, submit with `wait_until: INCLUDED`. So transaction n is
   in a block before n+1 is signed; concurrent claims never collide or overtake each other. Only inclusion (about one
-  block) is serialised; waiting for FINAL is not. `InvalidNonce` (the key was used elsewhere) refetches the nonce and
+  block) is serialised; waiting for the outcome is not. `InvalidNonce` (the key was used elsewhere) refetches the nonce and
   re-signs, up to 3 times; the refused transaction never executed. A submit that times out keeps its nonce (gaps are
-  allowed) and goes on to the FINAL poll.
+  allowed) and goes on to the outcome poll.
 - **Errors through `FailoverRpcProvider`.** It tries every URL, then throws one `FailoverRpcError` holding each URL's
   error, so the backend unwraps it (`rpcCause`) before deciding: a timeout from any URL means "may still land" (never
   re-sign), otherwise the first typed RPC error (`InvalidNonce`, `NotEnoughBalance`, allowance, removed key) decides.
@@ -150,7 +150,7 @@ production page never.
 `npm test` is offline:
 
 - `test/near-backend.test.mjs`: an injected fake provider. Start-up config and key checks, the exact transaction
-  (method, args, 300 Tgas, no deposit), gate panics → error codes, timeout then FINAL, the 60 s bound, 8 concurrent
+  (method, args, 300 Tgas, no deposit), gate panics → error codes, timeout then the executed outcome, the 60 s bound, 8 concurrent
   claims (one submit at a time, nonces 101…108), `InvalidNonce` recovery, transport and funding errors, key rotation;
   the same through a real `FailoverRpcProvider` (its wrapped errors: `InvalidNonce`, balance, allowance, removed key,
   send timeout).

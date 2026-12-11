@@ -3,8 +3,8 @@
 // blocks later) and returns the signer's { big_y, big_c }.
 // Why executed, not FINAL (BACKLOG C2, 2026-12-11): waiting for finality added ~1-2 s to every claim, and finality buys
 // nothing here. The answer is checked by the claim page before use (e(d, G2) == e(Q, MPK) against the pinned master
-// key), so a relayer or a fork can never pass off a wrong key; and a fork that dropped the claim would only undo the
-// gate's bookkeeping for a key that is deterministic anyway (d = msk·H(identity), the same on any retry).
+// key), so a relayer or a fork can never pass off a wrong key; the gate writes no state on claim (`&self`), so a fork
+// that dropped the claim undoes nothing; and the key is deterministic anyway (d = msk·H(identity), the same on any retry).
 //
 // Nonces: every send goes through one queue. Inside it the relayer reserves nonce+1, signs, and submits with
 // wait_until INCLUDED, so transaction n is in a block before n+1 is signed and two claims at once can never collide or
@@ -43,7 +43,7 @@ const GATE_PANICS = [
   [/^attach at least /, 500, 'gas_too_low'],
 ];
 
-/** Map a FINAL `status.Failure` to an HttpError. Any failure the gate does not name (e.g. in v1.signer) is ckd_failed. */
+/** Map an executed `status.Failure` to an HttpError. Any failure the gate does not name (e.g. in v1.signer) is ckd_failed. */
 export function failureToError(failure, tx) {
   const exec = failure?.ActionError?.kind?.FunctionCallError?.ExecutionError;
   if (typeof exec === 'string') {
@@ -54,7 +54,7 @@ export function failureToError(failure, tx) {
   return new HttpError(502, 'near_failed', { tx });
 }
 
-/** Turn a FINAL transaction response into { big_y, big_c, tx } or throw the mapped error. */
+/** Turn an executed transaction response into { big_y, big_c, tx } or throw the mapped error. */
 export function parseOutcome(r, tx) {
   const status = r?.status;
   if (status && typeof status === 'object' && 'Failure' in status) throw failureToError(status.Failure, tx);
@@ -120,7 +120,7 @@ function withDeadline(p, ms) {
  * @param {object} o.signer          near-api-js Signer (KeyPairSigner) holding the relayer's function-call key
  * @param {string} o.accountId       the relayer account that signs and pays gas
  * @param {string} o.gateAccountId   the gate contract
- * @param {number} [o.finalTimeoutMs] bound on waiting for FINAL after submission (default 60 s)
+ * @param {number} [o.finalTimeoutMs] bound on waiting for the executed outcome after submission (default 60 s)
  * @param {number} [o.sendTimeoutMs]  bound on one submit (default 20 s)
  * @param {number} [o.pollMs]        pause between tx status polls (default 1 s)
  * @param {number} [o.nonceRetries]  re-signs after InvalidNonce (default 3)
@@ -248,7 +248,7 @@ export function createNearBackend({
             continue;
           }
           if (e instanceof TransactionTimeoutError) {
-            // It may still land. Keep n as used (a gap in nonces is allowed) and let the FINAL poll decide.
+            // It may still land. Keep n as used (a gap in nonces is allowed) and let the outcome poll decide.
             nonce = n;
             return hash;
           }

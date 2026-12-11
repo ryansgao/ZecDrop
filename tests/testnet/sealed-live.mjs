@@ -89,6 +89,16 @@ async function main() {
     const location = answer.headers().location || null;
     report('attestor answers the sign-in start', status === 302 ? /^https:\/\/x\.com\/i\/oauth2\/authorize\?/.test(location) : status === 501,
       { status, location: location && location.split('?')[0], note: status === 501 ? 'no X app configured on the server yet' : undefined });
+    if (status === 302) {
+      // The cookie path through the edge Worker and the box's proxy: the sign-in state cookie must arrive with its
+      // __Host- prefix intact (Secure, Path=/, no Domain), HttpOnly. The returning-visitor session cookie is set the
+      // same way by the callback, so this is the live check that such a cookie can reach the browser at all.
+      const jar = await context.cookies(origin);
+      const st = jar.find((c) => c.name === '__Host-zcard_oauth_state');
+      report('sign-in state cookie reaches the browser through the edge with its __Host- prefix (Secure, HttpOnly, Path=/, host-only)',
+        !!st && st.secure && st.httpOnly && st.path === '/' && !st.domain.startsWith('.') && st.sameSite === 'Lax',
+        { names: jar.map((c) => c.name), cookie: st && { secure: st.secure, httpOnly: st.httpOnly, path: st.path, domain: st.domain, sameSite: st.sameSite } });
+    }
     report('no CSP violation, page error or off-origin request', problems.length === 0, { problems });
     // The sealed link and its card address, so a caller can fund the card and hand the link to the real recipient.
     console.log(JSON.stringify({ result: { sealed, address } }));

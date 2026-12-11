@@ -118,7 +118,21 @@ function openStage(name) {
   const order = ['signin', 'key', 'open'];
   const at = order.indexOf(name);
   show('open-steps', true);
-  order.forEach((n, i) => ($(`ostep-${n}`).dataset.state = i < at ? 'done' : i === at ? 'active' : ''));
+  order.forEach((n, i) => {
+    const li = $(`ostep-${n}`);
+    const want = i < at ? 'done' : i === at ? 'active' : '';
+    // A second key release (the sender's reclaim copy) restarts the bar instead of leaving it at 90%.
+    if (want === 'active' && li.dataset.state === 'active') {
+      li.dataset.state = '';
+      void li.offsetWidth;
+    }
+    li.dataset.state = want;
+  });
+}
+
+function openStagesHide() {
+  for (const n of ['signin', 'key', 'open']) $(`ostep-${n}`).dataset.state = '';
+  show('open-steps', false);
 }
 
 function openStagesEnd(ok) {
@@ -207,7 +221,9 @@ async function getKey(att, app, kn) {
     }
     return d;
   }
-  progress('Getting your key from the key service…');
+  openStage('key');
+  warmUp();
+  progress('');
   const { encrypted_d } = await postJSON('/api/keyservice/release', {
     identity: att.identity, attestation: att.attestation, app_pk: app.pk, expiry: att.expiry,
   });
@@ -515,6 +531,7 @@ async function mockClaim(xId) {
   } finally {
     app.wipe();
   }
+  if ($('ostep-key').dataset.state === 'active') openStage('open');
   showClaimError(cannotOpenText(xId));
 }
 
@@ -575,7 +592,10 @@ async function sessionClaim() {
       if (e.status === 401) {
         // The session ended in the meantime (signed out elsewhere, or expired): back to the X sign-in.
         progress('');
+        openStagesHide();
         signedOut();
+        setText('claim-error', 'Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
+        show('claim-error', true);
         for (const id of ['signin-btn', 'signout-btn']) $(id).disabled = false;
         return;
       }
@@ -613,6 +633,8 @@ async function openAttested(xId, expiry, atts, app, kn, fromSession = false) {
     const secret = await openOne(list[i].env, xId, { identity: a.identity, attestation: a.attestation, expiry }, app, kn);
     if (secret) return unsealed(secret, xId, list[i].role);
   }
+  // The key network did its part; this account's key just does not open this card. Fail the last step, not the key step.
+  if ($('ostep-key').dataset.state === 'active') openStage('open');
   showClaimError(cannotOpenText(xId) + (fromSession ? ' If you have another X account, sign in with that one below.' : ''));
 }
 
