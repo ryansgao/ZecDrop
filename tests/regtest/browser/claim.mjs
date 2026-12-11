@@ -5,7 +5,7 @@
 //   node tests/regtest/browser/claim.mjs --base http://127.0.0.1:<port> --action send --to <UA>   < card link
 //
 // Opens <base>/c#<card fragment> (a plain bearer card link) and presses "Pass it on" (the new card's link must be on
-// screen before the money moves) or "Send to my Zcash address" (pastes --to). Then waits for the transaction id and
+// screen, and copied, before the money moves; then "Move the money into the new card") or "Send to my Zcash address" (pastes --to). Then waits for the transaction id and
 // for confirmations as blocks are mined (this script mines them through the regtest harness: one block, then nine
 // more). Fails on any CSP violation, page error or request that leaves the page's origin. Prints one JSON line per
 // check ({"step","ok","detail"}) and a final {"result": {oldLink, newLink, txid}}.
@@ -75,7 +75,9 @@ async function main() {
     // Requests made by the Web Worker (the gRPC-web calls) are seen at the context level.
     context.on('request', (r) => offOrigin(r.url()) && problems.push(`off-origin request: ${r.url()}`));
     let grpcWeb = 0;
+    let sends = 0;
     context.on('request', (r) => r.url().includes('/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/') && grpcWeb++);
+    context.on('request', (r) => r.url().endsWith('/SendTransaction') && sends++);
 
     const t0 = Date.now();
     await page.goto(`${base}/c#${fragment}`);
@@ -125,6 +127,14 @@ async function main() {
         !proving && newLink === shown && (live ? /^https:\/\/gift\.zodl\.com\/#v=1&key=zgifttest1[a-z0-9]+&height=[0-9]+&amount=[0-9.]+$/ : /^https:\/\/gift\.zodl\.com\/#v=1&key=zgiftregtest1[a-z0-9]+&height=[0-9]+&amount=[0-9.]+$/).test(newLink) &&
           hereLink === `${origin}/c#${newLink.split('#')[1]}` && newLink !== oldLink,
         { newLinkAmount: new URL(newLink.replace('#', '?')).searchParams.get('amount'), balance: (await page.locator('#here-balance').textContent()).trim() });
+      // The money moves only after the new link is saved: nothing is proved or sent until Copy succeeds.
+      await page.waitForTimeout(2_000);
+      const gated = (await page.locator('#pass-start').isDisabled()) && !(await page.locator('#tx').isVisible()) && sends === 0;
+      await page.locator('#copy-new').click();
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      report('no money moves until the new card link is copied; Copy then enables the move', gated && copied === newLink &&
+        (await page.locator('#pass-start').isEnabled()), { sendTransactionBeforeCopy: sends });
+      await page.locator('#pass-start').click();
     } else if (action === 'send') {
       if (!to) throw new Error('--to is required for --action send');
       await page.locator('#send-start').click();

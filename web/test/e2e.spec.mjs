@@ -1435,3 +1435,115 @@ test('send page, live tip slower than 5 s: "Making card…" shows while waiting,
   expect(problems).toEqual([]);
 });
 
+// ---- Pass it on: the new card's link is saved before money moves into it (stubbed claim engine) ----
+
+test('Pass it on: no money moves until the new link is copied, shared or ticked; the new card survives a closed tab', async ({ context, page, baseURL }) => {
+  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 12, '0.4999')}`, address: 'utest1stubnewcardaddress', amount: '0.4999' };
+  const TXID = 'ab'.repeat(32);
+  // A stand-in for the claim engine's Web Worker: same messages, no chain. Every op is reported to /api/lightwalletd/stub/.
+  const worker = `
+    const NEW = ${JSON.stringify(NEW)};
+    self.onmessage = async ({ data: m }) => {
+      await fetch('/api/lightwalletd/stub/' + m.op + (m.to ? '?to=' + encodeURIComponent(m.to) : ''), { method: 'POST' }).catch(() => {});
+      const reply = (o) => self.postMessage({ id: m.id, ...o });
+      if (m.op === 'scan') return reply({ result: { balanceZats: 50000000, spendableZats: 50000000, sweepZats: 49990000, feeZats: 10000, unsupportedOrchardZats: 0, blocksToWait: 0 } });
+      if (m.op === 'passOnCard') return reply({ result: NEW });
+      if (m.op === 'sweep') return reply({ result: { txid: '${TXID}', valueZats: 49990000, feeZats: 10000 } });
+      if (m.op === 'status') return reply({ result: { confirmations: 10, height: 100, tip: 109 } });
+      if (m.op === 'forget') return reply({ result: true });
+      reply({ error: 'unknown op ' + m.op });
+    };`;
+  const ops = [];
+  await context.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true, confirmPollMs: 200 } });
+  });
+  await context.route('**/js/engine-worker.js', (route) => route.fulfill({ contentType: 'text/javascript', body: worker }));
+  await context.route('**/api/lightwalletd/stub/**', (route) => {
+    const u = new URL(route.request().url());
+    ops.push({ op: u.pathname.split('/').pop(), ...(u.searchParams.get('to') ? { to: u.searchParams.get('to') } : {}) });
+    return route.fulfill({ json: {} });
+  });
+  const old = bearerFragment('t', 11);
+  const problems = guard(page, baseURL);
+
+  await page.goto(`/c#${old}`);
+  await expect(page.locator('#here-actions')).toBeVisible();
+  await expect(page.locator('#new-card')).toBeHidden();
+  await page.locator('#pass-start').click();
+  // First tap: the new card is made and shown; the money has not moved.
+  await expect(page.locator('#new-card')).toHaveAttribute('data-link', NEW.link);
+  await expect(page.locator('#new-link')).toHaveValue(NEW.link);
+  await expect(page.locator('#pass-start')).toHaveText('Move the money into the new card');
+  await expect(page.locator('#pass-start')).toBeDisabled();
+  await expect(page.locator('#new-saved')).not.toBeChecked();
+  await expect(page.locator('#here-balance')).toContainText("Save the new card's link first, then move the money.");
+  await page.waitForTimeout(300);
+  expect(ops.map((o) => o.op)).not.toContain('sweep');
+  await expect(page.locator('#tx')).toBeHidden();
+  expect(problems).toEqual([]);
+
+  // The tab is closed before the link was saved. The old link, opened again in this browser, shows the same new card.
+  await page.close();
+  const again = await context.newPage();
+  const problems2 = guard(again, baseURL);
+  await again.goto(`/c#${old}`);
+  await expect(again.locator('#new-card')).toHaveAttribute('data-link', NEW.link);
+  await expect(again.locator('#new-card-restored')).toBeVisible();
+  await expect(again.locator('#pass-start')).toHaveText('Move the money into the new card');
+  await expect(again.locator('#pass-start')).toBeDisabled();
+  // The tick by hand (for a browser that cannot copy) enables the move; untick and it is off again.
+  await again.locator('#new-saved').check();
+  await expect(again.locator('#pass-start')).toBeEnabled();
+  await again.locator('#new-saved').uncheck();
+  await expect(again.locator('#pass-start')).toBeDisabled();
+  // Copy saves it.
+  await again.locator('#copy-new').click();
+  expect(await clipboard(again)).toBe(NEW.link);
+  await expect(again.locator('#new-saved')).toBeChecked();
+  await expect(again.locator('#pass-start')).toBeEnabled();
+  expect(ops.map((o) => o.op)).not.toContain('sweep');
+  await again.locator('#pass-start').click();
+  await expect(again.locator('#tx')).toHaveAttribute('data-txid', TXID);
+  await expect(again.locator('#tx-line')).toContainText('Moved 0.4999 ZEC into the new card');
+  await expect(again.locator('#new-saved-row')).toBeHidden();
+  // One new card in all, and the money went to it.
+  expect(ops.filter((o) => o.op === 'passOnCard')).toHaveLength(1);
+  expect(ops.filter((o) => o.op === 'sweep')).toEqual([{ op: 'sweep', to: NEW.address }]);
+  await expect(again.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
+  expect(problems2).toEqual([]);
+});
+
+test('Pass it on: the native share sheet also counts as saving the new link', async ({ context, page, baseURL }) => {
+  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 14, '0.1')}`, address: 'utest1stubsharedcard', amount: '0.1' };
+  const worker = `
+    self.onmessage = ({ data: m }) => {
+      const reply = (o) => self.postMessage({ id: m.id, ...o });
+      if (m.op === 'scan') return reply({ result: { balanceZats: 20000000, spendableZats: 20000000, sweepZats: 19990000, feeZats: 10000, unsupportedOrchardZats: 0, blocksToWait: 0 } });
+      if (m.op === 'passOnCard') return reply({ result: ${JSON.stringify(NEW)} });
+      reply({ error: 'build: stub stops here' });
+    };`;
+  await context.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  await context.route('**/js/engine-worker.js', (route) => route.fulfill({ contentType: 'text/javascript', body: worker }));
+  await page.addInitScript(() => {
+    window.__shared = [];
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async (d) => void window.__shared.push(d) });
+  });
+  const problems = guard(page, baseURL);
+  await page.goto(`/c#${bearerFragment('t', 13)}`);
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#pass-start')).toBeDisabled();
+  await page.locator('#share-new').click();
+  expect((await page.evaluate(() => window.__shared))[0].url).toBe(NEW.link);
+  await expect(page.locator('#new-saved')).toBeChecked();
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  // A failure after the link is saved leaves the move on offer, and says to keep the new link.
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#here-error')).toContainText('stub stops here');
+  await expect(page.locator('#here-error')).toContainText('Keep the new card link above');
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  expect(problems).toEqual([]);
+});
