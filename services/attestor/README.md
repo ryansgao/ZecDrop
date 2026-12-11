@@ -91,6 +91,15 @@ open a card on a real-mode key service, even if a signing key were reused.
 - ~~A proxy in front of the attestor must pass `Cookie` / `Set-Cookie` through (the web dev server's `/api/attestor/*`
   proxy forwards neither as of 2026-12-04)~~: it forwards both now (web/README).
 - The claim page reads the callback fragment; that page is not built here.
+- **Shared devices (the trade behind the 30-day session).** Anyone who uses a browser after its owner signed in can open
+  that owner's cards with one tap, for 30 days or until "Not you? Sign out" (shown above the button on every card page,
+  e2e-tested) or a sign-out anywhere else. That is no wider than X itself: a browser still signed in to x.com lets the
+  next person pass X's consent with one tap too. It is wider only where someone signs out of x.com but not of ZecDrop.
+  30 days because X re-shows its consent screen on every sign-in, so a shorter session sends returning recipients back
+  through it; the risk is a shared or borrowed device. Mitigations in place: one tap, never automatic (a spectator who
+  only views a link sends nothing); the account name shown above the button; sign-out everywhere. The sender-side
+  sign-in on /s is being narrowed to a short sender-only session (review of A2), since a sender holds a reclaim copy of
+  every card they make.
 - The sender proof has not been made through a real X sign-in: the test X account is suspended. Its route, signature
   and the pages around it are tested against the fake X and in the web e2e (mock mode).
 
