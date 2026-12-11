@@ -899,7 +899,7 @@ test('relayer limits and outages: the per-card hour with its real wait, the serv
   fail = 'offline';
   await claim.locator('#mock-go').click();
   // No answer at all: the key may still arrive, so the sign-in is kept for Try again (wait.spec.mjs).
-  await expect(err).toHaveText('Could not open the card: The connection dropped while waiting for the key network. The card stays sealed and safe. Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.');
+  await expect(err).toHaveText('Could not open the card: The connection to this site dropped or could not be made. The card stays sealed and safe. Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.');
   fail = 'edge_timeout';
   await claim.locator('#mock-go').click();
   // The edge's bare 504 is the same wait as near_timeout.
@@ -948,7 +948,7 @@ async function failNextClaim(page, status, code) {
 test('X sign-in return, then the key network fails: the retry is one tap on "Open the card as …", not another trip to X', async ({ page, context, baseURL }) => {
   const card = await makeCard(page);
   const frag = card.sealed.split('#')[1];
-  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [401, 'attestation_expired', 'proof expired'], [504, 'near_timeout', 'stays sealed and safe; try again']]) {
+  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [401, 'attestation_expired', 'proof expired'], [504, 'near_timeout', 'taking longer than usual to answer. The card stays sealed and safe.']]) {
     const claim = await context.newPage();
     const problems = guard(claim, baseURL);
     await claim.goto('/s');
@@ -1002,7 +1002,7 @@ test('returning visitor: a key network failure after "Open the card as …" says
     fail = null;
     await route.fulfill({ status, json: { error: code } });
   });
-  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [504, 'near_timeout', 'took too long'], [401, 'attestation_expired', 'proof expired'], [503, 'ckd_failed', 'did not answer this time']]) {
+  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [504, 'near_timeout', 'taking longer than usual to answer. The card stays sealed and safe.'], [401, 'attestation_expired', 'proof expired'], [503, 'ckd_failed', 'did not answer this time']]) {
     fail = [status, code];
     await again.locator('#session-open').click();
     await expect(again.locator('#claim-error')).toContainText(says, { timeout: 30_000 });

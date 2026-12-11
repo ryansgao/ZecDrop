@@ -315,7 +315,7 @@ test('OAuth start: failures after return_to is checked go back to the page as #e
   assert.equal(bad.headers.get('set-cookie'), null);
 });
 
-test('OAuth: the per-id limit spent at the callback returns #error=rate_limited, with the session still set (X proved the id)', async (t) => {
+test('OAuth: the per-id limit spent at the callback returns #error=xid_rate_limited, with the session still set (X proved the id)', async (t) => {
   const s = await start({ mode: 'real', fetch: fakeX({ meId: '1234' }), oauth: OAUTH, perXId: { limit: 1, windowMs: 3_600_000 } });
   t.after(s.close);
   const q = { return_to: 'https://zec.example/c', app_pk: ckdPk, network: 't', salts: salt };
@@ -326,7 +326,7 @@ test('OAuth: the per-id limit spent at the callback returns #error=rate_limited,
   const limited = await callback(s, `code=the-code&state=${second.state}`, second.cookie);
   assert.equal(limited.status, 302);
   const frag = new URLSearchParams(new URL(limited.headers.get('location')).hash.slice(1));
-  assert.equal(frag.get('error'), 'rate_limited');
+  assert.equal(frag.get('error'), 'xid_rate_limited'); // its own code: the hour, not the per-IP minute
   for (const k of ['x_id', 'i0', 'a0']) assert.equal(frag.get(k), null, k);
   assert.ok(limited.headers.getSetCookie().some((c) => /zecdrop_session=[^;]+; Max-Age=/.test(c)), 'session cookie set');
 });
