@@ -350,11 +350,11 @@ export function keyWaitKind(err) {
  */
 export function keyWaitText(kind, canRetry) {
   const what = kind === 'dropped'
-    ? 'The connection dropped while waiting for the key network.'
+    ? 'The connection to this site dropped or could not be made.'
     : 'The key network is taking longer than usual to answer.';
   return `${what} The card stays sealed and safe. ` + (canRetry
     ? 'Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.'
-    : 'Sign in again to retry, and keep this page open while it works.');
+    : 'Try again, and keep this page open while it works.');
 }
 
 /** The unsealed card link the send page hands out in "Send by message" mode: Zodl's gift.zodl.com form only. */

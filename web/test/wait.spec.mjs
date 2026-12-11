@@ -103,7 +103,7 @@ test('the connection drops while waiting: said in plain words, the key step fail
   await claim.goto(sealed);
   await signIn(claim, '1234');
   await expect(claim.locator('#claim-error')).toHaveText(
-    `Could not open the card: The connection dropped while waiting for the key network. The card stays sealed and safe. ${TRY_AGAIN}`,
+    `Could not open the card: The connection to this site dropped or could not be made. The card stays sealed and safe. ${TRY_AGAIN}`,
     { timeout: 30_000 },
   );
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
@@ -173,6 +173,29 @@ test('returning visitor: a key release that times out keeps the sign-in; Try aga
   expect(bodies).toHaveLength(2);
   expect(bodies[1]).toBe(bodies[0]);
   expect(calls.filter((p) => p === '/api/attestor/session/attest')).toHaveLength(1);
+  expect(problems).toEqual([]);
+});
+
+test('returning visitor: Sign out after a timeout drops the kept key; Try again is gone and nothing opens the card', async ({ page, baseURL }) => {
+  const first = await makeCard(page);
+  const second = await makeCard(page);
+  const claim = await page.context().newPage();
+  await claim.goto(first);
+  await signIn(claim, '1234'); // leaves a sign-in session on this browser
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  const again = await page.context().newPage();
+  const problems = guard(again, baseURL);
+  const bodies = await claimRoute(again, (n) => (n === 1 ? 'timeout' : 'pass'));
+  await again.goto(second);
+  await again.locator('#session-open').click();
+  await expect(again.locator('#retry-key')).toBeVisible({ timeout: 30_000 });
+  await again.locator('#signout-btn').click();
+  await expect(again.locator('#retry-key')).toBeHidden();
+  await expect(again.locator('#session-open')).toBeHidden();
+  await expect(again.locator('#signin-btn')).toBeVisible();
+  await expect(again.locator('#opened')).not.toHaveAttribute('data-ready', '1');
+  expect(bodies).toHaveLength(1);
   expect(problems).toEqual([]);
 });
 

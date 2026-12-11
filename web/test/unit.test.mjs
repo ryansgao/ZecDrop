@@ -413,11 +413,11 @@ test('a key that may still arrive: timeout and dropped connection are told apart
     for (const canRetry of [true, false]) {
       const t = keyWaitText(kind, canRetry);
       assert.match(t, /The card stays sealed and safe\./);
-      assert.match(t, canRetry ? /Tap Try again/ : /Sign in again to retry/);
+      assert.match(t, canRetry ? /Tap Try again/ : /^(?!.*Sign in again).*Try again, and keep this page open/);
       assert.ok(!/_|\(|Failed to fetch|Load failed/.test(t), t);
     }
   }
-  assert.match(keyWaitText('dropped', true), /^The connection dropped while waiting for the key network\./);
+  assert.match(keyWaitText('dropped', true), /^The connection to this site dropped or could not be made\./);
   assert.match(keyWaitText('timeout', true), /^The key network is taking longer than usual to answer\./);
   assert.match(KEY_STILL_WAITING, /^Still waiting for the key network\. It can take a minute or more; keep this page open\./);
 });

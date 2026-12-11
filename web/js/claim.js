@@ -774,6 +774,9 @@ $('session-open').addEventListener('click', () => sessionClaim().catch(showClaim
 
 $('signout-btn').addEventListener('click', async () => {
   $('signout-btn').disabled = true;
+  // A key kept for "Try again" was asked for with this account's sign-in: signing out ends it too, even if the
+  // session end below fails (the next person at this tab must not open the card with it).
+  dropRetry();
   try {
     await postJSON('/api/attestor/session/end', {});
     signedOut();
