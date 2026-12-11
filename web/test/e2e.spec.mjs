@@ -1101,17 +1101,16 @@ test('X sign-in that comes back in another tab: the card is shown again there an
   const kept = JSON.parse(await start.evaluate(() => localStorage.getItem('zcard-claim-card')));
   expect(kept.frag).toBe(frag);
   expect(Object.keys(kept).sort()).toEqual(['frag', 't']);
-  // X signs the browser in (the callback sets the session) and comes back in a new tab.
-  await start.evaluate(() => fetch('/api/attestor/session/mock', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ x_access_token: 'mock:1234', handle: 'alice' }),
-  }));
+  // X signs the browser in (the callback sets the session) and comes back in a new tab. The mock /attest sets the same
+  // full session the callback does (/session/mock sets the send page's sender session, which cannot open cards).
+  await oauthReturnFor(start, frag, '1234');
   const other = await context.newPage();
   const problems = guard(other, baseURL);
   await other.goto('/c#x_id=1234&expiry=1&i0=aa&a0=bb');
   await expect(other.locator('#card')).toBeVisible();
   expect(new URL(other.url()).hash).toBe(`#${frag}`);
   await expect(other.locator('#bad-link')).toBeHidden();
-  await expect(other.locator('#session-open')).toHaveText('Open the card as @alice');
+  await expect(other.locator('#session-open')).toHaveText('Open the card as X account #1234');
   expect(await other.evaluate(() => localStorage.getItem('zcard-claim-card'))).toBeNull(); // read once
   await other.locator('#session-open').click();
   await expect(other.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
@@ -1129,7 +1128,7 @@ test('X sign-in that comes back in another tab: the card is shown again there an
   const late = await context.newPage();
   await late.goto('/c#x_id=1234&expiry=1&i0=aa&a0=bb');
   await expect(late.locator('#bad-link')).toContainText('You are signed in with X now, but the card is not in this tab');
-  await expect(late.locator('#bad-link')).toContainText('Open the card as @alice');
+  await expect(late.locator('#bad-link')).toContainText('Open the card as X account #1234');
   await expect(late.locator('#card')).toBeHidden();
   expect(new URL(late.url()).hash).toBe('');
 });
