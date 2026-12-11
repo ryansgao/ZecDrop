@@ -1,6 +1,7 @@
 // Unit tests for the pure page helpers (node:test).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { bech32m } from '@scure/base';
 import {
@@ -8,6 +9,7 @@ import {
   normAmount, normHandle, normXId, oauthErrorText, oauthReturn, parseFragment, parseSendFragment, reclaimNeedsConfirm,
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
   bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText,
+  dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 
@@ -428,4 +430,120 @@ test('amount rows: the link\'s amount is never shown as fact; the chain balance 
   assert.equal(amountUncheckedText({ stated: '0.05', version: 1 }), 'the link says 0.05 ZEC (an older link: not checked); your wallet shows the real amount');
   assert.equal(amountUncheckedText({ stated: '0.05', version: 'bearer' }), 'the link says 0.05 ZEC; your wallet shows the real amount');
   assert.equal(amountUncheckedText({ version: 2 }), 'your wallet shows it after you redeem');
+});
+
+// ---- sender checked with X (BACKLOG A2; FORMAT-v1 section 2, key p) ----
+// The pages' own bundle verifies; the signatures here come from node:crypto's Ed25519 (OpenSSL), not @noble, so the
+// two implementations are checked against each other.
+
+const sealBundle = () => import(new URL('../../packages/seal/dist/seal.browser.js', import.meta.url).href);
+
+function ed25519Signer() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const pub = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex');
+  return { pub, sign: (msg) => cryptoSign(null, Buffer.from(msg), privateKey) };
+}
+
+/** A v=2 card as /s makes it for a signed-in sender @bob (#5678): sealed to 1234, reclaim copy to 5678, proof p. */
+async function signedCard(signer, { mode = 'real', from = 'bob', xId = '5678', iat = 1_796_976_000 } = {}) {
+  const seal = await sealBundle();
+  const mk = seal.mockMasterKey();
+  const fields = { network: 't', height: 3_900_000, amount: '0.05', from };
+  const meta = seal.linkMeta(fields);
+  const secret = new Uint8Array(32).fill(9);
+  const linkFields = {
+    ...fields,
+    recipient: seal.sealCard(secret, '1234', 't', mk.mpkHex, { meta }).bytes,
+    sender: seal.sealCard(secret, '5678', 't', mk.mpkHex, { meta }).bytes,
+  };
+  const digest = seal.senderProofDigest(linkFields);
+  const sig = signer.sign(seal.senderProofMessage({ xId, handle: from, iat, digest, mode }));
+  const proof = seal.senderProofParam(xId, iat, sig);
+  return { seal, linkFields, proof, link: seal.buildSealedLink({ origin: 'https://zec.example', ...linkFields, proof }) };
+}
+
+const PINNED_T = { kind: 'near', gate: NEAR_SEAL.t.gate, mpk: NEAR_SEAL.t.mpk, dev: false };
+
+test('sender proof: a signed link from /s verifies against the gate\'s attestor key; the From row says who, by account', async () => {
+  const signer = ed25519Signer();
+  const { seal, link } = await signedCard(signer);
+  const gate = { gate: NEAR_SEAL.t.gate, attestor_public_key: signer.pub };
+  const who = senderFromGate(seal.parseSealedLink(link), gate, PINNED_T, seal.verifySenderProof);
+  assert.deepEqual(who, { xId: '5678', handle: 'bob', iat: 1_796_976_000 });
+  assert.equal(fromCheckedText(who), '@bob — checked with X');
+  assert.match(senderCheckedNote(who), /^Whoever made this link was signed in with X as @bob \(X account #5678\); X confirmed that handle on 11 Dec 2026\./);
+  assert.equal(dayText(0), '1 Jan 1970');
+  // no p at all: nothing to check
+  const bare = seal.parseSealedLink(link.replace(/&p=.*$/, ''));
+  assert.equal(senderFromGate(bare, gate, PINNED_T, seal.verifySenderProof), null);
+});
+
+test('sender proof: tampering with any bound field, or with p itself, falls back to unchecked; the card still parses', async () => {
+  const signer = ed25519Signer();
+  const { seal, link } = await signedCard(signer);
+  const other = await signedCard(signer);
+  const gate = { gate: NEAR_SEAL.t.gate, attestor_public_key: signer.pub };
+  const check = (l) => senderFromGate(seal.parseSealedLink(l), gate, PINNED_T, seal.verifySenderProof);
+  assert.ok(check(link));
+  const rOther = other.link.match(/&r=([^&]+)/)[1];
+  const sOther = other.link.match(/&s=([^&]+)/)[1];
+  const tampered = {
+    'n (network)': link.replace('&n=t&', '&n=r&'),
+    'h (birthday)': link.replace('&h=3900000&', '&h=3899999&'),
+    'a edited': link.replace('&a=0.05&', '&a=10000000&'),
+    'a removed': link.replace('&a=0.05&', '&'),
+    'from edited': link.replace('&from=bob&', '&from=elonmusk&'),
+    'from removed': link.replace('&from=bob&', '&'),
+    'r swapped': link.replace(/&r=[^&]+/, `&r=${rOther}`),
+    's swapped': link.replace(/&s=[^&]+/, `&s=${sOther}`),
+    's removed': link.replace(/&s=[^&]+/, ''),
+    'p: other X id': link.replace('&p=5678.', '&p=5679.'),
+    'p: other time': link.replace('.1796976000.', '.1796976060.'),
+    'p: signature edited': link.replace(/(&p=\d+\.\d+\.)(.)/, (_, a, c) => a + (c === 'Q' ? 'R' : 'Q')),
+    'p: garbage': link.replace(/&p=.*$/, '&p=not-a-proof'),
+  };
+  for (const [what, l] of Object.entries(tampered)) {
+    assert.notEqual(l, link, what);
+    assert.equal(check(l), null, what);
+  }
+  // added fields: a card signed without a= or without its reclaim copy, which is then put in
+  const { linkFields } = await signedCard(signer);
+  for (const key of ['amount', 'sender']) {
+    const without = { ...linkFields };
+    delete without[key];
+    const sig = signer.sign(seal.senderProofMessage({ xId: '5678', handle: 'bob', iat: 1, digest: seal.senderProofDigest(without), mode: 'real' }));
+    const proof = seal.senderProofParam('5678', 1, sig);
+    assert.ok(check(seal.buildSealedLink({ origin: 'https://zec.example', ...without, proof })), `signed without ${key}`);
+    assert.equal(check(seal.buildSealedLink({ origin: 'https://zec.example', ...linkFields, proof })), null, `${key} added`);
+  }
+});
+
+test('sender proof: moved to another card, or checked against another gate, key or mode, it does not count', async () => {
+  const signer = ed25519Signer();
+  const a = await signedCard(signer);
+  const b = await signedCard(signer);
+  const { seal } = a;
+  const gate = { gate: NEAR_SEAL.t.gate, attestor_public_key: signer.pub };
+  const moved = seal.parseSealedLink(seal.buildSealedLink({ origin: 'https://zec.example', ...b.linkFields, proof: a.proof }));
+  assert.equal(senderFromGate(moved, gate, PINNED_T, seal.verifySenderProof), null, 'proof moved to another card');
+  const own = seal.parseSealedLink(a.link);
+  assert.equal(senderFromGate(own, { ...gate, gate: 'someone-else.testnet' }, PINNED_T, seal.verifySenderProof), null, 'relayer names another gate');
+  assert.equal(senderFromGate(own, { ...gate, attestor_public_key: ed25519Signer().pub }, PINNED_T, seal.verifySenderProof), null, 'another attestor key');
+  assert.equal(senderFromGate(own, { gate: NEAR_SEAL.t.gate }, PINNED_T, seal.verifySenderProof), null, 'no key in the config');
+  assert.equal(senderFromGate(own, null, PINNED_T, seal.verifySenderProof), null, 'no config');
+  // A mock-attestor proof (anyone can get one in dev) never counts on the pinned gate, and a real one never in dev.
+  const mock = await signedCard(signer, { mode: 'mock' });
+  assert.equal(senderFromGate(seal.parseSealedLink(mock.link), gate, PINNED_T, seal.verifySenderProof), null);
+  const devT = { kind: 'near', gate: 'zcard-gate-dev.test', mpk: NEAR_SEAL.t.mpk, dev: true };
+  assert.ok(senderFromGate(seal.parseSealedLink(mock.link), { ...gate, gate: devT.gate }, devT, seal.verifySenderProof));
+  assert.equal(senderFromGate(own, { ...gate, gate: devT.gate }, devT, seal.verifySenderProof), null);
+  assert.equal(senderProofMode({ kind: 'keyservice' }), 'mock');
+  assert.equal(senderProofMode(PINNED_T), 'real');
+});
+
+test('send page sign-in return: #signed_in=1 or #error=…, nothing else', () => {
+  assert.deepEqual(sendSignInReturn('#signed_in=1'), { kind: 'success', error: null });
+  assert.deepEqual(sendSignInReturn('#error=x_denied'), { kind: 'error', error: 'x_denied' });
+  assert.deepEqual(sendSignInReturn('#signed_in=1&signed_in=1'), { kind: 'error', error: 'malformed' });
+  for (const h of ['', '#', '#to=1234&a=0.5&from=5678', '#signed_in=0']) assert.equal(sendSignInReturn(h), null, h);
 });

@@ -12,11 +12,13 @@ import {
   appKeypair, ckdAppKey, ckdAppKeyFromScalar, ckdCheckKey, ckdUnmask, envelopeIdentity, envelopeSalt, identityPoint,
   openEnvelope, openWithAppKey, parseSealedLink,
 } from '/lib/seal.browser.js';
-import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, setText, show } from './common.js';
+import {
+  $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show,
+} from './common.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
-  amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, claimHereLink, errorLine, fromClaimText, inXViewer, isIOS, normXId,
-  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, relayerErrorText, safariLink, toHex, zatsToZec,
+  amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, claimHereLink, errorLine, fromCheckedText, fromClaimText, inXViewer, isIOS, normXId,
+  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, relayerErrorText, safariLink, senderCheckedNote, toHex, zatsToZec,
 } from './util.js';
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
@@ -95,13 +97,22 @@ if (state.link) {
   setText('amount-note', amountBeforeOpenText(l.amount));
   setText('network', NETWORK_NAME[l.network]);
   show('card', true);
+  // The one exception (BACKLOG A2): a sender proof that verifies against the gate's attestor key upgrades the From row
+  // to "@handle — checked with X", before anyone signs in. Missing, forged or edited: the row stays "the link says".
+  checkedSender(l, config).then((who) => {
+    if (!who) return;
+    setText('from', fromCheckedText(who));
+    $('from').classList.add('ok');
+    $('from').dataset.checked = '1';
+    setText('fields-note', senderCheckedNote(who));
+  });
   if (oauthError) showClaimError(oauthError);
   if (oauthDone) {
     // After the X round trip the attestor also set a session; name it once the card has opened (or failed to).
-    finishOAuth(oauthDone).catch(showClaimError).finally(() => readSessionInfo().then((s) => showSession(s, { offerOpen: false })));
+    finishOAuth(oauthDone).catch(showClaimError).finally(() => readSession().then((s) => showSession(s, { offerOpen: false })));
   } else if (l.network !== 'm') {
     // Returning visitor (BACKLOG B2): signed in on this browser before, so one tap opens the card, with no trip to X.
-    readSessionInfo().then((s) => showSession(s, { offerOpen: true }));
+    readSession().then((s) => showSession(s, { offerOpen: true }));
   }
 }
 
@@ -542,17 +553,8 @@ async function mockClaim(xId) {
 
 // ---- returning visitors: the attestor's own sign-in session (BACKLOG B2; services/attestor/src/session.js) ----
 // After one X sign-in the attestor keeps an HttpOnly cookie "this browser proved X id N" (30 days). The page never
-// sees the cookie; it asks the attestor who is signed in, and for attestations under its one-time app key.
-
-/** { x_id, handle, expires } of this browser's session, or null (none, expired, or the attestor has no sessions). */
-async function readSessionInfo() {
-  try {
-    const s = await postJSON('/api/attestor/session', {});
-    return s.signed_in && normXId(s.x_id) ? s : null;
-  } catch {
-    return null;
-  }
-}
+// sees the cookie; it asks the attestor who is signed in (common.js readSession), and for attestations under its
+// one-time app key.
 
 const isOpened = () => $('opened').dataset.ready === '1';
 

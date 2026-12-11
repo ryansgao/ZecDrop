@@ -105,6 +105,66 @@ export function fromClaimText(from) {
   return /^[0-9]+$/.test(from) ? `the link says it is from X account #${from}` : `the link says it is from @${from}`;
 }
 
+// ---- sender checked with X (BACKLOG A2; FORMAT-v1 §2 key p) ----
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "11 Dec 2026" for unix seconds, in UTC (the same text on every device). */
+export function dayText(unixSec) {
+  const d = new Date(unixSec * 1000);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+/** The From row once the link's sender proof verified (`who` from packages/seal verifySenderProof). */
+export function fromCheckedText(who) {
+  return `@${who.handle} — checked with X`;
+}
+
+/**
+ * The note under the fields once the sender is checked. Keyed by the account number: a handle can be renamed and
+ * later taken by someone else, so the page says which account, and when X confirmed that it had this handle.
+ */
+export function senderCheckedNote(who) {
+  return `Whoever made this link was signed in with X as @${who.handle} (X account #${who.xId}); X confirmed that ` +
+    `handle on ${dayText(who.iat)}. Handles can change; the account number does not. Anyone can state any amount in a ` +
+    'link, so the amount is read from the Zcash network once the card opens. A link changed after it was made does not ' +
+    'open, and its sender no longer shows as checked. Only the X account the card is sealed to can open it.';
+}
+
+/**
+ * The attestation mode a sender proof must carry for this key network: the pinned (real) gate holds the real
+ * attestor's key; the dev server's mock gate and the regtest key service only ever see the mock attestor.
+ */
+export function senderProofMode(kn) {
+  return kn.kind === 'near' && !kn.dev ? 'real' : 'mock';
+}
+
+/**
+ * The checked sender of a parsed sealed link, or null. `gateConfig` is the relayer's GET /config (the gate's own
+ * `config` view: gate account and attestor key); it counts only if it names the card's gate (`kn.gate`, pinned).
+ * `verify` is packages/seal verifySenderProof (passed in: this file has no imports).
+ */
+export function senderFromGate(link, gateConfig, kn, verify) {
+  if (!link?.proof || !gateConfig || typeof gateConfig.attestor_public_key !== 'string') return null;
+  if (kn.kind === 'near' && gateConfig.gate !== kn.gate) return null;
+  return verify(link, gateConfig.attestor_public_key, senderProofMode(kn));
+}
+
+/**
+ * The send page's return from X sign-in (services/attestor /oauth/start?signin=1): "#signed_in=1" or "#error=<code>".
+ * Returns { kind: 'success' | 'error', error } or null for anything else (a send link never carries these keys).
+ */
+export function sendSignInReturn(hash) {
+  let m;
+  try {
+    m = parseFragment(hash);
+  } catch {
+    return /(^#?|&)(signed_in|error)=/.test(String(hash || '')) ? { kind: 'error', error: 'malformed' } : null;
+  }
+  if (m.has('error')) return { kind: 'error', error: m.get('error') };
+  if (m.get('signed_in') === '1') return { kind: 'success', error: null };
+  return null;
+}
+
 /**
  * The Amount row before a sealed card opens. The link's `a` is never shown as fact: on a v=2 link the envelope binds
  * it (an edited link refuses to open), on any link the real amount is read from the chain once the card opens.

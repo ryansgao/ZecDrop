@@ -4,21 +4,40 @@
 //  - "Post to @handle" (x): makes the card, seals two envelopes (recipient, sender) with packages/seal, and hands back
 //    the sealed link to post, the card address to fund, and an optional backup. Testnet (t) seals to the NEAR key
 //    network with the pinned GATE and MPK (js/near-constants.js, FORMAT-v1 §3.1); regtest (r) to the mock key service's MPK.
-// Design: docs/design.html sections 2 and 2b. Format: docs/FORMAT-v1.md sections 1-3 and 6.
-import { buildSealedLink, linkMeta, sealCard } from '/lib/seal.browser.js';
-import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, setText, show } from './common.js';
+// Signing in with X here is optional and recommended (BACKLOG A2): the attestor then signs that this link was made by a
+// browser signed in as @handle, and the claim page shows "@handle — checked with X" before the recipient signs in.
+// Design: docs/design.html sections 2 and 2b. Format: docs/FORMAT-v1.md sections 1-3, 5 and 6.
+import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest, senderProofParam } from '/lib/seal.browser.js';
+import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show } from './common.js';
 import {
   accountName, aboveDust, safeBirthdayHeight, latestBlockHeight, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
-  normHandle, normXId, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor,
+  normHandle, normXId, oauthErrorText, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor, sendSignInReturn, toHex,
 } from './util.js';
 
-// The signed-in sender, when this page knows one. Nothing on /s signs the sender in yet; a future sender sign-in
-// writes the attested numeric X id here (sessionStorage: this tab only, never from the URL).
-const SIGNED_IN_KEY = 'zcard-signed-in-sender';
+// What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
+const SEND_STASH = 'zecdrop-send-pending';
+const STASHED_FIELDS = ['to', 'amount', 'from', 'height', 'network'];
 
 const config = await loadConfig();
 const state = { card: null, sealed: null, cardModule: null, recipient: null, reclaim: null };
-const signedIn = normXId(sessionStorage.getItem(SIGNED_IN_KEY));
+// The signed-in sender ({ x_id, handle, expires } from the attestor's session), or null. Only a session with a handle
+// can sign for a link (the proof names the handle); X always gives one, the claim page's mock sign-in does not.
+let sender = null;
+const signedInId = () => sender?.x_id ?? null;
+
+// Back from X sign-in (#signed_in=1 or #error=…): put the send link and the typed fields back, then drop the fragment.
+const signInReturn = sendSignInReturn(location.hash);
+let restored = null;
+if (signInReturn) {
+  try {
+    restored = JSON.parse(sessionStorage.getItem(SEND_STASH) || 'null');
+  } catch {
+    restored = null;
+  }
+  sessionStorage.removeItem(SEND_STASH);
+  const hash = typeof restored?.hash === 'string' && !sendSignInReturn(restored.hash) ? restored.hash : '';
+  history.replaceState(null, '', `/s${hash}`);
+}
 
 show('dev-banner', config.mode === 'mock');
 show('handle-ok', !!config.devResolver);
@@ -34,11 +53,11 @@ function applyMode() {
   show('result', false);
   show('bearer-result', false);
   show('form-error', false);
+  if (mode() === 'x') loadSender(); // only Post mode signs anyone in: Send by message never asks the attestor
 }
-$(sendModeFor(location.hash) === 'x' ? 'mode-x' : 'mode-bearer').checked = true;
+$(sendModeFor(location.hash) === 'x' || restored?.mode === 'x' ? 'mode-x' : 'mode-bearer').checked = true;
 $('mode-x').addEventListener('change', applyMode);
 $('mode-bearer').addEventListener('change', applyMode);
-applyMode();
 
 // Bot send link: #to=<recipient id>&a=<amount>&from=<sender id> (FORMAT-v1 §6). The page shows each value and lets
 // the user correct it; nothing is acted on until "Make card" is tapped. from= is never trusted silently: anyone can
@@ -46,7 +65,17 @@ applyMode();
 const frag = parseSendFragment(location.hash);
 if (frag.to) $('to').value = frag.to;
 if (frag.amount) $('amount').value = frag.amount;
-$('from').value = signedIn || frag.from || '';
+$('from').value = frag.from || '';
+// The reclaim field follows the signed-in sender until the user types in it.
+let fromTyped = false;
+if (restored) {
+  for (const k of STASHED_FIELDS) if (typeof restored[k] === 'string') $(k).value = restored[k];
+  fromTyped = !!restored.fromTyped;
+}
+if (signInReturn?.kind === 'error') {
+  setText('sender-error', oauthErrorText(signInReturn.error));
+  show('sender-error', true);
+}
 
 // Settles once the live-tip birthday is in the field (or the lookup gave up). "Make card" waits for it, at most
 // TIP_WAIT_MS: a card made on the clock estimate starts its scan ~50,000 testnet blocks early, which made a live claim
@@ -165,30 +194,108 @@ async function lookupFrom() {
     setText('from-info', unknownText());
   } else {
     let s = `Reclaim copy goes to ${accountName(u)}`;
-    if (u.id === signedIn) s += ', the account you are signed in with';
+    if (u.id === signedInId()) s += ', the account you are signed in with';
     if (u.created_at) s += ` · joined ${u.created_at.slice(0, 4)}`;
     if (isNewAccount(u.created_at)) s += ' · new account (under 30 days): make sure it is yours';
     if (u.mocked) s += ' (mock lookup)';
     setText('from-info', s);
   }
   show('from-info', true);
-  show('from-confirm-row', !!u && reclaimNeedsConfirm({ reclaimId: u.id, linkFrom: frag.from, signedIn }));
+  show('from-confirm-row', !!u && reclaimNeedsConfirm({ reclaimId: u.id, linkFrom: frag.from, signedIn: signedInId() }));
 }
 $('from').addEventListener('input', () => {
   $('from-confirm').checked = false; // a tick belongs to the value it was given for
   state.reclaim = null;
+  fromTyped = true;
 });
 $('from').addEventListener('change', lookupFrom);
 if ($('from').value) lookupFrom();
 
-// The link named a reclaim account other than the signed-in sender: say so, and use the sender's own account.
-if (signedIn && frag.from && frag.from !== signedIn) {
+/** The link named a reclaim account other than the signed-in sender: say so, and use the sender's own account. */
+function fromNote() {
+  const me = signedInId();
+  if (!me || !frag.from || frag.from === me) return show('from-note', false);
   resolveAccount(frag.from).then((u) => {
+    if (signedInId() !== me) return;
     setText('from-note', `The link you opened asked for the reclaim copy to go to ${accountName(u || { id: frag.from })}, ` +
       'which is not the account you are signed in with. It goes to your account unless you change it.');
     show('from-note', true);
   });
 }
+
+// ---- the sender's X sign-in (optional, recommended; BACKLOG A2) ----
+
+/** Shows who is signed in (or the sign-in offer) and points the untouched reclaim field at the signed-in account. */
+function setSender(s) {
+  sender = s && normXId(s.x_id) && /^[A-Za-z0-9_]{1,15}$/.test(s.handle || '') ? s : null;
+  show('sender-session', !!sender);
+  show('sender-signin', !sender);
+  if (sender) {
+    setText('sender-name', `@${sender.handle} (X account #${sender.x_id})`);
+    show('sender-error', false);
+    show('sender-mock', false);
+  }
+  if (!fromTyped) {
+    const want = sender ? sender.x_id : frag.from || '';
+    if ($('from').value !== want) {
+      $('from').value = want;
+      $('from-confirm').checked = false;
+      lookupFrom();
+    }
+  }
+  if (state.reclaim) lookupFrom(); // re-word "the account you are signed in with"
+  fromNote();
+}
+
+let senderLoad = null;
+function loadSender() {
+  senderLoad ??= readSession().then(setSender);
+  return senderLoad;
+}
+
+$('sender-signin-btn').addEventListener('click', () => {
+  show('sender-error', false);
+  if (config.mode === 'mock') {
+    show('sender-mock', true);
+    $('sender-mock-id').focus();
+    return;
+  }
+  // Real X sign-in through the attestor, session only (no card yet). Runs only inside this tap.
+  const stash = { hash: location.hash, mode: mode(), fromTyped };
+  for (const k of STASHED_FIELDS) stash[k] = $(k).value;
+  sessionStorage.setItem(SEND_STASH, JSON.stringify(stash));
+  location.assign(`/api/attestor/oauth/start?${new URLSearchParams({ return_to: `${location.origin}/s`, signin: '1' })}`);
+});
+
+$('sender-mock-go').addEventListener('click', async () => {
+  const id = normXId($('sender-mock-id').value);
+  const handle = $('sender-mock-handle').value.trim().replace(/^@/, '');
+  if (!id || !/^[A-Za-z0-9_]{1,15}$/.test(handle)) {
+    setText('sender-error', 'Enter a numeric X id and a handle.');
+    return show('sender-error', true);
+  }
+  $('sender-mock-go').disabled = true;
+  try {
+    setSender(await postJSON('/api/attestor/session/mock', { x_access_token: `mock:${id}`, handle }));
+  } catch (e) {
+    setText('sender-error', `Could not sign in: ${errorLine(e)}`);
+    show('sender-error', true);
+  } finally {
+    $('sender-mock-go').disabled = false;
+  }
+});
+
+$('sender-signout').addEventListener('click', async () => {
+  $('sender-signout').disabled = true;
+  try {
+    await postJSON('/api/attestor/session/end', {});
+    setSender(null);
+  } catch {
+    flash($('sender-signout'), 'Could not sign out just now. Try again');
+  } finally {
+    $('sender-signout').disabled = false;
+  }
+});
 
 // ---- make the card ----
 
@@ -239,6 +346,56 @@ async function makeBearer() {
   $('copy-link').focus();
 }
 
+/**
+ * The sender proof for a sealed card (FORMAT-v1 §2 key p): the attestor signs the session's id and handle over the
+ * hash of the link's other keys. The hash leaves this page; the envelopes do not. Returns the `p` value, or null after
+ * saying why (no card is handed out then: the sender asked for a checked link).
+ */
+async function senderProof(signer, linkFields) {
+  let j;
+  try {
+    j = await postJSON('/api/attestor/session/sender', { card_hash: toHex(senderProofDigest(linkFields)) });
+  } catch (e) {
+    if (e.status === 401 || e.status === 409) {
+      senderLoad = null;
+      await loadSender();
+      fail('Your X sign-in on this browser has ended (signed out, or 30 days passed), so the card was not made. ' +
+        'Sign in again, or make it without signing in.');
+      return null;
+    }
+    fail(`Could not get your X sign-in checked just now (${errorLine(e)}). Try again, or sign out to make the card without it.`);
+    return null;
+  }
+  if (j.x_id !== signer.x_id || j.handle !== signer.handle) {
+    // Signed in again as someone else in another tab meanwhile: the handle in from= would not match the proof.
+    senderLoad = null;
+    await loadSender();
+    fail('Your X sign-in changed while the card was being made. Check who is signed in above, then make the card again.');
+    return null;
+  }
+  return senderProofParam(j.x_id, j.iat, j.signature);
+}
+
+/** Under the result: what the claim page will show about the sender, checked here the way the claim page checks it. */
+async function showSenderLine(signer, sealed) {
+  show('sender-line', false);
+  $('sender-line').classList.remove('warn-text');
+  if (!signer) {
+    setText('sender-line', 'You are not signed in with X, so the claim page shows the sender only as "the link says".');
+    return show('sender-line', true);
+  }
+  const who = await checkedSender(parseSealedLink(sealed), config);
+  if (state.sealed !== sealed) return;
+  if (who) {
+    setText('sender-line', `The claim page shows this card as sent by @${who.handle}, checked with X.`);
+  } else {
+    $('sender-line').classList.add('warn-text');
+    setText('sender-line', 'Your sign-in was added to the link, but this page could not check it against the key network just now, ' +
+      'so the claim page may show the sender as unchecked.');
+  }
+  show('sender-line', true);
+}
+
 /** "Post to @handle": seal to the recipient's X id (and the sender's, for reclaim), post the sealed link. */
 async function makeSealed() {
   if (!state.recipient) await lookup();
@@ -247,13 +404,14 @@ async function makeSealed() {
   const f = commonFields();
   if (!f) return;
   const { amount, network, height } = f;
+  await loadSender(); // a signed-in sender's link carries the proof: never race the session check
 
   const fromRaw = $('from').value.trim();
   if (fromRaw && !state.reclaim) await lookupFrom();
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
   if (fromRaw && !senderId) return fail('Reclaim copy: enter your numeric X id, or leave it empty.');
   if (senderId && senderId === rec.id) return fail('The reclaim copy is for you, the sender: it can not be the recipient.');
-  if (reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn }) && !$('from-confirm').checked) {
+  if (reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
     show('from-confirm-row', true);
     return fail(`Reclaim copy: the link you opened chose ${accountName(state.reclaim)} to be able to take the money back. ` +
       'Tick "This is my own X account" only if it is yours. Otherwise change it or clear it.');
@@ -263,7 +421,9 @@ async function makeSealed() {
   // t: NEAR CKD, sealed offline with the pinned GATE + MPK (no request). r: the mock key service's MPK.
   const kn = keyNetwork(network, config);
   const mpk = kn.kind === 'near' ? kn.mpk : (await getJSON('/api/keyservice/mpk')).mpk;
-  const fromDisplay = senderId ? normHandle(state.reclaim.handle) || senderId : null;
+  // from= names the sender: a signed-in sender's own handle (the proof below checks it), else the reclaim account's.
+  const signer = sender;
+  const fromDisplay = signer ? signer.handle : senderId ? normHandle(state.reclaim.handle) || senderId : null;
   const fields = { network, height, amount, ...(fromDisplay ? { from: fromDisplay } : {}) };
   // v=2: both envelopes bind the link's fields, so an edited amount or sender makes the card refuse to open.
   const opts = { meta: linkMeta(fields), ...(kn.kind === 'near' ? { hashToG1: kn.hashToG1 } : {}) };
@@ -273,9 +433,13 @@ async function makeSealed() {
   const s = senderId ? sealCard(secret, senderId, network, mpk, opts) : null;
   secret.fill(0);
 
-  const sealed = buildSealedLink({ origin: location.origin, ...fields, recipient: r.bytes, ...(s ? { sender: s.bytes } : {}) });
+  const linkFields = { ...fields, recipient: r.bytes, ...(s ? { sender: s.bytes } : {}) };
+  const proof = signer ? await senderProof(signer, linkFields) : undefined;
+  if (signer && !proof) return; // the reason is on the page
+  const sealed = buildSealedLink({ origin: location.origin, ...linkFields, ...(proof ? { proof } : {}) });
   state.card = card;
   state.sealed = sealed;
+  showSenderLine(signer, sealed);
 
   $('sealed').value = sealed;
   $('post').href = composeIntent(replyText(rec.handle, sealed));
@@ -333,3 +497,6 @@ $('copy-address').addEventListener('click', async (ev) => {
 $('copy-backup').addEventListener('click', async (ev) => {
   if (state.card?.link && (await copyText(state.card.link, 'clip-fallback'))) flash(ev.target, 'Copied backup');
 });
+
+// Last, once every handler and field above is in place: show the chosen mode (Post mode also asks who is signed in).
+applyMode();

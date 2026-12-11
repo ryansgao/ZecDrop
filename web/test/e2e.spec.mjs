@@ -443,17 +443,27 @@ test('crafted /s#to=1234&a=0.5&from=9999: reclaim account shown outside <details
   expect(problems).toEqual([]);
 });
 
+/** The send page's sign-in (mock mode: POST /api/attestor/session/mock); the real one goes to X (tested below). */
+async function senderSignIn(page, xId = '5678', handle = 'bob') {
+  await page.locator('#sender-signin-btn').click();
+  await page.locator('#sender-mock-id').fill(xId);
+  await page.locator('#sender-mock-handle').fill(handle);
+  await page.locator('#sender-mock-go').click();
+  await expect(page.locator('#sender-name')).toHaveText(`@${handle} (X account #${xId})`);
+}
+
 test('signed-in sender: the reclaim account defaults to them, not to the link\'s from=', async ({ page, baseURL }) => {
   const problems = guard(page, baseURL);
-  await page.addInitScript(() => sessionStorage.setItem('zcard-signed-in-sender', '5678'));
   await page.goto('/s#to=1234&a=0.5&from=9999');
+  await expect(page.locator('#from')).toHaveValue('9999');
+  await senderSignIn(page);
   await expect(page.locator('#from')).toHaveValue('5678');
   await expect(page.locator('#from-info')).toContainText('@bob (X account #5678), the account you are signed in with');
   await expect(page.locator('#from-note')).toContainText('asked for the reclaim copy to go to @mallory (X account #9999)');
   await expect(page.locator('#from-confirm-row')).toBeHidden();
   await page.locator('#make').click();
   await waitMade(page);
-  expect(await page.locator('#sealed').inputValue()).toMatch(/&s=[A-Za-z0-9_-]{247}&a=0\.5&from=bob$/);
+  expect(await page.locator('#sealed').inputValue()).toMatch(/&s=[A-Za-z0-9_-]{247}&a=0\.5&from=bob&p=5678\.\d+\.[A-Za-z0-9_-]{86}$/);
 
   // Choosing the link's account instead (different from the signed-in sender) needs the explicit tick.
   await page.locator('#from').fill('9999');
@@ -462,6 +472,146 @@ test('signed-in sender: the reclaim account defaults to them, not to the link\'s
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toContainText('@mallory (X account #9999)');
   await expect(page.locator('#result')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+// ---- sender checked with X (BACKLOG A2) ----
+
+test('signed-in sender (A2): the link carries a sender proof, and the claim page shows "@bob — checked with X" before anyone signs in', async ({ browser, page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.goto('/s#to=1234&a=0.05');
+  await expect(page.locator('#sender-signin')).toContainText('Recommended: sign in with X.');
+  await senderSignIn(page);
+  await expect(page.locator('#sender-session')).toContainText('the claim page will show this card is from you, checked with X');
+  await expect(page.locator('#from')).toHaveValue('5678');
+  await page.locator('#make').click();
+  await waitMade(page);
+  const sealed = await page.locator('#sealed').inputValue();
+  expect(sealed).toMatch(new RegExp(`^${baseURL}/c#v=2&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}&s=[A-Za-z0-9_-]{247}&a=0\\.05&from=bob&p=5678\\.\\d{10}\\.[A-Za-z0-9_-]{86}$`));
+  await expect(page.locator('#sender-line')).toHaveText('The claim page shows this card as sent by @bob, checked with X.');
+  const post = new URL(await page.locator('#post').getAttribute('href'));
+  expect(post.searchParams.get('text')).toContain(sealed);
+
+  // The recipient's own browser: nobody signed in there.
+  const ctx = await browser.newContext();
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  const claim = await ctx.newPage();
+  const claimProblems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  await claim.goto(sealed);
+  await expect(claim.locator('#from')).toHaveText('@bob — checked with X');
+  await expect(claim.locator('#from')).toHaveAttribute('data-checked', '1');
+  await expect(claim.locator('#fields-note')).toContainText('signed in with X as @bob (X account #5678)');
+  await expect(claim.locator('#signin-btn')).toBeVisible(); // shown before the recipient signs in
+  await expect(claim.locator('#session')).toBeHidden();
+  expect(calls).toContain('/api/near/config'); // the attestor key, as the gate holds it
+  expect(calls).not.toContain('/api/attestor/attest');
+  // The proof sits outside the envelopes: the card opens as usual and the sender stays checked.
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#from')).toHaveText('@bob — checked with X');
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
+  await ctx.close();
+});
+
+test('sender proof tampered, moved to another card or removed: the claim page falls back to "the link says"', async ({ browser, page, baseURL }) => {
+  await page.goto('/s#to=1234&a=0.05');
+  await senderSignIn(page);
+  await page.locator('#make').click();
+  await waitMade(page);
+  const signed = await page.locator('#sealed').inputValue();
+  // A second card, from a sender who did not sign in.
+  await page.locator('#sender-signout').click();
+  await expect(page.locator('#sender-signin-btn')).toBeVisible();
+  await page.locator('#from').fill('');
+  await page.locator('#make').click();
+  await waitMade(page);
+  const unsigned = await page.locator('#sealed').inputValue();
+  expect(unsigned).not.toContain('&p=');
+  const proof = signed.match(/&p=(.*)$/)[1];
+
+  const ctx = await browser.newContext();
+  const claim = await ctx.newPage();
+  const problems = guard(claim, baseURL);
+  const sig = proof.split('.')[2];
+  const cases = {
+    'signature edited': signed.replace(sig, (sig[0] === 'A' ? 'B' : 'A') + sig.slice(1)),
+    'X id edited': signed.replace('&p=5678.', '&p=5679.'),
+    'amount edited': signed.replace('&a=0.05&', '&a=500&'),
+    'from edited': signed.replace('&from=bob&', '&from=elonmusk&'),
+    'reclaim copy dropped': signed.replace(/&s=[^&]+/, ''),
+    'moved to another card (forged from=)': `${unsigned}&from=bob&p=${proof}`,
+    'removed': signed.replace(/&p=.*$/, ''),
+  };
+  for (const [what, link] of Object.entries(cases)) {
+    await claim.goto(`${baseURL}/s`); // a fresh page load for each link
+    await claim.goto(link);
+    await expect(claim.locator('#card'), what).toBeVisible();
+    await claim.waitForLoadState('networkidle'); // the check is async: give a wrong "checked" time to appear
+    const from = what === 'from edited' ? 'elonmusk' : 'bob';
+    await expect(claim.locator('#from'), what).toHaveText(`the link says it is from @${from}`);
+    await expect(claim.locator('#from'), what).not.toHaveAttribute('data-checked', '1');
+    await expect(claim.locator('#fields-note'), what).toContainText('never shows them as fact');
+  }
+  // An edited proof alone leaves the card openable: the recipient still gets the money.
+  await claim.goto(`${baseURL}/s`);
+  await claim.goto(cases['signature edited']);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+  await ctx.close();
+});
+
+test('signed-out sender still works: no proof in the link, the result says so, the claim page shows "the link says"', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const calls = apiCalls(page);
+  const card = await makeCard(page);
+  expect(card.sealed).not.toContain('&p=');
+  await expect(page.locator('#sender-signin-btn')).toBeVisible();
+  await expect(page.locator('#sender-line')).toHaveText('You are not signed in with X, so the claim page shows the sender only as "the link says".');
+  expect(calls.filter((p) => p.startsWith('/api/attestor/session/') || p.startsWith('/api/near'))).toEqual([]);
+  const claim = await page.context().newPage();
+  await claim.goto(card.sealed);
+  await expect(claim.locator('#from')).toHaveText('the link says it is from @bob');
+  expect(problems).toEqual([]);
+});
+
+test('real sender sign-in on /s: session-only X sign-in (signin=1), typed fields survive the trip, #signed_in=1 is cleared', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, mode: 'real' } });
+  });
+  let start = null;
+  await page.route('**/api/attestor/oauth/start?*', async (route) => {
+    start = new URL(route.request().url());
+    await route.fulfill({ status: 200, contentType: 'text/plain', body: 'stop here' });
+  });
+  await page.goto('/s#to=1234&a=0.5&from=9999');
+  await page.locator('#amount').fill('0.25');
+  await page.locator('#sender-signin-btn').click();
+  await expect.poll(() => start).not.toBeNull();
+  expect(Object.fromEntries(start.searchParams)).toEqual({ return_to: `${baseURL}/s`, signin: '1' });
+  // Back from X: the attestor set the session (here: the mock one) and sent the browser to /s#signed_in=1.
+  await page.unroute('**/api/attestor/oauth/start?*');
+  const r = await page.request.post(`${baseURL}/api/attestor/session/mock`, { headers: { origin: baseURL }, data: { x_access_token: 'mock:5678', handle: 'bob' } });
+  expect(r.status()).toBe(200);
+  await page.goto('/s#signed_in=1');
+  await expect(page.locator('#sender-name')).toHaveText('@bob (X account #5678)');
+  expect(new URL(page.url()).hash).toBe('#to=1234&a=0.5&from=9999');
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#amount')).toHaveValue('0.25');
+  await expect(page.locator('#from')).toHaveValue('5678');
+  expect(await page.evaluate(() => sessionStorage.getItem('zecdrop-send-pending'))).toBeNull();
+  // A failed sign-in comes back as #error=…: said in words, fields kept.
+  await page.locator('#sender-signout').click();
+  await page.evaluate(() => sessionStorage.setItem('zecdrop-send-pending', JSON.stringify({ hash: '#to=1234', mode: 'x', amount: '0.3' })));
+  await page.goto('/'); // a real return is a full page load; a hash-only change would not reload /s
+  await page.goto('/s#error=x_denied');
+  await expect(page.locator('#sender-error')).toHaveText('X sign-in was cancelled or refused. Try signing in again.');
+  await expect(page.locator('#amount')).toHaveValue('0.3');
+  expect(new URL(page.url()).hash).toBe('#to=1234');
   expect(problems).toEqual([]);
 });
 

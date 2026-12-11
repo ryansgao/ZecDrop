@@ -1,9 +1,9 @@
 // Browser-side plumbing for both pages: config, service calls, the card module, clipboard, small DOM helpers.
 // Everything is served from our own origin (CSP connect-src 'self'): the services sit behind /api/ on the same host.
-import { nearHashToG1 } from '/lib/seal.browser.js';
+import { nearHashToG1, verifySenderProof } from '/lib/seal.browser.js';
 import { DEV_SERVER } from './dev-flag.js';
 import { NEAR_SEAL } from './near-constants.js';
-import { keyNetworkFor } from './util.js';
+import { keyNetworkFor, normXId, senderFromGate } from './util.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -36,6 +36,41 @@ export async function loadConfig() {
 export function keyNetwork(network, config) {
   const k = keyNetworkFor(network, { pinned: NEAR_SEAL, devNear: config.devNear, devServer: DEV_SERVER });
   return k.kind === 'near' ? { ...k, hashToG1: nearHashToG1(k.mpk, k.gate) } : k;
+}
+
+/**
+ * This browser's X sign-in session with the attestor (services/attestor src/session.js): { x_id, handle, expires }, or
+ * null (none, expired, or no attestor). The cookie is HttpOnly; the page only ever asks the attestor.
+ */
+export async function readSession() {
+  try {
+    const s = await postJSON('/api/attestor/session', {});
+    return s.signed_in && normXId(s.x_id) ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+let gateConfig = null;
+/**
+ * Who sent a sealed link, checked (BACKLOG A2): its sender proof (FORMAT-v1 §2, key p) verified against the attestor
+ * key the card's gate contract holds. The key comes from the relayer's /config, which reads it from the gate's
+ * `config` view (and re-reads it when it is rotated); the gate it names must be the card's pinned gate. Returns
+ * { xId, handle, iat }, or null when the link has no proof, the proof does not verify, or the key cannot be read:
+ * then the sender is shown only as "the link says". Never throws.
+ */
+export async function checkedSender(link, config) {
+  if (!link?.proof) return null;
+  try {
+    const kn = keyNetwork(link.network, config);
+    gateConfig ??= getJSON('/api/near/config').catch((e) => {
+      gateConfig = null;
+      throw e;
+    });
+    return senderFromGate(link, await gateConfig, kn, verifySenderProof);
+  } catch {
+    return null;
+  }
 }
 
 export async function getJSON(url) {
