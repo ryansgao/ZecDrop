@@ -60,9 +60,20 @@ static_resources:
                             envoy.filters.http.local_ratelimit:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
                               stat_prefix: lwd_rl
+                              # The whole site's ceiling, per method: 600 a minute.
                               token_bucket: { max_tokens: 600, tokens_per_fill: 600, fill_interval: 60s }
                               filter_enabled: { default_value: { numerator: 100, denominator: HUNDRED } }
                               filter_enforced: { default_value: { numerator: 100, denominator: HUNDRED } }
+                              # And each visitor (cf-connecting-ip) its own 120 a minute, so a few busy pages cannot use
+                              # up the ceiling for everyone. One claim page uses a handful per scan and two per 25 s
+                              # while it watches a transaction. No header (a local run): only the ceiling applies.
+                              rate_limits:
+                                - actions:
+                                    - request_headers: { header_name: cf-connecting-ip, descriptor_key: client }
+                              descriptors:
+                                - entries: [{ key: client }]
+                                  token_bucket: { max_tokens: 120, tokens_per_fill: 120, fill_interval: 60s }
+                              max_dynamic_descriptors: 2000
                         - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock" }
                           route: *lwd_route
                           typed_per_filter_config: *lwd_limit

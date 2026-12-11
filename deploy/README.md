@@ -57,7 +57,10 @@ Run from the repo root.
 ## Updating
 
 `docker compose -f deploy/compose.yml -p zecdrop up -d --build` rebuilds from the working tree. Limits in the
-attestor and relayer are in memory and reset on restart.
+attestor and relayer are in memory and reset on restart. The light-wallet routes have two buckets per method in
+`envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a request
+without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their own
+bucket, and the site-wide ceiling still held.
 
 ## Checked
 
