@@ -129,7 +129,7 @@ if (state.link) {
     setText('from', fromCheckedText(who));
     $('from').classList.add('ok');
     $('from').dataset.checked = '1';
-    setText('fields-note', senderCheckedNote(who));
+    setText('fields-note', senderCheckedNote(who, l.version));
   });
   if (oauthError) showClaimError(oauthError);
   if (config.mode !== 'mock' && l.network !== 'm') checkAttestor();

@@ -39,13 +39,14 @@ export function keyNetwork(network, config) {
 }
 
 /**
- * This browser's X sign-in session with the attestor (services/attestor src/session.js): { x_id, handle, expires }, or
- * null (none, expired, or no attestor). The cookie is HttpOnly; the page only ever asks the attestor.
+ * This browser's X sign-in session with the attestor (services/attestor src/session.js): { x_id, handle, expires,
+ * sender_only? }, or null (none, expired, or no attestor). The cookie is HttpOnly; the page only ever asks the attestor.
+ * A sender session (the send page's 1-hour sign-in) cannot open cards, so it counts only where `senderOk` (the send page).
  */
-export async function readSession() {
+export async function readSession({ senderOk = false } = {}) {
   try {
     const s = await postJSON('/api/attestor/session', {});
-    return s.signed_in && normXId(s.x_id) ? s : null;
+    return s.signed_in && normXId(s.x_id) && (senderOk || !s.sender_only) ? s : null;
   } catch {
     return null;
   }
@@ -53,19 +54,19 @@ export async function readSession() {
 
 let gateConfig = null;
 /**
- * Who sent a sealed link, checked (BACKLOG A2): its sender proof (FORMAT-v1 §2, key p) verified against the attestor
- * key the card's gate contract holds. The key comes from the relayer's /config, which reads it from the gate's
- * `config` view (and re-reads it when it is rotated); the gate it names must be the card's pinned gate. Returns
- * { xId, handle, iat }, or null when the link has no proof, the proof does not verify, or the key cannot be read:
- * then the sender is shown only as "the link says". Never throws.
+ * Who sent a sealed link, checked (BACKLOG A2): its sender proof (FORMAT-v1 §2, key p) verified against a PINNED
+ * attestor key (js/near-constants.js). The relayer's /config (the gate's `config` view) is a cross-check only: if it
+ * answers, it must name the card's gate and a pinned key (util.js senderFromGate). Returns { xId, handle, iat }, or
+ * null when the link has no proof, the proof does not verify, or the cross-check disagrees: then the sender is shown
+ * only as "the link says". Never throws.
  */
 export async function checkedSender(link, config) {
   if (!link?.proof) return null;
   try {
     const kn = keyNetwork(link.network, config);
-    gateConfig ??= getJSON('/api/near/config').catch((e) => {
-      gateConfig = null;
-      throw e;
+    gateConfig ??= getJSON('/api/near/config').catch(() => {
+      gateConfig = undefined; // ask again next time; this time the pinned keys decide alone
+      return null;
     });
     return senderFromGate(link, await gateConfig, kn, verifySenderProof);
   } catch {

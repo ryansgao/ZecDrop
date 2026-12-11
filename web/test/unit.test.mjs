@@ -12,6 +12,7 @@ import {
   dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
   blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
   sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText,
+  sendSignInErrorText, senderScopeText, shownHandle,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
@@ -316,7 +317,11 @@ test('pinned NEAR constants: MPK is packages/seal NEAR_CKD testnet domain 2, gat
   assert.equal(t.domainId, 2);
   const near = readFileSync(new URL('../../docs/NEAR.md', import.meta.url), 'utf8');
   assert.ok(near.includes(`| Gate contract | \`${t.gate}\` |`), 'gate account matches docs/NEAR.md');
-  assert.ok(Object.isFrozen(NEAR_SEAL) && Object.isFrozen(t));
+  // The pinned attestor key is the one docs/NEAR.md says the gate was set to (set_attestor_public_key 5cc0874b…bf85).
+  assert.deepEqual(t.attestors, ['5cc0874b7826ab032bd9d53b91eb2b87500088595223b0220cf171c3bce0bf85']);
+  const set = near.match(/set_attestor_public_key` to the deployed attestor's key `([0-9a-f]+)…([0-9a-f]+)`/);
+  assert.ok(set && t.attestors[0].startsWith(set[1]) && t.attestors[0].endsWith(set[2]), 'attestor key matches docs/NEAR.md');
+  assert.ok(Object.isFrozen(NEAR_SEAL) && Object.isFrozen(t) && Object.isFrozen(t.attestors));
   assert.equal(NEAR_SEAL.m, undefined); // mainnet has no gate yet
   // The mapping the pages build from them is a valid seal hashToG1 (G2 MPK, NEAR account id).
   assert.equal(seal.nearHashToG1(t.mpk, t.gate)(new TextEncoder().encode('zcard:v1:t:x:' + '0'.repeat(64))).length, 48);
@@ -340,12 +345,18 @@ test('the key network the pages use for t opens a card through a real testnet CK
 test('key network per card network: t pinned, dev override only from the dev server, r key service, m refused', () => {
   const pinned = NEAR_SEAL;
   const devNear = { t: { gate: 'zcard-gate-dev.test', mpk: 'ab'.repeat(96) } };
-  assert.deepEqual(keyNetworkFor('t', { pinned }), { kind: 'near', gate: pinned.t.gate, mpk: pinned.t.mpk, dev: false });
+  const pinnedT = { kind: 'near', gate: pinned.t.gate, mpk: pinned.t.mpk, attestors: pinned.t.attestors, dev: false };
+  assert.deepEqual(keyNetworkFor('t', { pinned }), pinnedT);
   // An override in /api/config is ignored unless the page was served by the dev server (js/dev-flag.js).
-  assert.deepEqual(keyNetworkFor('t', { pinned, devNear, devServer: false }), { kind: 'near', gate: pinned.t.gate, mpk: pinned.t.mpk, dev: false });
-  assert.deepEqual(keyNetworkFor('t', { pinned, devNear, devServer: true }), { kind: 'near', gate: 'zcard-gate-dev.test', mpk: 'ab'.repeat(96), dev: true });
+  assert.deepEqual(keyNetworkFor('t', { pinned, devNear, devServer: false }), pinnedT);
+  assert.deepEqual(keyNetworkFor('t', { pinned, devNear, devServer: true }), { kind: 'near', gate: 'zcard-gate-dev.test', mpk: 'ab'.repeat(96), attestors: [], dev: true });
+  const devKey = 'ef'.repeat(32);
+  assert.deepEqual(keyNetworkFor('t', { pinned, devNear: { t: { ...devNear.t, attestors: [devKey] } }, devServer: true }).attestors, [devKey]);
+  // the dev attestor keys never reach a page the dev server did not serve
+  assert.deepEqual(keyNetworkFor('t', { pinned, devNear: { t: { ...devNear.t, attestors: [devKey] } }, devServer: false }).attestors, pinned.t.attestors);
   assert.deepEqual(keyNetworkFor('t', { pinned, devNear: { r: devNear.t }, devServer: true }).dev, false);
-  for (const bad of [{ gate: 'Bad,Gate', mpk: 'ab'.repeat(96) }, { gate: 'ok.test', mpk: 'ab' }, { gate: 'ok.test' }]) {
+  for (const bad of [{ gate: 'Bad,Gate', mpk: 'ab'.repeat(96) }, { gate: 'ok.test', mpk: 'ab' }, { gate: 'ok.test' },
+    { gate: 'ok.test', mpk: 'ab'.repeat(96), attestors: 'ef'.repeat(32) }, { gate: 'ok.test', mpk: 'ab'.repeat(96), attestors: ['EF'.repeat(32)] }]) {
     assert.throws(() => keyNetworkFor('t', { pinned, devNear: { t: bad }, devServer: true }), /malformed NEAR override/);
   }
   assert.deepEqual(keyNetworkFor('r', { pinned, devNear, devServer: true }), { kind: 'keyservice' });
@@ -439,7 +450,7 @@ test('dev server: /api/near/* goes to the relayer, its mock gate + MPK reach /ap
   await new Promise((r) => up.listen(0, '127.0.0.1', r));
   const relayerUrl = `http://127.0.0.1:${up.address().port}`;
   const devNear = await devNearFrom(relayerUrl);
-  assert.deepEqual(devNear, { t: { gate: 'zcard-gate-dev.test', mpk: 'cd'.repeat(96) } });
+  assert.deepEqual(devNear, { t: { gate: 'zcard-gate-dev.test', mpk: 'cd'.repeat(96), attestors: ['00'.repeat(32)] } });
   const dev = createDevServer({ attestorUrl: 'http://127.0.0.1:9', keyserviceUrl: 'http://127.0.0.1:9', relayerUrl, devNear });
   await new Promise((r) => dev.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${dev.address().port}`;
@@ -800,20 +811,22 @@ async function signedCard(signer, { mode = 'real', from = 'bob', xId = '5678', i
   return { seal, linkFields, proof, link: seal.buildSealedLink({ origin: 'https://zec.example', ...linkFields, proof }) };
 }
 
-const PINNED_T = { kind: 'near', gate: NEAR_SEAL.t.gate, mpk: NEAR_SEAL.t.mpk, dev: false };
+const PINNED_T = { kind: 'near', gate: NEAR_SEAL.t.gate, mpk: NEAR_SEAL.t.mpk, attestors: NEAR_SEAL.t.attestors, dev: false };
+/** The pinned testnet key network as if `pubs` were the keys in js/near-constants.js (the real key's secret is not here). */
+const pinnedWith = (...pubs) => ({ ...PINNED_T, attestors: pubs });
 
 test('sender proof: a signed link from /s verifies against the gate\'s attestor key; the From row says who, by account', async () => {
   const signer = ed25519Signer();
   const { seal, link } = await signedCard(signer);
   const gate = { gate: NEAR_SEAL.t.gate, attestor_public_key: signer.pub };
-  const who = senderFromGate(seal.parseSealedLink(link), gate, PINNED_T, seal.verifySenderProof);
+  const who = senderFromGate(seal.parseSealedLink(link), gate, pinnedWith(signer.pub), seal.verifySenderProof);
   assert.deepEqual(who, { xId: '5678', handle: 'bob', iat: 1_796_976_000 });
   assert.equal(fromCheckedText(who), '@bob — checked with X');
-  assert.match(senderCheckedNote(who), /^Whoever made this link was signed in with X as @bob \(X account #5678\); X confirmed that handle on 11 Dec 2026\./);
+  assert.match(senderCheckedNote(who, 2), /^Whoever made this link was signed in with X as @bob \(X account #5678\); X confirmed that handle on 11 Dec 2026\./);
   assert.equal(dayText(0), '1 Jan 1970');
   // no p at all: nothing to check
   const bare = seal.parseSealedLink(link.replace(/&p=.*$/, ''));
-  assert.equal(senderFromGate(bare, gate, PINNED_T, seal.verifySenderProof), null);
+  assert.equal(senderFromGate(bare, gate, pinnedWith(signer.pub), seal.verifySenderProof), null);
 });
 
 test('sender proof: tampering with any bound field, or with p itself, falls back to unchecked; the card still parses', async () => {
@@ -821,7 +834,7 @@ test('sender proof: tampering with any bound field, or with p itself, falls back
   const { seal, link } = await signedCard(signer);
   const other = await signedCard(signer);
   const gate = { gate: NEAR_SEAL.t.gate, attestor_public_key: signer.pub };
-  const check = (l) => senderFromGate(seal.parseSealedLink(l), gate, PINNED_T, seal.verifySenderProof);
+  const check = (l) => senderFromGate(seal.parseSealedLink(l), gate, pinnedWith(signer.pub), seal.verifySenderProof);
   assert.ok(check(link));
   const rOther = other.link.match(/&r=([^&]+)/)[1];
   const sOther = other.link.match(/&s=([^&]+)/)[1];
@@ -862,21 +875,80 @@ test('sender proof: moved to another card, or checked against another gate, key 
   const b = await signedCard(signer);
   const { seal } = a;
   const gate = { gate: NEAR_SEAL.t.gate, attestor_public_key: signer.pub };
+  const kn = pinnedWith(signer.pub);
   const moved = seal.parseSealedLink(seal.buildSealedLink({ origin: 'https://zec.example', ...b.linkFields, proof: a.proof }));
-  assert.equal(senderFromGate(moved, gate, PINNED_T, seal.verifySenderProof), null, 'proof moved to another card');
+  assert.equal(senderFromGate(moved, gate, kn, seal.verifySenderProof), null, 'proof moved to another card');
   const own = seal.parseSealedLink(a.link);
-  assert.equal(senderFromGate(own, { ...gate, gate: 'someone-else.testnet' }, PINNED_T, seal.verifySenderProof), null, 'relayer names another gate');
-  assert.equal(senderFromGate(own, { ...gate, attestor_public_key: ed25519Signer().pub }, PINNED_T, seal.verifySenderProof), null, 'another attestor key');
-  assert.equal(senderFromGate(own, { gate: NEAR_SEAL.t.gate }, PINNED_T, seal.verifySenderProof), null, 'no key in the config');
-  assert.equal(senderFromGate(own, null, PINNED_T, seal.verifySenderProof), null, 'no config');
+  assert.equal(senderFromGate(own, { ...gate, gate: 'someone-else.testnet' }, kn, seal.verifySenderProof), null, 'relayer names another gate');
+  assert.equal(senderFromGate(own, { ...gate, attestor_public_key: ed25519Signer().pub }, kn, seal.verifySenderProof), null, 'the gate holds a key that is not pinned');
+  // The relayer is a cross-check, never the source: with no config, or a config without a key, the pinned key decides.
+  assert.ok(senderFromGate(own, { gate: NEAR_SEAL.t.gate }, kn, seal.verifySenderProof), 'no key in the config');
+  assert.ok(senderFromGate(own, null, kn, seal.verifySenderProof), 'relayer down');
+  // ...and a proof made with a key that is not pinned never counts, whatever the relayer says.
+  assert.equal(senderFromGate(own, gate, PINNED_T, seal.verifySenderProof), null, 'signed by a key the page does not pin');
+  assert.equal(senderFromGate(own, null, PINNED_T, seal.verifySenderProof), null);
+  assert.equal(senderFromGate(own, gate, { kind: 'keyservice' }, seal.verifySenderProof), null, 'regtest has no attestor keys');
   // A mock-attestor proof (anyone can get one in dev) never counts on the pinned gate, and a real one never in dev.
   const mock = await signedCard(signer, { mode: 'mock' });
-  assert.equal(senderFromGate(seal.parseSealedLink(mock.link), gate, PINNED_T, seal.verifySenderProof), null);
-  const devT = { kind: 'near', gate: 'zcard-gate-dev.test', mpk: NEAR_SEAL.t.mpk, dev: true };
+  assert.equal(senderFromGate(seal.parseSealedLink(mock.link), gate, kn, seal.verifySenderProof), null);
+  const devT = { kind: 'near', gate: 'zcard-gate-dev.test', mpk: NEAR_SEAL.t.mpk, attestors: [signer.pub], dev: true };
   assert.ok(senderFromGate(seal.parseSealedLink(mock.link), { ...gate, gate: devT.gate }, devT, seal.verifySenderProof));
   assert.equal(senderFromGate(own, { ...gate, gate: devT.gate }, devT, seal.verifySenderProof), null);
   assert.equal(senderProofMode({ kind: 'keyservice' }), 'mock');
   assert.equal(senderProofMode(PINNED_T), 'real');
+});
+
+test('sender proof: a hostile relayer cannot make a forged proof show as checked (review A2, important 2)', async () => {
+  // The relayer controls /config: it names the pinned gate and its own key, and signs a proof naming @zcash.
+  const attacker = ed25519Signer();
+  const forged = await signedCard(attacker, { from: 'zcash', xId: '1' });
+  const link = forged.seal.parseSealedLink(forged.link);
+  const liar = { gate: NEAR_SEAL.t.gate, attestor_public_key: attacker.pub };
+  assert.equal(senderFromGate(link, liar, PINNED_T, forged.seal.verifySenderProof), null);
+  // Rotation: the page pins old and new; a proof by the old key stays checked once the gate holds the new one.
+  const oldKey = ed25519Signer();
+  const newKey = ed25519Signer();
+  const old = await signedCard(oldKey);
+  const both = pinnedWith(newKey.pub, oldKey.pub);
+  assert.ok(senderFromGate(old.seal.parseSealedLink(old.link), { gate: NEAR_SEAL.t.gate, attestor_public_key: newKey.pub }, both, old.seal.verifySenderProof));
+  // ...but not while the gate holds a key the page has not shipped yet (the page is out of step: unchecked, not wrong).
+  assert.equal(senderFromGate(old.seal.parseSealedLink(old.link), { gate: NEAR_SEAL.t.gate, attestor_public_key: ed25519Signer().pub }, both, old.seal.verifySenderProof), null);
+});
+
+test('sender display: handles lowercased; the note says what an edit does for this link version and who can open it', async () => {
+  const who = { xId: '5678', handle: 'EIonMusk', iat: 1_796_976_000 };
+  // capital I passes for l in a sans-serif font; lowercase shows it as the different account it is
+  assert.equal(shownHandle('EIonMusk'), 'eionmusk');
+  assert.equal(fromCheckedText(who), '@eionmusk — checked with X');
+  const v2 = senderCheckedNote(who, 2);
+  const v1 = senderCheckedNote(who, 1);
+  assert.match(v2, /as @eionmusk \(X account #5678\)/);
+  assert.doesNotMatch(v2 + v1, /EIonMusk/);
+  assert.match(v2, /A link changed after it was made does not open, and its sender no longer shows as checked\./);
+  assert.doesNotMatch(v1, /does not open/);
+  assert.match(v1, /A link changed after it was made no longer shows its sender as checked\./);
+  for (const n of [v1, v2]) {
+    assert.match(n, /@eionmusk made it for one X account, and only that account can open it: a checked sender does not mean the card was meant for you/);
+  }
+});
+
+test('send page: a failed X sign-in in plain words with a next step, never a raw code; the way on without signing in', () => {
+  const codes = ['state_not_bound_to_browser', 'bad_state', 'signin_expired', 'internal', 'malformed', 'x_denied', 'token_exchange_failed',
+    'rate_limited', 'x_token_rejected', 'weird_code', '<script>', 'constructor', undefined];
+  for (const c of codes) {
+    const t = sendSignInErrorText(c);
+    assert.ok(!/[a-z]+_[a-z_]+/.test(t) && !t.includes('<') && !t.includes('constructor'), `${c}: ${t}`);
+    assert.ok(t.endsWith('You can also make the card without signing in: it works the same, only without "checked with X".'), String(c));
+  }
+  assert.match(sendSignInErrorText('state_not_bound_to_browser'), /open this page in your browser \(not inside the X app\), sign in again, and finish in the same browser/);
+  assert.match(sendSignInErrorText('x_denied'), /^X sign-in was cancelled or refused\./);
+});
+
+test('send page, signed in: says what the sign-in can do on this browser', () => {
+  assert.equal(senderScopeText({ x_id: '5678', handle: 'bob', expires: 1, sender_only: true }),
+    'This sign-in only marks the links you make here, cannot open any card, and ends within an hour.');
+  const full = senderScopeText({ x_id: '5678', handle: 'bob', expires: 1_799_568_000 });
+  assert.match(full, /^This browser stays signed in until 10 Jan 2027 from opening a card here, so it can also open cards sealed to this account, including the reclaim copies of the cards you make\. Sign out when you are done if others use this device\.$/);
 });
 
 test('send page sign-in return: #signed_in=1 or #error=…, nothing else', () => {

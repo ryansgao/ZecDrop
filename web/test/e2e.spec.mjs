@@ -484,8 +484,10 @@ test('signed-in sender (A2): the link carries a sender proof, and the claim page
   const problems = guard(page, baseURL);
   await page.goto('/s#to=1234&a=0.05');
   await expect(page.locator('#sender-signin')).toContainText('Recommended: sign in with X.');
+  await expect(page.locator('#sender-signin')).toContainText('It lasts one hour on this browser and cannot open any card, your reclaim copies included.');
   await senderSignIn(page);
   await expect(page.locator('#sender-session')).toContainText('the claim page will show this card is from you, checked with X');
+  await expect(page.locator('#sender-scope')).toHaveText('This sign-in only marks the links you make here, cannot open any card, and ends within an hour.');
   await expect(page.locator('#from')).toHaveValue('5678');
   await page.locator('#make').click();
   await waitMade(page);
@@ -505,6 +507,8 @@ test('signed-in sender (A2): the link carries a sender proof, and the claim page
   await expect(claim.locator('#from')).toHaveText('@bob — checked with X');
   await expect(claim.locator('#from')).toHaveAttribute('data-checked', '1');
   await expect(claim.locator('#fields-note')).toContainText('signed in with X as @bob (X account #5678)');
+  await expect(claim.locator('#fields-note')).toContainText('A link changed after it was made does not open'); // a v=2 link
+  await expect(claim.locator('#fields-note')).toContainText('@bob made it for one X account, and only that account can open it');
   await expect(claim.locator('#signin-btn')).toBeVisible(); // shown before the recipient signs in
   await expect(claim.locator('#session')).toBeHidden();
   expect(calls).toContain('/api/near/config'); // the attestor key, as the gate holds it
@@ -515,6 +519,64 @@ test('signed-in sender (A2): the link carries a sender proof, and the claim page
   await expect(claim.locator('#from')).toHaveText('@bob — checked with X');
   expect(problems).toEqual([]);
   expect(claimProblems).toEqual([]);
+  await ctx.close();
+});
+
+test('the send page\'s sign-in cannot open cards on that browser, not even the sender\'s own reclaim copy (review A2)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.goto('/s#to=1234&a=0.05');
+  await senderSignIn(page);
+  await page.locator('#make').click();
+  await waitMade(page);
+  const sealed = await page.locator('#sealed').inputValue();
+  expect(sealed).toContain('&s='); // the reclaim copy is sealed to the signed-in sender, 5678
+  // The same browser (a shared computer) opens the posted link: no "Open the card as @bob", only the X sign-in.
+  const claim = await page.context().newPage();
+  const claimProblems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  await claim.goto(sealed);
+  await expect(claim.locator('#from')).toHaveText('@bob — checked with X');
+  await expect(claim.locator('#signin-btn')).toBeVisible();
+  await claim.waitForLoadState('networkidle');
+  await expect(claim.locator('#session')).toBeHidden();
+  await expect(claim.locator('#session-open')).toBeHidden();
+  expect(calls).not.toContain('/api/attestor/session/attest');
+  // And the attestor itself refuses to attest on that session, whatever a page asks.
+  const r = await claim.request.post(`${baseURL}/api/attestor/session/attest`, {
+    headers: { origin: baseURL }, data: { network: 't', salts: ['00'.repeat(16)], app_pk: '00' },
+  });
+  expect(r.status()).toBe(401);
+  expect((await r.json()).error).toBe('sender_only_session');
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
+});
+
+test('sender check uses the pinned attestor key: the relayer\'s config is only a cross-check (review A2)', async ({ browser, page, baseURL }) => {
+  await page.goto('/s#to=1234&a=0.05');
+  await senderSignIn(page);
+  await page.locator('#make').click();
+  await waitMade(page);
+  const sealed = await page.locator('#sealed').inputValue();
+  const ctx = await browser.newContext();
+  const claim = await ctx.newPage();
+  const problems = guard(claim, baseURL);
+  // A relayer that names the gate with a key the page does not pin: the page is out of step, so nothing is checked.
+  await claim.route('**/api/near/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, attestor_public_key: 'ab'.repeat(32) } });
+  });
+  await claim.goto(sealed);
+  await expect(claim.locator('#card')).toBeVisible();
+  await claim.waitForLoadState('networkidle');
+  await expect(claim.locator('#from')).toHaveText('the link says it is from @bob');
+  await expect(claim.locator('#from')).not.toHaveAttribute('data-checked', '1');
+  // The relayer down: the pinned key alone decides, and the proof is genuine.
+  await claim.unroute('**/api/near/config');
+  await claim.route('**/api/near/config', (route) => route.fulfill({ status: 503, json: { error: 'near_unavailable' } }));
+  await claim.goto(`${baseURL}/s`);
+  await claim.goto(sealed);
+  await expect(claim.locator('#from')).toHaveText('@bob — checked with X');
+  expect(problems).toEqual([]);
   await ctx.close();
 });
 
@@ -612,9 +674,24 @@ test('real sender sign-in on /s: session-only X sign-in (signin=1), typed fields
   await page.evaluate(() => sessionStorage.setItem('zecdrop-send-pending', JSON.stringify({ hash: '#to=1234', mode: 'x', amount: '0.3' })));
   await page.goto('/'); // a real return is a full page load; a hash-only change would not reload /s
   await page.goto('/s#error=x_denied');
-  await expect(page.locator('#sender-error')).toHaveText('X sign-in was cancelled or refused. Try signing in again.');
+  await expect(page.locator('#sender-error')).toHaveText('X sign-in was cancelled or refused. Try signing in again. ' +
+    'You can also make the card without signing in: it works the same, only without "checked with X".');
   await expect(page.locator('#amount')).toHaveValue('0.3');
   expect(new URL(page.url()).hash).toBe('#to=1234');
+  // The common phone failure (X opened its own app, the state cookie stayed in the browser) and codes the claim page
+  // has no words for: plain sentences with a next step, never a raw code.
+  for (const [code, words] of [
+    ['state_not_bound_to_browser', 'open this page in your browser (not inside the X app), sign in again, and finish in the same browser.'],
+    ['bad_state', 'X sign-in took more than 10 minutes, or the site restarted during it. Sign in again.'],
+    ['internal', 'Something went wrong on our side while signing you in. Try again in a minute.'],
+    ['some_new_code', 'X sign-in did not finish. Sign in again.'],
+  ]) {
+    await page.goto('/');
+    await page.goto(`/s#error=${code}`);
+    await expect(page.locator('#sender-error'), code).toContainText(words);
+    await expect(page.locator('#sender-error'), code).not.toContainText(code);
+    await expect(page.locator('#sender-error'), code).toContainText('You can also make the card without signing in');
+  }
   expect(problems).toEqual([]);
 });
 

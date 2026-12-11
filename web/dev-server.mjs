@@ -15,7 +15,7 @@
 // /api/near/* (the claim relayer) -> the services, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config,
 // /api/dev/*.
 // NEAR overrides (dev only): when the relayer is the MOCK backend, its GET /config carries its dev gate and MPK; this
-// server puts them in /api/config as `devNear: { t: { gate, mpk } }` and answers /js/dev-flag.js with
+// server puts them in /api/config as `devNear: { t: { gate, mpk, attestors } }` and answers /js/dev-flag.js with
 // `DEV_SERVER = true`, the only way the pages accept them (js/dev-flag.js ships `false`; a static deploy cannot flip it).
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -162,12 +162,15 @@ export const DEV_FLAG_JS = 'export const DEV_SERVER = true; // served by web/dev
 
 /**
  * The `devNear` override for /api/config from the relayer's GET /config: only a mock relayer reports an `mpk`; a real
- * (near) relayer gets none, so the pages keep the pinned constants.
+ * (near) relayer gets none, so the pages keep the pinned constants. The mock gate's attestor key (the mock attestor's)
+ * comes along, so sender proofs made in dev can show as checked against the dev gate.
  */
 export async function devNearFrom(relayerUrl) {
   if (!relayerUrl) return null;
   const c = await (await fetch(`${relayerUrl}/config`)).json();
-  return c.mpk && c.gate && c.network ? { [c.network]: { gate: c.gate, mpk: c.mpk } } : null;
+  if (!(c.mpk && c.gate && c.network)) return null;
+  const attestors = /^[0-9a-f]{64}$/.test(c.attestor_public_key || '') ? [c.attestor_public_key] : [];
+  return { [c.network]: { gate: c.gate, mpk: c.mpk, attestors } };
 }
 
 export function createDevServer({

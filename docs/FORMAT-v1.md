@@ -97,17 +97,22 @@ signature = Ed25519(attestor key, msg)                                 # mode = 
   never values from the request. The page sends only `digest`; the attestor never sees the envelopes. The tag differs
   from the release attestation's (`zcard-attest-v1:`) at its second byte, so neither signature can stand for the other.
 - **Who checks:** the claim page, before sign-in: strict Ed25519 (RFC 8032, @noble/curves, non-canonical encodings
-  refused) against the attestor key the card's gate contract holds (`attestor_public_key` in the gate's `config` view,
-  which `set_attestor_public_key` can rotate). The page reads it from the relayer's `GET /config` (`/api/near/config`),
-  which reads the gate's view and re-reads it after a rotation; the page uses it only if the `gate` it names is the
-  card's pinned `GATE`. Mode: `real` for the pinned gate; `mock` for the dev server's mock gate and for regtest, so a
-  mock proof (anyone can get one in dev) never shows as checked on a real page. No proof, a malformed or failing one,
-  no handle in `from`, or no key: the sender is shown as "the link says", exactly as without `p`.
+  refused) against an attestor key **pinned in the page** next to `GATE` and `MPK` (`web/js/near-constants.js`
+  `attestors`, a short list so a rotation can keep older proofs checked). The relayer is never the source of the key:
+  its `GET /config` (`/api/near/config`, the gate's `config` view, re-read after `set_attestor_public_key`) is only a
+  cross-check. If it answers and names another gate, or a key that is not pinned, the page and the gate are out of
+  step and nothing shows as checked; if it does not answer, the pinned keys decide alone. So a hostile relayer can at
+  most hide the label, never grant it. A rotation is an operator action that ships with a page deploy (new key added
+  before or with the gate change; a leaked key removed at once). Mode: `real` for the pinned gate; `mock` for the dev
+  server's mock gate (whose key the dev server supplies), so a mock proof (anyone can get one in dev) never shows as
+  checked on a real page; regtest has no attestor key and never shows a checked sender. No proof, a malformed or
+  failing one, no handle in `from`, or no pinned key: the sender is shown as "the link says", exactly as without `p`.
 - **What it proves:** a browser signed in with X as that account (id, and the handle it had at `iat`) asked for this
-  exact link. It does not prove the card is funded (only the chain says that), and it is only as strong as the
-  attestor key and the relayer that serves it: the page trusts the relayer for the key rather than reading NEAR itself
-  (its CSP allows no third-party connection). The page shows the account number and the date beside the handle, because
-  handles change hands and the number does not.
+  exact link. It does not prove the card is funded (only the chain says that), nor that the card was meant for the
+  reader: a whole link can be passed on, so the page says the sender made it for one X account and only that account
+  can open it. It is as strong as the attestor key and the page deploy that pins it. The page shows the handle in
+  lowercase (handles are case-insensitive; `I` and `l` look alike in many fonts), and the account number and the date
+  beside it, because handles change hands and the number does not.
 - **Length:** `p` is 117 characters for a 19-digit X id (`&p=` makes 120): a typical sealed link with a reclaim copy
   goes from 562 to 682 characters on `https://zecdrop.ships.sh` (amount `0.05`, `from` five characters). In a short
   path (backlog A3, `/d/<id>`), `p` would be stored with the envelopes and the digest computed over the same canonical
@@ -296,11 +301,14 @@ All binary values in JSON are lowercase hex.
   per-id cutoff kept next to the attestor key; a session with `iat` ≤ its id's cutoff is refused). The claim page
   never opens a card by itself through a session: one tap, because each try is a key-network claim recorded on NEAR.
   **Sender (rev 4):** `GET /oauth/start?return_to=<page>/s&signin=1` (no `network`, `salts` or `app_pk`: 400
-  `signin_takes_no_card` otherwise) runs the same X sign-in but attests nothing; its callback sets the session and
-  returns `return_to#signed_in=1` (or `#error=…`). `POST /session/sender {card_hash: hex 32}` → `{x_id, handle, iat,
+  `signin_takes_no_card` otherwise) runs the same X sign-in but attests nothing; its callback sets a **sender session**
+  (`P` gains `sc: "sender"`, 1 hour) and returns `return_to#signed_in=1` (or `#error=…`). A sender session signs
+  sender proofs only: `/session` reports it with `sender_only: true`, the claim page ignores it, and `/session/attest`
+  refuses it (401 `sender_only_session`), so the send page's sign-in can never open a card, the sender's reclaim
+  copies included. A `P` with any other `sc` is refused. `POST /session/sender {card_hash: hex 32}` → `{x_id, handle, iat,
   signature}`: the section 2.1 signature for the session's id and handle (`iat` = the session's, in seconds; 401
-  `no_session`, 409 `no_handle`, 400 `bad_card_hash`). Mock mode only: `POST /session/mock {x_access_token:
-  "mock:<id>", handle}` sets a session with that handle (real mode: 403). All the `/session*` routes answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS`
+  `no_session`, 409 `no_handle`, 400 `bad_card_hash`); a full session signs too. Mock mode only: `POST /session/mock
+  {x_access_token: "mock:<id>", handle}` sets a sender session with that handle (real mode: 403). All the `/session*` routes answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS`
   (mock mode: a loopback origin) and `Sec-Fetch-Site`, if sent, is `same-origin`; they send no CORS headers. What a
   session proves: this browser completed X sign-in as that id within 30 days.
 - **Mock mode** (loopback only): `POST /attest { x_access_token: "mock:<id>", x_id, salts, network, app_pk }` signs with

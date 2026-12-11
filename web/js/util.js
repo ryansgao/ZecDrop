@@ -114,20 +114,33 @@ export function dayText(unixSec) {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
+/**
+ * A checked handle as shown: lowercase. X handles are case-insensitive, so this is still the same account, and it
+ * stops a lookalike such as @EIonMusk (capital I) passing for @elonmusk in a sans-serif font next to a green "checked".
+ */
+export const shownHandle = (h) => String(h).toLowerCase();
+
 /** The From row once the link's sender proof verified (`who` from packages/seal verifySenderProof). */
 export function fromCheckedText(who) {
-  return `@${who.handle} — checked with X`;
+  return `@${shownHandle(who.handle)} — checked with X`;
 }
 
 /**
  * The note under the fields once the sender is checked. Keyed by the account number: a handle can be renamed and
  * later taken by someone else, so the page says which account, and when X confirmed that it had this handle.
+ * `version` is the link's v: only a v=2 link refuses to open once edited (its envelopes bind the fields); a v=1 link
+ * opens anyway, and only loses the checked sender.
  */
-export function senderCheckedNote(who) {
-  return `Whoever made this link was signed in with X as @${who.handle} (X account #${who.xId}); X confirmed that ` +
+export function senderCheckedNote(who, version) {
+  const h = shownHandle(who.handle);
+  const edited = version === 2
+    ? 'A link changed after it was made does not open, and its sender no longer shows as checked. '
+    : 'A link changed after it was made no longer shows its sender as checked. ';
+  return `Whoever made this link was signed in with X as @${h} (X account #${who.xId}); X confirmed that ` +
     `handle on ${dayText(who.iat)}. Handles can change; the account number does not. Anyone can state any amount in a ` +
-    'link, so the amount is read from the Zcash network once the card opens. A link changed after it was made does not ' +
-    'open, and its sender no longer shows as checked. Only the X account the card is sealed to can open it.';
+    `link, so the amount is read from the Zcash network once the card opens. ${edited}@${h} made it for one X ` +
+    'account, and only that account can open it: a checked sender does not mean the card was meant for you, since ' +
+    'anyone can pass a link on.';
 }
 
 /**
@@ -139,14 +152,59 @@ export function senderProofMode(kn) {
 }
 
 /**
- * The checked sender of a parsed sealed link, or null. `gateConfig` is the relayer's GET /config (the gate's own
- * `config` view: gate account and attestor key); it counts only if it names the card's gate (`kn.gate`, pinned).
- * `verify` is packages/seal verifySenderProof (passed in: this file has no imports).
+ * The checked sender of a parsed sealed link, or null. The proof must verify against one of the key network's
+ * attestor keys (`kn.attestors`: pinned in js/near-constants.js; the dev server's mock gate brings its own). Nothing
+ * from a server can add a key. `gateConfig` is the relayer's GET /config (the gate's own `config` view), used only as
+ * a cross-check: if it names another gate, or the gate holds a key that is not pinned, the page is out of step with
+ * the gate (a rotation the page has not shipped yet, or a relayer that lies), so nothing shows as checked. With no
+ * config (relayer down), the pinned keys alone decide. A network with no attestor keys (regtest's key service) never
+ * shows a checked sender. `verify` is packages/seal verifySenderProof (passed in: this file has no imports).
  */
 export function senderFromGate(link, gateConfig, kn, verify) {
-  if (!link?.proof || !gateConfig || typeof gateConfig.attestor_public_key !== 'string') return null;
-  if (kn.kind === 'near' && gateConfig.gate !== kn.gate) return null;
-  return verify(link, gateConfig.attestor_public_key, senderProofMode(kn));
+  const keys = Array.isArray(kn?.attestors) ? kn.attestors : [];
+  if (!link?.proof || !keys.length) return null;
+  if (gateConfig) {
+    if (kn.kind === 'near' && gateConfig.gate !== kn.gate) return null;
+    const k = gateConfig.attestor_public_key;
+    if (k !== undefined && !keys.includes(k)) return null;
+  }
+  for (const key of keys) {
+    const who = verify(link, key, senderProofMode(kn));
+    if (who) return who;
+  }
+  return null;
+}
+
+// The send page's own words for a failed X sign-in (services/attestor /oauth/start?signin=1). Codes not here use the
+// claim page's text (OAUTH_ERRORS below); a code neither knows is never shown raw. Every line ends by saying the card
+// can be made without signing in, which is always a working next step.
+const SEND_SIGNIN_ERRORS = {
+  state_not_bound_to_browser: 'X sign-in did not come back to the browser it started in. That happens when X opens its ' +
+    'own app: open this page in your browser (not inside the X app), sign in again, and finish in the same browser.',
+  bad_state: 'X sign-in took more than 10 minutes, or the site restarted during it. Sign in again.',
+  signin_expired: 'X sign-in took more than 10 minutes, or the site restarted during it. Sign in again.',
+  internal: 'Something went wrong on our side while signing you in. Try again in a minute.',
+  malformed: 'The page came back from X with an address it could not read. Sign in again.',
+};
+const SEND_WITHOUT_SIGNIN = ' You can also make the card without signing in: it works the same, only without "checked with X".';
+
+/** One line for a failed sign-in on the send page: plain words, a next step, never a raw code. */
+export function sendSignInErrorText(code) {
+  if (Object.hasOwn(SEND_SIGNIN_ERRORS, code)) return SEND_SIGNIN_ERRORS[code] + SEND_WITHOUT_SIGNIN;
+  if (Object.hasOwn(OAUTH_ERRORS, code)) return oauthErrorText(code) + SEND_WITHOUT_SIGNIN;
+  return 'X sign-in did not finish. Sign in again.' + SEND_WITHOUT_SIGNIN;
+}
+
+/**
+ * The send page, signed in: what this browser's sign-in can do. A sender session (the send page's own sign-in) only
+ * marks links and ends within the hour. A full session (from opening a card on /c) lasts 30 days and also opens any
+ * card sealed to this account on this browser, the reclaim copies of the cards made here included, so it says so.
+ */
+export function senderScopeText(s) {
+  if (s.sender_only) return 'This sign-in only marks the links you make here, cannot open any card, and ends within an hour.';
+  const until = Number.isSafeInteger(s.expires) ? ` until ${dayText(s.expires)}` : '';
+  return `This browser stays signed in${until} from opening a card here, so it can also open cards sealed to this ` +
+    'account, including the reclaim copies of the cards you make. Sign out when you are done if others use this device.';
 }
 
 /**
@@ -525,20 +583,25 @@ export function oauthErrorText(code) {
 const NEAR_ACCOUNT_RE = /^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/;
 
 /**
- * Which key network opens a sealed card of `network` (FORMAT-v1 §3): `{ kind: 'near', gate, mpk, dev }` for t and m,
- * `{ kind: 'keyservice' }` for r (the mock key service, its MPK from /api/keyservice/mpk).
- * GATE and MPK come from `pinned` (js/near-constants.js). `devNear` (the dev server's /api/config field,
- * `{ t: { gate, mpk } }`) replaces them only when `devServer` is true, which only the running dev server can make so
- * (js/dev-flag.js); a static deploy ships false, so a backend serving /api/config can never swap the master key.
+ * Which key network opens a sealed card of `network` (FORMAT-v1 §3): `{ kind: 'near', gate, mpk, attestors, dev }`
+ * for t and m, `{ kind: 'keyservice' }` for r (the mock key service, its MPK from /api/keyservice/mpk).
+ * GATE, MPK and the attestor keys come from `pinned` (js/near-constants.js). `devNear` (the dev server's /api/config
+ * field, `{ t: { gate, mpk, attestors } }`) replaces them only when `devServer` is true, which only the running dev
+ * server can make so (js/dev-flag.js); a static deploy ships false, so a backend serving /api/config can never swap the
+ * master key or the attestor keys.
  */
 export function keyNetworkFor(network, { pinned, devNear = null, devServer = false }) {
   if (network === 'r') return { kind: 'keyservice' };
   const p = Object.hasOwn(pinned, network) ? pinned[network] : null;
   if (!p) throw new Error(network === 'm' ? 'Mainnet cards are not available yet (testnet first).' : `unknown network ${network}`);
   const o = devServer && devNear && Object.hasOwn(devNear, network) ? devNear[network] : null;
-  if (!o) return { kind: 'near', gate: p.gate, mpk: p.mpk, dev: false };
+  if (!o) return { kind: 'near', gate: p.gate, mpk: p.mpk, attestors: p.attestors ?? [], dev: false };
   if (!NEAR_ACCOUNT_RE.test(o.gate || '') || !/^[0-9a-f]{192}$/.test(o.mpk || '')) throw new Error('dev server sent a malformed NEAR override');
-  return { kind: 'near', gate: o.gate, mpk: o.mpk, dev: true };
+  const attestors = o.attestors ?? [];
+  if (!Array.isArray(attestors) || attestors.length > 4 || !attestors.every((k) => /^[0-9a-f]{64}$/.test(k))) {
+    throw new Error('dev server sent a malformed NEAR override');
+  }
+  return { kind: 'near', gate: o.gate, mpk: o.mpk, attestors, dev: true };
 }
 
 // The claim relayer's error codes (services/relayer README), in words. The card stays sealed in every case. The retry

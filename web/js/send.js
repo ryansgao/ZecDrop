@@ -11,7 +11,7 @@ import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest
 import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show } from './common.js';
 import {
   accountName, aboveDust, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
-  normHandle, normXId, oauthErrorText, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor, sendSignInReturn, toHex,
+  normHandle, normXId, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
 } from './util.js';
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
@@ -73,7 +73,7 @@ if (restored) {
   fromTyped = !!restored.fromTyped;
 }
 if (signInReturn?.kind === 'error') {
-  setText('sender-error', oauthErrorText(signInReturn.error));
+  setText('sender-error', sendSignInErrorText(signInReturn.error));
   show('sender-error', true);
 }
 
@@ -253,6 +253,7 @@ function setSender(s) {
   show('sender-signin', !sender);
   if (sender) {
     setText('sender-name', `@${sender.handle} (X account #${sender.x_id})`);
+    setText('sender-scope', senderScopeText(sender)); // what this sign-in can do on this browser (BACKLOG A2 review)
     show('sender-error', false);
     show('sender-mock', false);
   }
@@ -270,7 +271,7 @@ function setSender(s) {
 
 let senderLoad = null;
 function loadSender() {
-  senderLoad ??= readSession().then(setSender);
+  senderLoad ??= readSession({ senderOk: true }).then(setSender);
   return senderLoad;
 }
 
@@ -380,7 +381,7 @@ async function senderProof(signer, linkFields) {
     if (e.status === 401 || e.status === 409) {
       senderLoad = null;
       await loadSender();
-      fail('Your X sign-in on this browser has ended (signed out, or 30 days passed), so the card was not made. ' +
+      fail('Your X sign-in on this browser has ended (signed out, or its time ran out), so the card was not made. ' +
         'Sign in again, or make it without signing in.');
       return null;
     }
@@ -408,10 +409,10 @@ async function showSenderLine(signer, sealed) {
   const who = await checkedSender(parseSealedLink(sealed), config);
   if (state.sealed !== sealed) return;
   if (who) {
-    setText('sender-line', `The claim page shows this card as sent by @${who.handle}, checked with X.`);
+    setText('sender-line', `The claim page shows this card as sent by @${shownHandle(who.handle)}, checked with X.`);
   } else {
     $('sender-line').classList.add('warn-text');
-    setText('sender-line', 'Your sign-in was added to the link, but this page could not check it against the key network just now, ' +
+    setText('sender-line', 'Your sign-in was added to the link, but this page could not confirm it just now, ' +
       'so the claim page may show the sender as unchecked.');
   }
   show('sender-line', true);
