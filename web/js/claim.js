@@ -349,10 +349,12 @@ async function claimHere(kind, to) {
   for (const n of ['scan', 'prove', 'send', 'confirm']) step(n, '');
   here.engine ??= createEngine();
   const endpoint = location.origin + LIGHTWALLETD_PATH;
+  let reachedScan = false;
   try {
     // A bad address is refused before anything touches the network.
     if (kind === 'send') await here.engine.call('checkAddress', { network: state.net, address: to });
     step('scan', 'active');
+    reachedScan = true;
     // Usually already done by the amount check right after opening; otherwise this scans (or waits for that scan).
     here.progress = onEngineProgress;
     const sum = await scanOnce(onEngineProgress, CLAIM_SCAN_MAX_AGE_MS);
@@ -390,7 +392,9 @@ async function claimHere(kind, to) {
     show('send-form', false);
     watchConfirmations(sweep.txid, endpoint, kind).catch(() => {});
   } catch (e) {
-    here.scan = null; // a retry scans again: the failure may come from chain state that has moved on
+    // A retry scans again (the failure may come from chain state that has moved on), unless it failed before the scan
+    // step (e.g. a bad address), where clearing would start a second scan beside the one still running.
+    if (reachedScan) here.scan = null;
     for (const n of ['scan', 'prove', 'send']) if ($(`step-${n}`).dataset.state === 'active') step(n, 'failed');
     const raced = /already spent|-25\b/.test(String(e && e.message));
     setText('here-error', (raced

@@ -13,9 +13,10 @@ self.onmessage = async ({ data: m }) => {
   try {
     await ready;
     if (m.op === 'scan') {
+      // Replace the kept wallet only once the new scan is done, freeing the old one (it holds the card's spending key).
+      const scanned = await scanCard(m.link, m.endpoint, progress);
       wallet?.free();
-      wallet = null;
-      wallet = await scanCard(m.link, m.endpoint, progress);
+      wallet = scanned;
       return reply({ result: wallet.summary(m.minConf) });
     }
     if (m.op === 'checkAddress') return reply({ result: checkAddress(m.network, m.address) ?? true });
