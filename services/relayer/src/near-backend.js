@@ -277,9 +277,12 @@ export function createNearBackend({
 
   async function claim({ identity, expiry, attestation, app_public_key }) {
     if (!config) throw new Error('near backend not initialised');
+    const t0 = now();
     const hash = await submit({ identity, expiry, attestation, app_public_key });
-    log({ event: 'claim_sent', tx: hash, identity });
+    const t1 = now();
+    log({ event: 'claim_sent', tx: hash, identity, submit_ms: t1 - t0 });
     const r = await waitFinal(hash);
+    log({ event: 'claim_final', tx: hash, final_ms: now() - t1 }); // BACKLOG C1: where the key release's time goes
     return parseOutcome(r, hash);
   }
 
