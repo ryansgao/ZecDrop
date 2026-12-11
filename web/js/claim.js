@@ -1164,14 +1164,16 @@ $('mock-go').addEventListener('click', () => {
 
 /**
  * The account this browser is signed in as now (a full session's x_id), null when there is none (signed out here or on
- * any browser, expired, or only the send page's sender session), or undefined when the sign-in checker did not answer.
+ * any browser, expired, or only the send page's sender session), or undefined when the sign-in checker did not say.
+ * Only its 200 answer says "signed out" ({signed_in: false}); an error status never does: a 429 is the attestor's
+ * per-IP minute (a room behind one NAT), a 403 an origin refusal. Those keep the key, like no answer at all.
  */
 async function sessionNow() {
   try {
     const s = await postJSON('/api/attestor/session', {});
     return s.signed_in && !s.sender_only ? normXId(s.x_id) : null;
-  } catch (e) {
-    return e.status >= 400 && e.status < 500 ? null : undefined;
+  } catch {
+    return undefined;
   }
 }
 

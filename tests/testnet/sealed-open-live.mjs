@@ -9,6 +9,9 @@
 //     --attest-cmd '<shell command that prints operator-attest JSON; {req} = its base64url argument>' \
 //     [--fund-cmd '<shell command that pays {zats} zatoshis to {address}>'] [--to 18446744073709551000] [--amount 0.01]
 //     [--wait-min 20] [--card <sealed link>]   (--card: reuse a card made and funded earlier; no new card, no funding)
+//     [--skip-edited]   (with --card: no edited-link check, so a timing run spends one key release, not two)
+//     [--pages <web/dist of a local build>]   (serve the pages from that build, API still live: compare two builds on
+//                                             the same card without deploying either)
 //
 // Checks (one JSON line each): the send page seals a v=2 card to the made-up id; the link with its amount edited is
 // refused only after the key release ("the link was changed"); the unedited link opens; the Amount row then shows the
@@ -16,6 +19,7 @@
 // paid). Ends with {"timings": …} and {"result": {sealed, address}}: sweep the card afterwards. Needs web/node_modules
 // and Chromium (CHROMIUM_PATH, default /usr/bin/chromium). Use made-up ids only, never a real person's account.
 import { execSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +39,8 @@ const attestCmd = arg('--attest-cmd');
 const fundCmd = arg('--fund-cmd');
 const waitMin = Number(arg('--wait-min', '20'));
 const reuse = arg('--card');
+const skipEdited = process.argv.includes('--skip-edited');
+const pagesDir = arg('--pages');
 let failed = false;
 const report = (step, ok, detail = {}) => {
   if (!ok) failed = true;
@@ -65,6 +71,27 @@ async function signInReturn(page, frag) {
   return { ret: params.toString(), attestMs: Date.now() - t0 };
 }
 
+/** Serves every non-/api request of `origin` from a local `web/dist` (its _redirects and _headers applied), so the
+ *  pages of that build run against the live API under the live origin. */
+async function servePages(context, origin, dir) {
+  const routes = Object.fromEntries(readFileSync(path.join(dir, '_redirects'), 'utf8').trim().split('\n').map((l) => l.split(/\s+/)));
+  const headers = {}; // the `/*` block of _headers (the CSP and the rest every page gets)
+  let all = false;
+  for (const l of readFileSync(path.join(dir, '_headers'), 'utf8').split('\n')) {
+    if (!l.startsWith(' ')) all = l === '/*';
+    else if (all) headers[l.trim().split(': ')[0]] = l.trim().split(': ').slice(1).join(': ');
+  }
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png' };
+  await context.route((u) => u.origin === origin && !u.pathname.startsWith('/api/'), (route) => {
+    const u = new URL(route.request().url());
+    let p = routes[u.pathname] ?? u.pathname;
+    if (p.endsWith('/')) p += 'index.html';
+    const file = path.join(dir, path.normalize(p));
+    if (!file.startsWith(dir) || !existsSync(file) || !statSync(file).isFile()) return route.fulfill({ status: 404, body: '' });
+    return route.fulfill({ status: 200, headers: { ...headers, 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }, body: readFileSync(file) });
+  });
+}
+
 /** Opens `sealed` on /c through the sign-in return path; resolves with what happened and how long each leg took. */
 async function openCard(context, origin, sealed, problems) {
   const page = await context.newPage();
@@ -75,6 +102,8 @@ async function openCard(context, origin, sealed, problems) {
   const { ret, attestMs } = await signInReturn(page, frag);
   const legs = { attestMs };
   const relayer = page.waitForResponse((r) => r.url() === `${origin}/api/near/claim`, { timeout: 120_000 });
+  let tEngine = null; // when the claim engine's WASM was asked for: during the key release, or only after the card opened
+  page.on('request', (r) => r.url() === `${origin}/lib/engine/zcard_engine_bg.wasm` && (tEngine ??= Date.now()));
   const tNav = Date.now();
   await page.goto(`${origin}/c#${ret}`);
   const tLoaded = Date.now();
@@ -96,6 +125,18 @@ async function openCard(context, origin, sealed, problems) {
     await page.waitForFunction(() => document.getElementById('amount-note')?.dataset.zats !== undefined ||
       /could not read/.test(document.getElementById('amount-note')?.textContent || ''), null, { timeout: 300_000 });
     legs.openedToAmountMs = Date.now() - tOpenedOrRefused;
+    legs.engineWasmAfterOpenedMs = tEngine === null ? null : tEngine - tOpenedOrRefused; // < 0: loaded during the key release
+    // The scan runs from the card's birthday to the tip, so a reused card (the smoke card) scans more blocks every day:
+    // compare openedToAmountMs only between runs with similar blocksScanned (BACKLOG F9).
+    const tip = await page.evaluate(async () => {
+      const { latestBlockHeight } = await import('/js/util.js');
+      const r = await fetch('/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock', {
+        method: 'POST', headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' }, body: new Uint8Array(5), cache: 'no-store',
+      });
+      return r.ok ? latestBlockHeight(new Uint8Array(await r.arrayBuffer())) : null;
+    }).catch(() => null);
+    const birthday = Number(new URLSearchParams(frag).get('h'));
+    legs.blocksScanned = tip && birthday ? tip - birthday + 1 : null;
     legs.signInReturnToAmountMs = Date.now() - tNav;
     amountText = (await page.locator('#amount-note').textContent()).trim();
     zats = await page.locator('#amount-note').getAttribute('data-zats');
@@ -112,6 +153,7 @@ async function main() {
   const timings = {};
   try {
     const context = await browser.newContext();
+    if (pagesDir) await servePages(context, origin, path.resolve(pagesDir));
     context.on('request', (r) => {
       const u = r.url();
       if (!u.startsWith(origin + '/') && !u.startsWith('data:') && !u.startsWith('blob:')) problems.push(`off-origin request: ${u}`);
@@ -139,11 +181,14 @@ async function main() {
     }
     console.log(JSON.stringify({ result: { sealed, address } }));
 
+    if (skipEdited && !reuse) throw new Error('--skip-edited needs --card');
     const edited = sealed.includes(`&a=${amount}`) ? sealed.replace(`&a=${amount}`, '&a=10000000') : `${sealed}&a=10000000`;
-    const bad = await openCard(context, origin, edited, problems);
-    timings.edited = bad.legs;
-    report('link with its amount edited (&a=10000000) is refused after the key release', !bad.opened && /link was changed/.test(bad.error || '') && bad.legs.relayerStatus === 200,
-      { error: bad.error, relayerStatus: bad.legs.relayerStatus });
+    if (!skipEdited) {
+      const bad = await openCard(context, origin, edited, problems);
+      timings.edited = bad.legs;
+      report('link with its amount edited (&a=10000000) is refused after the key release', !bad.opened && /link was changed/.test(bad.error || '') && bad.legs.relayerStatus === 200,
+        { error: bad.error, relayerStatus: bad.legs.relayerStatus });
+    }
 
     const want = fundCmd && !reuse ? zatsOf(amount) + 10_000n : null;
     const deadline = Date.now() + waitMin * 60_000;

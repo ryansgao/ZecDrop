@@ -99,6 +99,10 @@ export function createEngine(deadlines = {}) {
       arm(p);
       worker.postMessage({ id, op, ...args });
     });
+  // Start loading the WASM now, not at the first call: the claim page makes its engine while the key is released, so
+  // the scan after opening does not wait for it (BACKLOG C2; lost when the worker became lazy, F9). After a stall or
+  // a failed load the next call starts a fresh worker.
+  worker = spawn();
   return {
     call,
     terminate: () => {

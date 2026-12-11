@@ -262,6 +262,41 @@ test('returning visitor: another account signs in elsewhere after a timeout; loo
   expect(problems).toEqual([]);
 });
 
+for (const status of [429, 403]) {
+  test(`returning visitor: the sign-in check answering ${status} after a timeout is not a sign-out; the key and Try again stay`, async ({ page, baseURL }) => {
+    const first = await makeCard(page);
+    const second = await makeCard(page);
+    const claim = await page.context().newPage();
+    await claim.goto(first);
+    await signIn(claim, '1234');
+    await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+    const again = await page.context().newPage();
+    const problems = guard(again, baseURL);
+    const bodies = await claimRoute(again, (n) => (n === 1 ? 'timeout' : 'pass'));
+    await again.goto(second);
+    await again.locator('#session-open').click();
+    await expect(again.locator('#retry-key')).toBeVisible({ timeout: 30_000 });
+    // The attestor's per-IP minute (a room behind one NAT) or an origin refusal: neither says the sign-in ended.
+    let refuse = true;
+    await again.route('**/api/attestor/session', (route) => (refuse
+      ? route.fulfill({ status, json: { error: status === 429 ? 'rate_limited' : 'origin_not_allowed' } })
+      : route.continue()));
+    await again.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await again.locator('#retry-key').click();
+    await expect(again.locator('#claim-error')).toHaveText('Could not check your sign-in just now, so nothing was sent. The card stays sealed and safe. Tap Try again in a moment.');
+    await expect(again.locator('#retry-key')).toBeVisible();
+    await expect(again.locator('#signin-btn')).toBeHidden();
+    expect(bodies).toHaveLength(1);
+    // Once the checker answers, the same kept key opens the card with no new sign-in.
+    refuse = false;
+    await again.locator('#retry-key').click();
+    await expect(again.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    expect(problems).toEqual([]);
+  });
+}
+
 test('returning visitor: Sign out after a timeout, when the sign-out itself fails, still drops the key and its "Try again" line', async ({ page, baseURL }) => {
   const first = await makeCard(page);
   const second = await makeCard(page);
@@ -384,6 +419,34 @@ test('the amount read never holds up the card: with the chain read hanging, the 
   await expect(claim.locator('#ostep-open')).toHaveAttribute('data-state', 'done');
   for (const r of chain) await r.abort('failed').catch(() => {});
   await expect(claim.locator('#amount-note')).toContainText('could not read the Zcash network just now');
+  expect(problems).toEqual([]);
+});
+
+test('the claim engine loads while the key is released, so the amount read does not wait for it after the card opens (C2)', async ({ page, baseURL }) => {
+  // Live 2026-12-11 (BACKLOG F9): the engine's WASM was asked for only once the card had opened, about a second after
+  // the key arrived, instead of during the 6-7 s key release.
+  const sealed = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  await claim.route('**/api/lightwalletd/**', (route) => route.fulfill({ status: 502, body: '' }));
+  let release;
+  const held = new Promise((r) => (release = r));
+  const bodies = await claimRoute(claim, () => held);
+  const engineWasm = [];
+  claim.on('request', (r) => r.url().endsWith('/lib/engine/zcard_engine_bg.wasm') && engineWasm.push(bodies.length));
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect.poll(() => bodies.length).toBe(1);
+  await expect.poll(() => engineWasm.length, { timeout: 10_000 }).toBe(1); // asked for while the key is still held
+  await expect(claim.locator('#opened')).toBeHidden();
+  release();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#amount-note')).toContainText('could not read the Zcash network just now');
+  expect(engineWasm).toEqual([1]); // one engine, loaded once: the scan after opening reused it
   expect(problems).toEqual([]);
 });
 
