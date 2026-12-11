@@ -98,5 +98,9 @@ gives (a shell on the attestor host can sign anything with the key), but it make
 Rules that follow, before any mainnet gate exists:
 - The mainnet gate gets its own attestor key, never this testnet key (the attestation message names the network, and the
   gate checks the key it holds, so a separate key keeps testnet operator signatures worthless on mainnet).
-- The mainnet attestor image ships without `bin/operator-attest.mjs`, and its host gives no shell to anything else.
+- The mainnet attestor image ships without `bin/operator-attest.mjs`: `deploy/Dockerfile.service` deletes it unless the
+  build sets `OPERATOR_TOOLS=1`, which only the testnet compose file does. The host gives no shell to anything else.
+- Misuse checks (`test/operator-attest.test.mjs`): network `m`, a missing or malformed id, salt or key, and a key of the
+  wrong length are refused with exit 2 and nothing signed; a `t` attestation names `zcard:v1:t:` identities, which the
+  gate's `check_identity` requires, so it can never open a mainnet card even under a gate holding the same key.
 

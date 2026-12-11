@@ -28,7 +28,8 @@ services:
   # (deploy/README.md, step 4). Real mode only: the mock attestor refuses a non-loopback bind.
   attestor:
     <<: *locked
-    build: { context: .., dockerfile: deploy/Dockerfile.service, args: { SERVICE: attestor } }
+    # OPERATOR_TOOLS 1: this is the testnet deploy; the operator attestation tool is built in for the daily live smoke.
+    build: { context: .., dockerfile: deploy/Dockerfile.service, args: { SERVICE: attestor, OPERATOR_TOOLS: "1" } }
     environment:
       ATTESTOR_MODE: real
       ATTESTOR_HOST: 0.0.0.0

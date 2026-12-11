@@ -99,6 +99,18 @@ sent, or may still land) is kept the same way; an error before any transaction (
   retrying `TIMEOUT_ERROR`, `UNKNOWN_TRANSACTION` and transport errors, bounded at 60 s. Waiting for FINAL cost ~1-2 s
   per claim and protects nothing here: the claim page accepts the answer only if e(d, G2) = e(Q, MPK) under the pinned
   master key, and d = msk·H(identity) is the same on any retry, so a reverted block can neither forge nor change a key.
+  What `EXECUTED_OPTIMISTIC` means (NEAR RPC `TxExecutionStatus`, docs.near.org "Transaction" RPC reference): every
+  receipt of the transaction has executed in an optimistic block that may not be final yet. The MPC answer arrives in
+  the yield callback receipt (live tx `Ha1ifWUX…`: transaction → gate → `v1.signer-prod` → callback, the only receipt
+  holding `{big_y, big_c}`); until that runs the top-level status is `Started`, and `isFinal` polls on until a
+  `SuccessValue` or `Failure` object appears. If that optimistic block were later dropped:
+  - nothing is "marked claimed": `gate.claim` takes `&self` and writes no state, and the relayer keeps no per-card state
+    beyond its replay cache of the reply;
+  - a "second release" gives the same d to the same attested requester (d = msk·H(identity) is fixed; the answer is
+    masked to the requester's one-time app key), so it reveals nothing new;
+  - an optimistic Failure that the canonical chain would have turned into success shows the user a key-network error;
+    a fresh sign-in retries, costing one of the 6 claims per identity per hour. Money and the seal are never at risk.
+  Checked by an independent review of 16b40d7 (2026-12-11) against the gate source and the live receipts.
   New transactions reuse a final block hash for up to 60 s (one RPC less per claim). Measured live 2026-12-11 before
   the change: submit 1.8-2.5 s, FINAL 5.8-6.7 s, whole key release 8.5-9.2 s seen from the page.
 - **RPC.** `NEAR_RPC_URL` is a comma list tried in order (`FailoverRpcProvider`). Default, checked live 2026-12-04:
