@@ -173,14 +173,14 @@ if [ "${BROWSER:-1}" = 1 ]; then
     ua="$(h address --wallet claimant | python3 -c 'import json,sys; print(json.load(sys.stdin)["address"])')"
     say "   C -> 'Send to my Zcash address' in the browser: a transparent address is refused, then the claimant's UA"
     printf '%s' "$link3" | node "$here/browser/claim.mjs" --base "$base" --action send --to "$SINK_T" \
-      --expect-error "Unified Address" | grep -v '^{"result"' | show || return 1
+      --expect-error "This is a transparent address" | grep -v '^{"result"' | show || return 1
     res="$(printf '%s' "$link3" | node "$here/browser/claim.mjs" --base "$base" --action send --to "$ua")"
     printf '%s\n' "$res" | grep -v '^{"result"' | show || return 1
     txid="$(printf '%s\n' "$res" | python3 -c 'import json,sys; print([json.loads(l) for l in sys.stdin if l.startswith("{\"result\"")][-1]["result"]["txid"])')"
     printf '%s' "$link3" | h swept --txid "$txid" | show || return 1
 
     say "   B again in the browser: refused, nothing left"
-    printf '%s' "$link2" | node "$here/browser/claim.mjs" --base "$base" --action pass --expect-error "This card is empty" \
+    printf '%s' "$link2" | node "$here/browser/claim.mjs" --base "$base" --action pass --expect-error "card was already claimed" \
       | grep -v '^{"result"' | show || return 1
 
     # The same engine build from Node (packages/engine/bin/zcard-engine.mjs): card D passed on to E.

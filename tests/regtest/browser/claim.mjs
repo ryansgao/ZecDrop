@@ -90,16 +90,24 @@ async function main() {
     if (!hereOn) throw new Error('claiming in the browser is off on this page');
     // The amount comes from the chain, not from the link (FORMAT rev 3): the page scans right after opening.
     const amountRow = page.locator('#opened-amount');
-    await page.waitForFunction(() => /on the Zcash network|empty|could not read/.test(document.getElementById('opened-amount')?.textContent || ''),
+    await page.waitForFunction(() => /on the Zcash network|already claimed|could not read/.test(document.getElementById('opened-amount')?.textContent || ''),
       null, { timeout: 180_000 }).catch(() => {});
     const amountText = (await amountRow.textContent()).trim();
-    // (an already-claimed card reads "the card is empty on the Zcash network": still read from the chain)
+    // (an already-claimed card reads "already claimed: nothing is left on this card": still read from the chain)
     report('claim page shows the card\'s on-chain balance as its amount right after opening',
-      /on the Zcash network/.test(amountText) && (await amountRow.getAttribute('data-zats')) !== null,
+      /on the Zcash network|already claimed/.test(amountText) && (await amountRow.getAttribute('data-zats')) !== null,
       { amountText, zats: await amountRow.getAttribute('data-zats'), warn: (await page.locator('#amount-warn').textContent()).trim() || null,
         scanMs: Date.now() - t0 });
 
     let newLink = null;
+    if (expectError && !(await page.locator('#here-actions').isVisible())) {
+      // An already-claimed card offers no claim buttons: the warning under the amount is the refusal.
+      const text = (await page.locator('#amount-warn').textContent()).trim();
+      report(`claim page refuses: "${expectError}" (no claim buttons)`, text.includes(expectError) && !(await page.locator('#copy-gift').isVisible()), { pageError: text });
+      report('no CSP violation, page error or off-origin request during the flow', problems.length === 0, { problems });
+      console.log(JSON.stringify({ result: { oldLink, newLink: null, txid: null } }));
+      return;
+    }
     if (expectError) {
       await page.locator(action === 'pass' ? '#pass-start' : '#send-start').click();
       if (action === 'send') {
