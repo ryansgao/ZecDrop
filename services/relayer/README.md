@@ -110,7 +110,9 @@ sent, or may still land) is kept the same way; an error before any transaction (
     masked to the requester's one-time app key), so it reveals nothing new;
   - an optimistic Failure that the canonical chain would have turned into success shows the user a key-network error;
     a fresh sign-in retries, costing one of the 6 claims per identity per hour. Money and the seal are never at risk.
-  Checked by an independent review of 16b40d7 (2026-12-11) against the gate source and the live receipts.
+  None of this depends on the network, so it holds on mainnet too: no step trusts the answer before the page's own
+  pairing check, and the gate has no claim marker to revert. Checked by an independent review of 16b40d7 (2026-12-11)
+  against the gate source and the live receipts.
   New transactions reuse a final block hash for up to 60 s (one RPC less per claim). Measured live 2026-12-11 before
   the change: submit 1.8-2.5 s, FINAL 5.8-6.7 s, whole key release 8.5-9.2 s seen from the page.
 - **RPC.** `NEAR_RPC_URL` is a comma list tried in order (`FailoverRpcProvider`). Default, checked live 2026-12-04:
