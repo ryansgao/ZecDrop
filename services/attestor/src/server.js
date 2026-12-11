@@ -23,7 +23,7 @@
 //                                                              "this card was made by a browser signed in as @handle")
 //   POST /session/mock { x_access_token: "mock:<id>", handle } -> { signed_in, x_id, handle, expires, sender_only }  MOCK MODE ONLY
 // Short links (BACKLOG A3/A4, src/drops.js), when a drop store is configured:
-//   POST /drops { link: <v=2 sealed link fragment> }       -> { id, path: "/d/<id>" }   (same-origin only, like /session*)
+//   POST /drops { link: <v=2 sealed link fragment> }       -> { id, path: "/d/<id>", keep_days }   (same-origin only, like /session*)
 //   GET  /d/<id>                                            -> HTML: link-preview tags + a same-site refresh to /c#<link>
 // A sender signs in on the send page without a card: GET /oauth/start?return_to=&signin=1 -> X -> return_to#signed_in=1
 // (no attestation). That sign-in sets a SENDER session (src/session.js): 1 hour, sender proofs only, refused by
@@ -31,7 +31,7 @@
 // same-origin) and send no CORS headers: an attestation for the victim's id under an attacker's app key would release
 // the victim's card key, so no other origin — not even a sibling subdomain, which is "same-site" — may obtain one.
 import { createServer } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
@@ -40,7 +40,7 @@ import { signAttestation } from './attestation.js';
 import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
 import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
-import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropMissingPage, dropPage } from './drops.js';
+import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropBusyPage, dropMissingPage, dropPage } from './drops.js';
 import { RateLimiter } from './ratelimit.js';
 import { signSenderProof } from './sender.js';
 import { SENDER_SESSION_TTL_SEC, SESSION_TTL_SEC, SessionCutoffs, cleanHandle, mintSession, readSession, sessionKeyFrom } from './session.js';
@@ -139,6 +139,9 @@ export function createAttestor({
   const dropIpLimiter = new RateLimiter({ ...(dropLimits.perIp ?? DROP_DEFAULTS.perIp), now });
   const dropDayLimiter = new RateLimiter({ ...(dropLimits.perDay ?? DROP_DEFAULTS.perDay), now });
   const pageOrigin = publicOrigin ?? oauth?.returnOrigins?.[0] ?? null;
+  // Tells write buckets apart in the log without keeping addresses: an HMAC under a key that lives only in this process.
+  const ipTagKey = randomBytes(32);
+  const ipTag = (ip) => createHmac('sha256', ipTagKey).update(String(ip)).digest('hex').slice(0, 8);
 
   function parseNetwork(n) {
     if (!NETWORKS.includes(n)) throw new HttpError(400, 'bad_network');
@@ -282,14 +285,24 @@ export function createAttestor({
     if (!ipLimiter.hit(ip) || !dropIpLimiter.hit(ip)) throw new HttpError(429, 'drop_rate_limited');
     if (!dropDayLimiter.hit('site')) throw new HttpError(429, 'drop_daily_limit');
     const b = await readJson(req);
-    const { id, created } = drops.put(canonicalDrop(b.link));
-    if (created) log({ event: 'drop_put', id, n: drops.size });
-    return { id, path: `/d/${id}` };
+    let put;
+    try {
+      put = drops.put(canonicalDrop(b.link));
+    } catch (e) {
+      if (e instanceof HttpError && e.code === 'store_full') log({ event: 'drop_store_full', n: drops.size });
+      throw e;
+    }
+    if (put.created) log({ event: 'drop_put', id: put.id, n: drops.size, ip_tag: ipTag(ip) });
+    // keep_days: the send page tells the sender how long the short link (and the reclaim copy behind it) is kept.
+    return { id: put.id, path: `/d/${put.id}`, keep_days: drops.ttlDays };
   }
 
   /** GET /d/<id>: the preview page, or a plain "not found" page (never a JSON body: people and X's crawler land here). */
   function dropRoute(id, req, res) {
-    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+    if (!ipLimiter.hit(ipOf(req))) {
+      res.writeHead(429, { ...DROP_PAGE_HEADERS, 'retry-after': '60' });
+      return res.end(dropBusyPage());
+    }
     const drop = drops.get(id);
     if (!drop) {
       res.writeHead(404, DROP_PAGE_HEADERS);

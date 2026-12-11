@@ -85,6 +85,8 @@ unchanged). A refresh within the same site is not a jump to another app, and not
 | no amount in the link | `@bob sent you a ZecDrop` / `A ZecDrop for one X account` | as above |
 
 Both end: "Only the X account it was sealed to can open it; the amount is read from the Zcash network when it opens."
+With a reclaim copy (`s`) in the link, the sender's own account can open it too, so that sentence reads "Only the X
+account it was sealed to, and the sender's own account (to take it back), can open it; …".
 
 - **Sender:** named only when the sender proof (FORMAT §2.1) verifies on the server, with the attestor's own key and
   mode, for a testnet link, which is the claim page's own rule (it pins the same key). Without that, no sender at all:
@@ -99,11 +101,19 @@ Both end: "Only the X account it was sealed to can open it; the amount is read f
 
 The short link depends on the store and the API host; the long link depends on neither. So:
 
-- The send page posts the short link and keeps the long one under "Long link" with its own copy button. If the store
-  refuses or does not answer within 5 s, the long link is posted instead and the page says why.
+- The send page posts the short link and shows the long one, open, under "Long link" with its own copy button. If the
+  store refuses or does not answer within 5 s, the long link is posted instead and the page says why.
 - Old long links (v=1 and v=2) open on `/c` exactly as before; nothing in the claim page changed.
-- The reclaim copy now sits behind the short link: the sender keeps the long link (or the reclaim backup) if they want
-  a copy that does not depend on the site.
+- **Reclaim availability.** A posted long link carries the sender's reclaim copy (`s`) itself. A posted short link
+  reaches it only while the store keeps the entry: `DROPS_TTL_DAYS` (365 by default) from creation, and not at all if
+  the attestor's volume is lost. Cards have no on-chain expiry, so money can outlive that. The send page therefore
+  says so where it asks the sender to post first ("for 365 days the short link also leads to your sealed reclaim
+  copy … copy the long link below or save the reclaim backup"; the number is the store's own `keep_days` answer), and
+  shows the long link open rather than tucked away. A card made without a reclaim copy says it has none. The same
+  holds for the recipient: after expiry the post's short link opens nothing, and only a long link the sender kept
+  still does.
+- Not chosen: keeping drops that carry `s` with no expiry. It does not cover a lost volume, and since anyone can
+  write well-formed drops (below), a store filled with them would then stay full for good instead of for a year.
 
 ## Growth bound
 
@@ -118,6 +128,26 @@ The short link depends on the store and the API host; the long link depends on n
 | Who may write | the pages' own origin only (`Origin`, `Sec-Fetch-Site`), as for the sign-in session routes | `src/server.js` |
 
 Reads (`/d/<id>`) count against the attestor's per-address minute limit and need no origin (X's crawler sends none).
+Over it, `/d/<id>` answers 429 with a small HTML page ("too many requests … wait a minute"), never a JSON body.
+
+The bounds are not written from settings that could lift them by mistake: `DROPS_MAX` and `DROPS_TTL_DAYS` must be
+positive whole numbers, or the attestor does not start (`20k` would otherwise be no cap at all, and a too-small expiry
+would prune `drops.jsonl` on the next start).
+
+**Accepted risk: anyone can fill the store.** `Origin` and `Sec-Fetch-Site` stop other web pages, not a script, and
+any well-formed v=2 link with valid G2 points is accepted. A writer with a few addresses can use the site's 2,000
+writes a day and fill 20,000 entries in about ten days; the store then answers 507 until entries expire, up to a
+year. Nothing becomes unsafe and nothing already stored is lost: new cards just post the long link, as when the store
+is down. Each refusal is logged as `drop_store_full` (with the entry count), and each write as `drop_put` with an
+`ip_tag` (an HMAC of the address under a key that lives only in the running process: buckets can be told apart, the
+address is not kept). Making writes harder (a sender session, or a proof `p`, beyond a small anonymous quota) is left
+until the log shows this happening.
+
+**Per-address limits depend on the visitor's address reaching the attestor.** Envoy sets `x-forwarded-for` from
+`cf-connecting-ip`. Requests arrive through the pages host's own forward of `/api/*` and `/d/*`; if that forward
+reaches the tunnel with one shared address instead of the visitor's, every writer shares one 60-an-hour bucket and
+every `/d` read one 240-a-minute bucket. Checked so far only with a local Envoy; the live check is in
+`deploy/README.md`.
 
 The store is `drops.jsonl` next to the attestor key, in the same persistent volume: append-only, rewritten only when
 lines are dropped (expired, or not matching their id).

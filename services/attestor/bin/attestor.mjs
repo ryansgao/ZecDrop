@@ -24,6 +24,12 @@ const fail = (msg) => {
   console.error(msg);
   process.exit(2);
 };
+/** A positive whole-number setting, or exit: Number('20k') is NaN, which would quietly lift the store's bound. */
+const positiveIntEnv = (name) => {
+  const v = env[name];
+  if (!/^[1-9][0-9]{0,15}$/.test(v) || !Number.isSafeInteger(Number(v))) fail(`${name} must be a positive whole number, not "${v}"`);
+  return Number(v);
+};
 const mode = env.ATTESTOR_MODE;
 const port = Number(env.ATTESTOR_PORT || 8787);
 const host = env.ATTESTOR_HOST || '127.0.0.1';
@@ -35,6 +41,11 @@ try {
 } catch (e) {
   fail(`TRUSTED_PROXY: ${e.message}`);
 }
+// Checked before anything is read or written (a bad DROPS_TTL_DAYS would otherwise prune drops.jsonl on load).
+const dropBounds = {
+  ...(env.DROPS_MAX ? { maxEntries: positiveIntEnv('DROPS_MAX') } : {}),
+  ...(env.DROPS_TTL_DAYS ? { ttlDays: positiveIntEnv('DROPS_TTL_DAYS') } : {}),
+};
 const keyPath = env.ATTESTOR_KEY_PATH || fileURLToPath(new URL('../.dev-data/attestor-key.json', import.meta.url));
 const oauth = env.X_CLIENT_ID
   ? {
@@ -61,8 +72,7 @@ const a = createAttestor({
   allowedOrigins: (env.ALLOWED_ORIGINS || '*').split(','),
   drops: new DropStore({
     path: join(dirname(keyPath), 'drops.jsonl'),
-    ...(env.DROPS_MAX ? { maxEntries: Number(env.DROPS_MAX) } : {}),
-    ...(env.DROPS_TTL_DAYS ? { ttlDays: Number(env.DROPS_TTL_DAYS) } : {}),
+    ...dropBounds,
   }),
   publicOrigin: env.PUBLIC_ORIGIN || null,
   log: (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'attestor', ...e })),

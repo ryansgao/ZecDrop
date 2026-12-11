@@ -11,7 +11,7 @@ import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest
 import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show } from './common.js';
 import {
   accountName, aboveDust, dropId, shortLinkFailText, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
-  normHandle, normXId, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
+  keepDaysOf, normHandle, normXId, parseSendFragment, postFirstText, reclaimNeedsConfirm, replyText, sendModeFor, shortLinkNote, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
 } from './util.js';
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
@@ -436,7 +436,7 @@ async function shortLink(sealed) {
       const j = await postJSON('/api/attestor/drops', { link: fragment });
       if (j.id !== id || j.path !== `/d/${id}`) return { error: 'mismatch' };
       const r = await fetch(`/d/${id}`, { method: 'HEAD', cache: 'no-store', redirect: 'manual' });
-      return r.ok ? { url: `${location.origin}/d/${id}` } : { error: 'not_served' };
+      return r.ok ? { url: `${location.origin}/d/${id}`, keepDays: keepDaysOf(j.keep_days) } : { error: 'not_served' };
     };
     return await Promise.race([made(), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), SHORT_WAIT_MS))]);
   } catch (e) {
@@ -493,12 +493,12 @@ async function makeSealed() {
 
   $('sealed').value = sealed;
   $('post-link').value = state.postLink;
-  // With a short link the long one is a keepsake under "Long link"; without, it is the link to post, shown above.
+  // With a short link the long one is the copy that does not depend on this site's store (which keeps a short link
+  // for a limited time): shown open, not tucked away. Without, the long link is the one to post, shown above.
   show('long-link', !!short.url);
-  $('long-link').open = false;
-  setText('short-note', short.url
-    ? 'Short link: X shows a preview card with it. It is kept on this site; the long link below opens the same card without it.'
-    : shortLinkFailText(short.error));
+  $('long-link').open = !!short.url;
+  setText('post-first', postFirstText({ reclaim: !!s, short: !!short.url, keepDays: short.keepDays ?? null }));
+  setText('short-note', short.url ? shortLinkNote(short.keepDays ?? null) : shortLinkFailText(short.error));
   $('short-note').classList.toggle('warn-text', !short.url);
   show('short-note', true);
   $('post').href = composeIntent(replyText(rec.handle, state.postLink));

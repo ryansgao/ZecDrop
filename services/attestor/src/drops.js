@@ -124,10 +124,14 @@ export function dropPreview(link, sender) {
   let title;
   if (who) title = amount ? `${who} sent you a ZecDrop that says ${amount}` : `${who} sent you a ZecDrop`;
   else title = amount ? `A ZecDrop: the link says ${amount}` : 'A ZecDrop for one X account';
+  // A link with a reclaim copy (s) has a second reader: the account the sender sealed it to for themselves.
+  const readers = link.s !== undefined
+    ? "Only the X account it was sealed to, and the sender's own account (to take it back), can open it"
+    : 'Only the X account it was sealed to can open it';
   const description = (who
     ? `${who} (X account #${sender.xId}) was signed in with X when making this link. `
     : 'The sender is not checked. ') +
-    'Only the X account it was sealed to can open it; the amount is read from the Zcash network when it opens.';
+    `${readers}; the amount is read from the Zcash network when it opens.`;
   return { title, description };
 }
 
@@ -188,6 +192,28 @@ export function dropMissingPage() {
 `;
 }
 
+/** The page for a /d read over the per-address limit: a page, not a JSON body (people and X's crawler land here). */
+export function dropBusyPage() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZecDrop: too many requests</title>
+</head>
+<body>
+<p>Too many requests from this network just now. Wait a minute and open the link again. If the sender also gave you
+the long link (it starts with /c#v=2), that one opens the card without this step.</p>
+</body>
+</html>
+`;
+}
+
+const positiveInt = (name, v) => {
+  if (!Number.isSafeInteger(v) || v < 1) throw new RangeError(`${name} must be a positive whole number, not ${String(v)}`);
+  return v;
+};
+
 /**
  * Write-once store of drops: id -> { fragment, t (created, unix ms) }. In memory, and appended to a JSONL file next to
  * the attestor key when `path` is given. Bounded: at most `maxEntries` live entries, each kept `ttlDays` from creation.
@@ -195,7 +221,10 @@ export function dropMissingPage() {
  */
 export class DropStore {
   constructor({ path = null, maxEntries = DROP_DEFAULTS.maxEntries, ttlDays = DROP_DEFAULTS.ttlDays, now = () => Date.now(), log = () => {} } = {}) {
-    Object.assign(this, { path, maxEntries, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map() });
+    // A bad bound would be silent and harmful: NaN entries never fill (no cap), a too-small ttl drops every older line.
+    positiveInt('maxEntries', maxEntries);
+    positiveInt('ttlDays', ttlDays);
+    Object.assign(this, { path, maxEntries, ttlDays, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map() });
     if (path && existsSync(path)) {
       let dropped = 0;
       for (const line of readFileSync(path, 'utf8').split('\n')) {

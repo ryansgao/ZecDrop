@@ -64,7 +64,12 @@ mounted file, so a change to it alone does not make Compose recreate the front, 
 (seen 2026-12-11; recreating costs about a second of downtime).
 The pages host must forward `/d/*` to this host as it does `/api/*` (since BACKLOG A3/A4); without that, short links
 404 at the pages host; the send page checks that its new short link answers before posting it, so it then falls back
-to long links (and says so) instead of posting dead ones. Limits in the
+to long links (and says so) instead of posting dead ones. After the first deploy with short links, check live that
+the visitor's address reaches the attestor through that forward: make one card on `/s` from two different networks
+(e.g. home Wi-Fi and a phone on mobile data), then `docker compose -f deploy/compose.yml -p zecdrop logs attestor |
+grep drop_put`. The two lines must carry two different `ip_tag` values. If they are the same, the forward reaches the
+tunnel with one shared address and every visitor shares one write bucket (and one `/d` read bucket): key the limits on
+a header the pages host sets from the visitor's `cf-connecting-ip` instead (`docs/SHORT-LINKS.md`, Growth bound). Limits in the
 attestor and relayer are in memory and reset on restart. The light-wallet routes have two buckets per method in
 `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a request
 without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their own

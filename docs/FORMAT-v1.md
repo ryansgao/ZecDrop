@@ -132,7 +132,7 @@ id       = base64url(SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment))[
 ```
 
 - **Write:** the send page sends `POST /api/attestor/drops { link: fragment }` (same origin only) and gets
-  `{ id, path: "/d/<id>" }`. It computes `id` itself and uses the short link only if the answer matches; otherwise,
+  `{ id, path: "/d/<id>", keep_days }` (how many days the store keeps it; the page tells the sender). It computes `id` itself and uses the short link only if the answer matches; otherwise,
   or on any error, it posts the long link. The attestor accepts only `v=2` links on `t` or `r`, strictly parsed as in
   section 2 (plus: each envelope's `U` must be a valid G2 point, and a `p` must be well formed), and stores the
   canonical fragment. Ids are write-once: the same fragment returns the same id; another fragment under a taken id is

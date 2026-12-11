@@ -12,7 +12,7 @@ import {
   dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
   blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
   sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText, SEALED_STAY,
-  sendSignInErrorText, senderScopeText, shownHandle, dropId, shortLinkFailText,
+  sendSignInErrorText, senderScopeText, shownHandle, dropId, shortLinkFailText, keepDaysOf, postFirstText, shortLinkNote,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
@@ -1013,4 +1013,29 @@ test('short link id (A3): same bytes as the attestor (services/attestor test/dro
   assert.match(shortLinkFailText('not_served'), /did not open on this site/);
   assert.match(shortLinkFailText('HTTP 502'), /\(the site did not answer\)/);
   assert.match(shortLinkFailText('__proto__'), /\(the site did not answer\)/);
+});
+
+test('post-first line (A3 review): with a short link the reclaim copy is promised only for the days the site keeps it', () => {
+  // The store's answer: a positive whole number of days, else unknown.
+  assert.equal(keepDaysOf(365), 365);
+  for (const v of [undefined, null, 0, -1, 1.5, '365', 1e6, NaN]) assert.equal(keepDaysOf(v), null, String(v));
+  // Long link posted: the post itself carries the reclaim copy (as before short links).
+  assert.equal(postFirstText({ reclaim: true, short: false, keepDays: null }),
+    "Post first, then fund: the post carries your sealed reclaim copy, so funded money can't be stranded if this page is closed.");
+  // Short link: only for as long as the site keeps it, and what to keep for longer.
+  const short = postFirstText({ reclaim: true, short: true, keepDays: 365 });
+  assert.equal(short, "Post first, then fund: for 365 days the short link also leads to your sealed reclaim copy, so funded money can't be " +
+    'stranded if this page is closed. To keep it longer, or in case this site loses it, copy the long link below or save the reclaim backup (step 3).');
+  assert.match(postFirstText({ reclaim: true, short: true, keepDays: null }), /^Post first, then fund: for a limited time the short link/);
+  // No reclaim copy: never claims one.
+  for (const sh of [true, false]) {
+    const t = postFirstText({ reclaim: false, short: sh, keepDays: 365 });
+    assert.doesNotMatch(t, /leads to your|carries your/);
+    assert.match(t, /no reclaim copy: if nobody claims it, only the reclaim backup \(step 3\) gets the money back/);
+  }
+  assert.equal(postFirstText({ reclaim: false, short: false, keepDays: null }),
+    'Post first, then fund. This card has no reclaim copy: if nobody claims it, only the reclaim backup (step 3) gets the money back.');
+  assert.match(postFirstText({ reclaim: false, short: true, keepDays: 30 }), /back\. The short link is kept on this site for 30 days; copy the long link below to keep the card longer\.$/);
+  assert.equal(shortLinkNote(365), 'Short link: X shows a preview card with it. This site keeps it for 365 days; the long link below opens the same card without it.');
+  assert.match(shortLinkNote(null), /This site keeps it for a limited time;/);
 });

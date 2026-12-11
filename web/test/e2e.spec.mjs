@@ -2100,8 +2100,12 @@ test('short link (A3/A4): the post carries /d/<id>; X\'s crawler sees "@bob … 
   expect(short).toBe(`${baseURL}/d/${id}`);
   expect(short.length).toBeLessThan(60);
   expect(long.length).toBeGreaterThan(600);
-  await expect(page.locator('#short-note')).toContainText('X shows a preview card with it');
+  await expect(page.locator('#short-note')).toContainText('X shows a preview card with it. This site keeps it for 365 days');
   await expect(page.locator('#long-link')).toBeVisible();
+  // The reclaim copy now sits behind the site's store: the page says for how long, and shows the long link open.
+  await expect(page.locator('#post-first')).toContainText('for 365 days the short link also leads to your sealed reclaim copy');
+  await expect(page.locator('#long-link')).toHaveAttribute('open', '');
+  await expect(page.locator('#sealed')).toBeVisible();
   expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toContain(short);
   await page.locator('#copy-post-link').click();
   expect(await clipboard(page)).toBe(short);
@@ -2165,6 +2169,8 @@ test('short-link store refusing or down: the send page posts the long link and s
   expect(card.posted).toBe(card.sealed);
   await expect(page.locator('#short-note')).toHaveText('No short link this time (the short-link store is full). The long link above opens the same card; X shows it without a preview.');
   await expect(page.locator('#long-link')).toBeHidden();
+  // Made without a reclaim copy: the page never says the post leads to one.
+  await expect(page.locator('#post-first')).toHaveText('Post first, then fund. This card has no reclaim copy: if nobody claims it, only the reclaim backup (step 3) gets the money back.');
   expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toContain(card.sealed);
   // A server that answers with another id than the page's own hash of the link is not trusted either.
   await page.unroute('**/api/attestor/drops');

@@ -1,11 +1,13 @@
 // BACKLOG A3/A4: short links /d/<id> (src/drops.js). The store keeps only a v=2 link's public fields, under the hash of
 // its canonical fragment; GET /d/<id> serves X's link-preview tags (sender only when its proof verifies here, amount
 // always as "says") and a same-site refresh to /c#<link>. Growth is bounded (size, count, expiry, write limits).
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { bls12_381 } from '@noble/curves/bls12-381.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -94,7 +96,8 @@ test('POST /drops stores the public fields under the content id; the same link a
   assert.equal(id, dropId(l));
   assert.equal(path, `/d/${id}`);
   const again = await put(s, { link: l.split('&').reverse().join('&') });
-  assert.deepEqual(await again.json(), { id, path });
+  // keep_days: how long the short link (and so a reclaim copy reached through it) is kept; the send page says it.
+  assert.deepEqual(await again.json(), { id, path, keep_days: 365 });
   assert.equal(s.drops.size, 1);
 
   const page = await fetch(`${s.base}/d/${id}`, { headers: { 'user-agent': 'Twitterbot/1.0' } });
@@ -213,6 +216,67 @@ test('bounds: entry cap (507 store_full; expired entries make room), expiry, per
   const l = link();
   s2.drops.map.set(dropId(l), { fragment: link(), t: T0 });
   assert.deepEqual(await (await put(s2, { link: l })).json(), { error: 'drop_id_taken' });
+});
+
+test('review fixes: keep_days follows the store, the reclaim reader is named, a /d 429 is a page, writes leave an address tag, store_full is logged', async (t) => {
+  const logs = [];
+  const s = await start({
+    store: { maxEntries: 2, ttlDays: 30 },
+    trustedProxies: ['127.0.0.1'],
+    perIp: { limit: 6, windowMs: 60_000 },
+    log: (e) => logs.push(e),
+  });
+  t.after(s.close);
+  const withS = link({ s: true });
+  const r = await put(s, { link: withS }, { 'x-forwarded-for': '198.51.100.1' });
+  const { id, keep_days } = await r.json();
+  assert.equal(keep_days, 30);
+
+  // The reclaim copy (s) is a second reader: the preview says so; without it, only the recipient.
+  const html = await (await fetch(`${s.base}/d/${id}`)).text();
+  assert.equal(meta(html, 'og:description'),
+    'The sender is not checked. Only the X account it was sealed to, and the sender\'s own account (to take it back), can open it; the amount is read from the Zcash network when it opens.');
+  assert.match(dropPreview({ n: 't' }, null).description, /Only the X account it was sealed to can open it;/);
+
+  // Two visitors (as the proxy reports them) land in two write buckets, and the log tells them apart without the address.
+  await put(s, { link: link() }, { 'x-forwarded-for': '203.0.113.7' });
+  const tags = logs.filter((e) => e.event === 'drop_put').map((e) => e.ip_tag);
+  assert.equal(tags.length, 2);
+  assert.match(tags[0], /^[0-9a-f]{8}$/);
+  assert.notEqual(tags[0], tags[1]);
+  assert.ok(!JSON.stringify(logs).includes('198.51.100.1'), 'no raw address in the log');
+  const full = await put(s, { link: link() }, { 'x-forwarded-for': '203.0.113.7' });
+  assert.equal(full.status, 507);
+  assert.deepEqual(logs.filter((e) => e.event === 'drop_store_full'), [{ event: 'drop_store_full', n: 2 }]);
+
+  // A read over the per-address limit: people and X's crawler land here, so a page, not a JSON body.
+  let last;
+  for (let i = 0; i < 6; i++) last = await fetch(`${s.base}/d/${id}`, { headers: { 'x-forwarded-for': '203.0.113.7' } });
+  assert.equal(last.status, 429);
+  assert.equal(last.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(last.headers.get('content-security-policy'), /^default-src 'none';/);
+  assert.equal(last.headers.get('retry-after'), '60');
+  const busy = await last.text();
+  assert.match(busy, /too many requests/i);
+  assert.doesNotMatch(busy, /refresh|<script|"error"/);
+});
+
+test('store bounds are positive whole numbers: the constructor refuses others, and the server will not start on them', () => {
+  for (const bad of [NaN, 0, -1, 1.5, Infinity, '20000']) {
+    assert.throws(() => new DropStore({ maxEntries: bad }), /maxEntries/, String(bad));
+    assert.throws(() => new DropStore({ ttlDays: bad }), /ttlDays/, String(bad));
+  }
+  const bin = fileURLToPath(new URL('../bin/attestor.mjs', import.meta.url));
+  const run = (extra) => spawnSync(process.execPath, [bin], {
+    env: { PATH: process.env.PATH, ATTESTOR_MODE: 'mock', ATTESTOR_PORT: '0', ATTESTOR_KEY_PATH: '/nonexistent/never-created.json', ...extra },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  for (const [k, v] of [['DROPS_MAX', '20k'], ['DROPS_MAX', '0'], ['DROPS_TTL_DAYS', '1e400'], ['DROPS_TTL_DAYS', '-3'], ['DROPS_TTL_DAYS', '7.5']]) {
+    const r = run({ [k]: v });
+    assert.equal(r.status, 2, `${k}=${v}`);
+    assert.match(r.stderr, new RegExp(`${k} must be a positive whole number`), `${k}=${v}`);
+  }
 });
 
 test('no drop store configured: /drops and /d are plain 404s', async (t) => {

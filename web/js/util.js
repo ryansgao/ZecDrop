@@ -925,6 +925,32 @@ const SHORT_FAILS = {
   mismatch: 'the site answered for another link',
   not_served: 'the short link did not open on this site',
 };
+/** Days the site keeps a short link, from the store's answer (POST /drops keep_days); null if it did not say clearly. */
+export function keepDaysOf(v) {
+  return Number.isSafeInteger(v) && v > 0 && v <= 36_500 ? v : null;
+}
+const keptFor = (days) => (days ? `for ${days} days` : 'for a limited time');
+
+/** The line under the made card: a short link is kept a limited time, and only then leads to the reclaim copy. */
+export function shortLinkNote(keepDays) {
+  return `Short link: X shows a preview card with it. This site keeps it ${keptFor(keepDays)}; the long link below opens the same card without it.`;
+}
+
+/**
+ * "Post first, then fund", and why, true for this card: the long link posted carries the reclaim copy itself; a short
+ * link reaches it only while the site keeps it (365 days by default, or until the store is lost), so the sender is
+ * told to keep the long link or the backup; a card without a reclaim copy has only the backup.
+ */
+export function postFirstText({ reclaim, short, keepDays }) {
+  if (!reclaim) {
+    return 'Post first, then fund. This card has no reclaim copy: if nobody claims it, only the reclaim backup (step 3) gets the money back.' +
+      (short ? ` The short link is kept on this site ${keptFor(keepDays)}; copy the long link below to keep the card longer.` : '');
+  }
+  if (!short) return "Post first, then fund: the post carries your sealed reclaim copy, so funded money can't be stranded if this page is closed.";
+  return `Post first, then fund: ${keptFor(keepDays)} the short link also leads to your sealed reclaim copy, so funded money can't be ` +
+    'stranded if this page is closed. To keep it longer, or in case this site loses it, copy the long link below or save the reclaim backup (step 3).';
+}
+
 /** Why there is no short link, then that the long link works the same (it never needs this site's store). */
 export function shortLinkFailText(code) {
   const why = Object.hasOwn(SHORT_FAILS, code) ? SHORT_FAILS[code] : 'the site did not answer';
