@@ -486,6 +486,34 @@ test('latestBlockHeight reads the height from a gRPC-web GetLatestBlock answer',
   assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, 1, 0x08])), null, 'unterminated varint');
 });
 
+test('tipBirthday: a light-wallet server tip is taken only if the clock allows it; else null (keep the clock estimate)', async () => {
+  const { tipBirthday, safeBirthdayHeight, TIP_BIRTHDAY_MARGIN } = await import('../js/util.js');
+  // The public testnet server's real tip that day (see the latestBlockHeight test): taken, 5 blocks back.
+  const dec4 = Date.parse('2026-12-04T07:54:04Z');
+  assert.equal(tipBirthday('t', 4693605, dec4), 4693605 - TIP_BIRTHDAY_MARGIN);
+  // A week later at the live testnet's measured pace (~21.7 s blocks): still taken.
+  const dec11 = Date.parse('2026-12-11T07:54:04Z');
+  const real11 = 4693605 + Math.round((dec11 - dec4) / 21700);
+  assert.equal(tipBirthday('t', real11, dec11), real11 - TIP_BIRTHDAY_MARGIN);
+  // ~10,000 blocks (~3 days) ahead of that: a birthday there would sit after the funding. Refused.
+  assert.equal(tipBirthday('t', real11 + 10_000, dec11), null);
+  assert.equal(tipBirthday('t', 99_999_999, dec11), null, 'far future');
+  // Far behind (another chain, a stale server): only makes scanning slower, so it is taken.
+  assert.equal(tipBirthday('t', 4_000_000, dec11), 4_000_000 - TIP_BIRTHDAY_MARGIN);
+  // Mainnet: NU7 activation height (ZIP 259) a month on at 25 s blocks is taken; a year ahead is not.
+  const jan5 = Date.parse('2027-01-05T00:00:00Z');
+  const main = 3543405 + Math.floor((jan5 - Date.parse('2026-11-05T00:00:00Z')) / 25000);
+  assert.equal(tipBirthday('m', main, jan5), main - TIP_BIRTHDAY_MARGIN);
+  assert.equal(tipBirthday('m', main + 1_261_440, jan5), null);
+  // The clock estimate itself is always under the ceiling.
+  assert.ok(tipBirthday('t', safeBirthdayHeight('t', dec11) + 12_000, dec11) !== null);
+  // Unknown network, or not a height.
+  assert.equal(tipBirthday('r', 500, dec11), null);
+  assert.equal(tipBirthday('x', 4693605, dec11), null);
+  assert.equal(tipBirthday('t', null, dec11), null);
+  assert.equal(tipBirthday('t', 4.5, dec11), null);
+});
+
 test('amount rows: the link\'s amount is never shown as fact; the chain balance is (FORMAT-v2 section 2)', () => {
   assert.equal(amountBeforeOpenText('0.05'), 'the link says 0.05 ZEC; the real amount shows once the card opens');
   assert.equal(amountBeforeOpenText(undefined), 'shows once the card opens');

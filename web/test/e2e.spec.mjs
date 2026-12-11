@@ -1315,3 +1315,123 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   }
   expect((await request.get('/lib/engine/zcard_engine_bg.wasm')).headers()['content-type']).toBe('application/wasm');
 });
+
+// ---- the send page's helpers that reach outside: the @handle lookup and the chain tip ----
+
+test('@handle lookup busy or down: the page says so and offers the numeric id; a real unknown account still says Unknown', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devResolver: false, lookup: true } });
+  });
+  let answer = { status: 429, json: { error: 'rate_limited' } };
+  await page.route('**/api/attestor/lookup*', (route) => (answer === 'down' ? route.abort() : route.fulfill(answer)));
+  const DOWN = 'Could not look up @handles just now. Enter the numeric X id, or try again in a minute.';
+  await page.goto('/s');
+  await page.locator('#mode-x').check();
+  await page.locator('#to').fill('@alice');
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-info')).toHaveText(DOWN);
+  await page.locator('#amount').fill('0.1');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toHaveText(DOWN);
+  for (const a of [{ status: 429, json: { error: 'lookup_monthly_cap_reached' } }, { status: 502, json: { error: 'x_lookup_failed' } }, 'down']) {
+    answer = a;
+    await page.locator('#to').fill(`@bob${a.status || ''}`);
+    await page.locator('#to').blur();
+    await expect(page.locator('#to-info')).toHaveText(DOWN);
+  }
+  // The reclaim field uses the same lookup.
+  await page.locator('#from').fill('@carol');
+  await page.locator('#from').blur();
+  await expect(page.locator('#from-info')).toHaveText(DOWN);
+  await expect(page.locator('#from-confirm-row')).toBeHidden();
+  // An account X says does not exist is still "Unknown".
+  answer = { status: 404, json: { error: 'no_such_account' } };
+  await page.locator('#to').fill('@nobody_here');
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-info')).toHaveText('Unknown account. Check the @handle, or enter the numeric X id.');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toHaveText('Enter who gets it: a numeric X id.');
+  // And a working lookup still resolves.
+  answer = { status: 200, json: { id: '1234', handle: 'alice', created_at: '2015-01-01T00:00:00Z', followers: 10 } };
+  await page.locator('#to').fill('@alice');
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-info')).toContainText('X account #1234 · @alice');
+  expect(problems).toEqual([]);
+});
+
+/** A gRPC-web GetLatestBlock answer for `height` (BlockID field 1, varint), as the light-wallet server sends it. */
+function tipFrame(height) {
+  const v = [];
+  for (let h = height; ; h = Math.floor(h / 128)) {
+    if (h < 128) { v.push(h); break; }
+    v.push((h % 128) | 0x80);
+  }
+  const msg = [0x08, ...v];
+  return Buffer.from([0x00, 0, 0, 0, msg.length, ...msg, 0x80, 0, 0, 0, 15, ...Buffer.from('grpc-status:0\r\n')]);
+}
+
+/** /s with the live tip lookup on (no dev tip): `tip` answers GetLatestBlock (a height, 'fail' for 502), after `delayMs`. */
+async function sendWithTip(page, { tip, delayMs = 0 }) {
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devTip: false, lightwalletd: true } });
+  });
+  const answered = { at: 0 };
+  await page.route('**/api/lightwalletd/**/GetLatestBlock', async (route) => {
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+    answered.at = Date.now();
+    if (tip === 'fail') return route.fulfill({ status: 502, json: { error: 'lightwalletd_unavailable' } }).catch(() => {});
+    return route.fulfill({ status: 200, contentType: 'application/grpc-web+proto', body: tipFrame(tip) }).catch(() => {});
+  });
+  await page.goto('/s');
+  return answered;
+}
+
+test('send page, live tip: a plausible tip sets the birthday; a failed or implausible one keeps the clock estimate', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const { safeBirthdayHeight } = await import('../js/util.js');
+  // A tip at the clock's own pace (no back-off) is well within what the clock allows.
+  const tip = safeBirthdayHeight('t', Date.now()) + 12_000;
+  await sendWithTip(page, { tip });
+  await expect(page.locator('#height-note')).toHaveText(`From the latest block (${tip}), 5 blocks back.`);
+  await expect(page.locator('#height')).toHaveValue(String(tip - 5));
+
+  for (const bad of ['fail', tip + 100_000]) {
+    const p2 = await page.context().newPage();
+    const answered = await sendWithTip(p2, { tip: bad });
+    const clock = await p2.locator('#height').inputValue();
+    await expect.poll(() => answered.at).toBeGreaterThan(0);
+    await p2.waitForTimeout(300);
+    await expect(p2.locator('#height')).toHaveValue(clock);
+    await expect(p2.locator('#height-note')).toContainText(bad === 'fail' ? 'Estimated from the clock' : `latest block (${bad}) is further ahead than the clock allows, so this page kept the clock estimate`);
+    expect(Math.abs(Number(clock) - safeBirthdayHeight('t', Date.now()))).toBeLessThan(5);
+    await p2.close();
+  }
+  expect(problems).toEqual([]);
+});
+
+test('send page, live tip slower than 5 s: "Making card…" shows while waiting, the card uses the clock, and the late tip changes nothing', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const { safeBirthdayHeight } = await import('../js/util.js');
+  const answered = await sendWithTip(page, { tip: safeBirthdayHeight('t', Date.now()) + 12_000, delayMs: 7_000 });
+  const clock = await page.locator('#height').inputValue();
+  const note = await page.locator('#height-note').textContent();
+  expect(note).toContain('Estimated from the clock');
+  await page.locator('#amount').fill('0.05');
+  const t0 = Date.now();
+  await page.locator('#make').click();
+  await expect(page.locator('#make')).toHaveText('Making card…');
+  await waitMade(page, '#bearer-result');
+  expect(Date.now() - t0).toBeLessThan(6_500);
+  await expect(page.locator('#make')).toHaveText('Make card');
+  expect(new URLSearchParams((await page.locator('#bearer-link').inputValue()).split('#')[1]).get('height')).toBe(clock);
+  // The tip lands after the card was made: neither the field nor the note changes to describe another height.
+  await expect.poll(() => answered.at, { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  await expect(page.locator('#height')).toHaveValue(clock);
+  await expect(page.locator('#height-note')).toHaveText(note);
+  expect(problems).toEqual([]);
+});
+

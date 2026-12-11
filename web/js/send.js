@@ -10,7 +10,7 @@
 import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest, senderProofParam } from '/lib/seal.browser.js';
 import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show } from './common.js';
 import {
-  accountName, aboveDust, safeBirthdayHeight, latestBlockHeight, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
+  accountName, aboveDust, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
   normHandle, normXId, oauthErrorText, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor, sendSignInReturn, toHex,
 } from './util.js';
 
@@ -81,7 +81,9 @@ if (signInReturn?.kind === 'error') {
 // TIP_WAIT_MS: a card made on the clock estimate starts its scan ~50,000 testnet blocks early, which made a live claim
 // scan for over 3 minutes (2026-12-11) instead of seconds. 5 s: GetLatestBlock answers in under 1 s live, so the wait
 // only runs out when the light-wallet server is down, and then the clock estimate is only slower to scan, never wrong.
+// Once "Make card" stops waiting (tipClosed), a tip that arrives later changes nothing: the card uses the height it saw.
 let tipReady = Promise.resolve();
+let tipClosed = false;
 const TIP_WAIT_MS = 5000;
 if (config.devTip) {
   getJSON('/api/dev/tip')
@@ -104,8 +106,14 @@ if (config.devTip) {
     const shown = $('height').value;
     tipReady = latestTip()
       .then((tip) => {
-        if (!tip || $('height').value !== shown || $('network').value !== (config.network || 't')) return;
-        $('height').value = String(tip - TIP_BIRTHDAY_MARGIN);
+        if (tipClosed || !tip || $('height').value !== shown || $('network').value !== (config.network || 't')) return;
+        const birthday = tipBirthday($('network').value, tip, Date.now());
+        if (birthday === null) {
+          setText('height-note', `The Zcash network server's latest block (${tip}) is further ahead than the clock allows, so this page kept ` +
+            'the clock estimate (a few days early on purpose: claiming only scans a little longer). Change it if you know the current block.');
+          return;
+        }
+        $('height').value = String(birthday);
         setText('height-note', `From the latest block (${tip}), ${TIP_BIRTHDAY_MARGIN} blocks back.`);
       })
       .catch(() => {});
@@ -126,7 +134,8 @@ async function latestTip() {
 
 // ---- X accounts (Post mode only) ----
 
-/** Mocked X lookup: handle or id -> { id, handle, name, created_at, followers }. Without the dev resolver, ids only. */
+/** X lookup: handle or id -> { id, handle, name, created_at, followers }, null for an account that does not exist, or
+ *  { error: true } when the handle lookup itself failed (busy, rate limited, down): the account may well exist. */
 async function resolveAccount(input) {
   const id = normXId(input);
   if (!config.devResolver) {
@@ -135,8 +144,8 @@ async function resolveAccount(input) {
     if (!h || !config.lookup) return null;
     try {
       return await getJSON(`/api/attestor/lookup?handle=${encodeURIComponent(h)}`);
-    } catch {
-      return null;
+    } catch (e) {
+      return /: (no_such_account|bad_handle|HTTP 404)$/.test(String(e?.message)) ? null : { error: true };
     }
   }
   const q = id ? `id=${id}` : normHandle(input) ? `handle=${normHandle(input)}` : null;
@@ -159,6 +168,7 @@ function describe(u) {
   return s;
 }
 
+const LOOKUP_DOWN = 'Could not look up @handles just now. Enter the numeric X id, or try again in a minute.';
 const unknownText = () => (config.devResolver || config.lookup ? 'Unknown account. Check the @handle, or enter the numeric X id.' : 'Enter the numeric X id (not the handle).');
 
 let lookupSeq = 0;
@@ -169,8 +179,9 @@ async function lookup() {
   if (!v) return show('to-info', false);
   const u = await resolveAccount(v);
   if (seq !== lookupSeq) return;
-  state.recipient = u;
-  setText('to-info', u ? describe(u) : unknownText());
+  state.recipient = u?.error ? null : u;
+  state.recipientLookupDown = !!u?.error;
+  setText('to-info', u?.error ? LOOKUP_DOWN : u ? describe(u) : unknownText());
   show('to-info', true);
 }
 $('to').addEventListener('change', lookup);
@@ -189,8 +200,11 @@ async function lookupFrom() {
   }
   const u = await resolveAccount(v);
   if (seq !== fromSeq) return;
-  state.reclaim = u;
-  if (!u) {
+  state.reclaim = u?.error ? null : u;
+  state.reclaimLookupDown = !!u?.error;
+  if (u?.error) {
+    setText('from-info', LOOKUP_DOWN);
+  } else if (!u) {
     setText('from-info', unknownText());
   } else {
     let s = `Reclaim copy goes to ${accountName(u)}`;
@@ -201,7 +215,7 @@ async function lookupFrom() {
     setText('from-info', s);
   }
   show('from-info', true);
-  show('from-confirm-row', !!u && reclaimNeedsConfirm({ reclaimId: u.id, linkFrom: frag.from, signedIn: signedInId() }));
+  show('from-confirm-row', !!state.reclaim && reclaimNeedsConfirm({ reclaimId: u.id, linkFrom: frag.from, signedIn: signedInId() }));
 }
 $('from').addEventListener('input', () => {
   $('from-confirm').checked = false; // a tick belongs to the value it was given for
@@ -400,7 +414,7 @@ async function showSenderLine(signer, sealed) {
 async function makeSealed() {
   if (!state.recipient) await lookup();
   const rec = state.recipient;
-  if (!rec) return fail('Enter who gets it: a numeric X id.');
+  if (!rec) return fail(state.recipientLookupDown ? LOOKUP_DOWN : 'Enter who gets it: a numeric X id.');
   const f = commonFields();
   if (!f) return;
   const { amount, network, height } = f;
@@ -409,7 +423,7 @@ async function makeSealed() {
   const fromRaw = $('from').value.trim();
   if (fromRaw && !state.reclaim) await lookupFrom();
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
-  if (fromRaw && !senderId) return fail('Reclaim copy: enter your numeric X id, or leave it empty.');
+  if (fromRaw && !senderId) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your numeric X id, or leave it empty.'}`);
   if (senderId && senderId === rec.id) return fail('The reclaim copy is for you, the sender: it can not be the recipient.');
   if (reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
     show('from-confirm-row', true);
@@ -461,8 +475,10 @@ $('make').addEventListener('click', async () => {
   show('bearer-result', false);
   const btn = $('make');
   btn.disabled = true;
+  btn.textContent = 'Making card…';
   try {
     await Promise.race([tipReady, new Promise((r) => setTimeout(r, TIP_WAIT_MS))]);
+    tipClosed = true;
     await (mode() === 'x' ? makeSealed() : makeBearer());
   } catch (e) {
     fail(`Could not make the card: ${errorLine(e)}`);

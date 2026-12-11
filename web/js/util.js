@@ -526,3 +526,25 @@ export function safeBirthdayHeight(network, nowMs) {
   const est = a.height + Math.floor((nowMs - a.at) / 25000) - 12000;
   return Math.max(a.height, est);
 }
+
+/** Ceilings for a light-wallet server's claimed tip: the chain had not passed `height` at time `at`.
+ *  m: NU7 activation (ZIP 259) on 2026-11-05, taken at the start of that day. t: the public testnet server's tip seen
+ *  on 2026-12-04 (web/test/unit.test.mjs), taken at the start of that day in the earliest time zone. These are not the
+ *  late HEIGHT_ANCHORS above: those make a floor, these a ceiling. The live testnet runs ahead of 25 s blocks
+ *  (~30,000 blocks ahead of HEIGHT_ANCHORS.t by December), so the ceiling allows 20 s blocks plus TIP_SLACK_BLOCKS. */
+const TIP_CEILINGS = {
+  t: { height: 4693605, at: Date.parse('2026-12-04T00:00:00+14:00') },
+  m: { height: 3543405, at: Date.parse('2026-11-05T00:00:00Z') },
+};
+const TIP_SLACK_BLOCKS = 3000;
+
+/** The card birthday for a light-wallet server's claimed chain tip, or null when the tip cannot be right: above what
+ *  the clock allows (a misreporting or hostile server would put the birthday after the funding, and wallets scanning
+ *  from it would never see the money), or an unknown network. A null keeps the clock estimate, which is only slower.
+ *  A tip a little too high cannot be caught from the clock: this refuses a gross error, not a small one. */
+export function tipBirthday(network, tip, nowMs) {
+  const c = TIP_CEILINGS[network];
+  if (!c || !Number.isSafeInteger(tip) || tip <= TIP_BIRTHDAY_MARGIN) return null;
+  const ceiling = c.height + Math.ceil(Math.max(0, nowMs - c.at) / 20000) + TIP_SLACK_BLOCKS;
+  return tip <= ceiling ? tip - TIP_BIRTHDAY_MARGIN : null;
+}
