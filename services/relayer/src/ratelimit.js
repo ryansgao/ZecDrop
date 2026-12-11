@@ -20,6 +20,19 @@ export class RateLimiter {
     return b.count <= this.limit;
   }
 
+  /** Give back one hit for `key` (a counted request that cost nothing). Never below zero: if the window rolled over
+   *  since the hit, the new bucket may hold no hit of this request, and a refund must not lend a free one. */
+  undo(key) {
+    const b = this.buckets.get(key);
+    if (b && b.count > 0) b.count -= 1;
+  }
+
+  /** Milliseconds until `key`'s current window ends (when its count resets), or 0 if it has no live window. */
+  retryAfterMs(key) {
+    const b = this.buckets.get(key);
+    return b ? Math.max(0, b.start + this.windowMs - this.now()) : 0;
+  }
+
   prune(t = this.now()) {
     for (const [k, b] of this.buckets) if (t - b.start >= this.windowMs) this.buckets.delete(k);
   }

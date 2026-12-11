@@ -157,7 +157,9 @@ test('per-identity limit counts only attested claims; per-IP limit; daily cap', 
     for (let i = 0; i < 5; i++) assert.equal((await post(claimBody({ id, sk: ed25519.utils.randomSecretKey() }), b)).json.error, 'bad_attestation');
     assert.equal((await post(claimBody({ id }), b)).status, 200);
     assert.equal((await post(claimBody({ id }), b)).status, 200);
-    assert.equal((await post(claimBody({ id }), b)).json.error, 'rate_limited');
+    // Its own code (not the per-IP 'rate_limited'), with the time until the hour's window resets.
+    clock += 10 * 60 * 1000;
+    assert.deepEqual(await post(claimBody({ id }), b), { status: 429, json: { error: 'identity_rate_limited', retry_after_s: 50 * 60 } });
     assert.equal((await post(claimBody(), b)).status, 200);
     assert.equal((await post(claimBody(), b)).status, 200);
     const capped = await post(claimBody(), b);
@@ -212,7 +214,7 @@ test('a replayed claim body sends no second transaction and counts against no li
     assert.equal(be.calls.length, 1);
     // Neither the identity's quota (1/hour) nor the daily cap (2) was used by the replays.
     assert.equal((await post(claimBody(), b)).status, 200);
-    assert.equal((await post(claimBody({ id: body.identity }), b)).json.error, 'rate_limited');
+    assert.equal((await post(claimBody({ id: body.identity }), b)).json.error, 'identity_rate_limited');
     // Once the attestation has expired the replay is refused like any expired claim.
     clock += 301 * 1000;
     assert.equal((await post(body, b)).json.error, 'attestation_expired');
@@ -362,4 +364,54 @@ test('mock backend refuses a non-loopback bind', async () => {
   });
   assert.match(String(err.message), /non-loopback/);
   assert.throws(() => createRelayer({ backend: { kind: 'near' } }), /initialised/);
+});
+
+test('a claim that failed before any transaction gives its quota back: an outage does not use up the hour or the day', async () => {
+  let fail = true;
+  const be = fakeBackend(() => {
+    if (fail) throw new HttpError(502, 'near_unavailable');
+    return { big_y: 'bls12381g1:y', big_c: 'bls12381g1:c', tx: 'TxOk' };
+  });
+  const { srv, base: b } = await start({ perIp: { limit: 1000, windowMs: 60_000 }, perIdentity: { limit: 2, windowMs: 3_600_000 }, dailyCap: 2 }, be);
+  try {
+    const id = identity();
+    // Five retries through an outage, each a fresh sign-in (a new tuple): all answer the outage, none a limit.
+    for (let i = 0; i < 5; i++) assert.deepEqual(await post(claimBody({ id }), b), { status: 502, json: { error: 'near_unavailable' } });
+    fail = false;
+    assert.equal((await post(claimBody({ id }), b)).status, 200, 'the same identity can still open its card');
+    assert.equal((await post(claimBody(), b)).status, 200, 'and the daily cap was not used up by the outage');
+    assert.equal((await post(claimBody(), b)).json.error, 'daily_cap_reached');
+    // The daily-cap refusal sent nothing, so it did not cost that identity a try either.
+    assert.equal(be.calls.length, 7);
+  } finally {
+    srv.close();
+  }
+});
+
+test('a failure that carries a tx hash (a transaction was sent) keeps its quota', async () => {
+  const be = fakeBackend(() => {
+    throw new HttpError(504, 'near_timeout', { tx: 'TxSent' });
+  });
+  const { srv, base: b } = await start({ perIp: { limit: 1000, windowMs: 60_000 }, perIdentity: { limit: 2, windowMs: 3_600_000 }, dailyCap: 10 }, be);
+  try {
+    const id = identity();
+    for (let i = 0; i < 2; i++) assert.equal((await post(claimBody({ id }), b)).json.error, 'near_timeout');
+    assert.equal((await post(claimBody({ id }), b)).json.error, 'identity_rate_limited');
+    assert.equal(be.calls.length, 2);
+  } finally {
+    srv.close();
+  }
+});
+
+test('a refused daily cap does not charge the identity: it can claim once the cap resets', async () => {
+  const { srv, base: b } = await start({ perIp: { limit: 1000, windowMs: 60_000 }, perIdentity: { limit: 1, windowMs: 48 * 3_600_000 }, dailyCap: 1 }); // the identity window outlasts the day
+  try {
+    assert.equal((await post(claimBody(), b)).status, 200);
+    const id = identity();
+    for (let i = 0; i < 3; i++) assert.equal((await post(claimBody({ id }), b)).json.error, 'daily_cap_reached');
+    clock += 24 * 3600 * 1000;
+    assert.equal((await post(claimBody({ id }), b)).status, 200);
+  } finally {
+    srv.close();
+  }
 });

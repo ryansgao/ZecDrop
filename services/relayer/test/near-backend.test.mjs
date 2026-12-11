@@ -211,6 +211,41 @@ test('a transaction that never becomes final is bounded: 504 near_timeout with t
   assert.ok(p.polls.get(p.sends[0].hash) >= 50, 'kept polling until the deadline');
 });
 
+test('a whole claim answers within its 80 s budget, under the edge proxy timeout, even when every RPC step is slow', async () => {
+  // Each read and the send take their full 20 s (fake clock); the send's fate is unknown, the outcome never arrives.
+  // Unbounded that is 20 + 20 + 20 + 60 = 120 s, past Envoy's 90 s /api/near/ route timeout (deploy/envoy.yaml).
+  let clock = 0;
+  const slow = (fn) => async (...a) => {
+    clock += 20_000;
+    return fn(...a);
+  };
+  const p = fakeProvider({ outcome: () => new TransactionTimeoutError() });
+  p.viewBlock = slow(p.viewBlock);
+  const send = p.sendTransactionUntil;
+  p.sendTransactionUntil = async (...a) => {
+    await send(...a);
+    clock += 20_000;
+    throw new TransactionTimeoutError();
+  };
+  const b = await backend(p, { now: () => clock, sleep: async (ms) => { clock += Math.max(ms, 1000); } });
+  p.viewAccessKey = slow(p.viewAccessKey); // after init: the claim's own nonce read is slow too
+  await assert.rejects(b.claim(ARGS), (e) => e.status === 504 && e.code === 'near_timeout' && e.extra?.tx === p.sends[0].hash);
+  assert.ok(clock <= 80_000, `answered at ${clock / 1000} s`);
+});
+
+test('a claim whose budget runs out before its transaction is sent answers near_timeout with no tx (a retry is free)', async () => {
+  let clock = 0;
+  const p = fakeProvider();
+  const b = await backend(p, { now: () => clock, claimBudgetMs: 30_000 });
+  const read = p.viewAccessKey;
+  p.viewAccessKey = async (...a) => {
+    clock += 31_000; // the nonce read alone outlives the budget (e.g. waiting behind other claims' submits)
+    return read(...a);
+  };
+  await assert.rejects(b.claim(ARGS), (e) => e.status === 504 && e.code === 'near_timeout' && !e.extra?.tx);
+  assert.equal(p.sends.length, 0, 'nothing was signed or sent');
+});
+
 test('malformed success values are refused', () => {
   for (const v of [{ big_y: REAL.big_y }, { big_y: REAL.big_y, big_c: 'bls12381g1:1111' }, 'not json']) {
     const status = { SuccessValue: typeof v === 'string' ? Buffer.from(v).toString('base64') : successValue(v) };

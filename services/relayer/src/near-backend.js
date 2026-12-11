@@ -122,6 +122,9 @@ function withDeadline(p, ms) {
  * @param {string} o.gateAccountId   the gate contract
  * @param {number} [o.finalTimeoutMs] bound on waiting for the executed outcome after submission (default 60 s)
  * @param {number} [o.sendTimeoutMs]  bound on one submit (default 20 s)
+ * @param {number} [o.claimBudgetMs]  bound on a whole claim, queue wait included (default 80 s): under the edge proxy's
+ *                                   90 s route timeout (deploy/envoy.yaml), so the relayer always answers near_timeout
+ *                                   itself and the page never sees the proxy's bodyless 504
  * @param {number} [o.pollMs]        pause between tx status polls (default 1 s)
  * @param {number} [o.nonceRetries]  re-signs after InvalidNonce (default 3)
  * @param {boolean} [o.allowFullAccessKey] accept a full-access key (default false: the key must be a function-call key
@@ -134,6 +137,7 @@ export function createNearBackend({
   gateAccountId,
   finalTimeoutMs = 60_000,
   sendTimeoutMs = 20_000,
+  claimBudgetMs = 80_000,
   pollMs = 1_000,
   nonceRetries = 3,
   allowFullAccessKey = false,
@@ -210,33 +214,41 @@ export function createNearBackend({
     return run;
   }
 
-  /** Sign and submit one claim; resolves with the tx hash once it is INCLUDED (or once its fate is unknown). */
-  function submit(args) {
+  /** Sign and submit one claim; resolves with the tx hash once it is INCLUDED (or once its fate is unknown). Every
+   *  step is clipped to the claim's `deadline`; if it runs out before the transaction is sent, 504 near_timeout with no
+   *  tx (nothing was sent, so the server forgets the claim and a retry is free). */
+  function submit(args, deadline) {
+    const step = () => Math.min(sendTimeoutMs, deadline - now());
+    const outOfTime = () => new HttpError(504, 'near_timeout');
     return serial(async () => {
       for (let attempt = 0; ; attempt++) {
         let block;
         try {
+          if (step() <= 0) throw outOfTime(); // the queue ahead used up this claim's time
           if (nonce === null) {
-            const ak = await withDeadline(provider.viewAccessKey({ accountId, publicKey, finalityQuery: { finality: 'optimistic' } }), sendTimeoutMs);
+            const ak = await withDeadline(provider.viewAccessKey({ accountId, publicKey, finalityQuery: { finality: 'optimistic' } }), step());
             nonce = BigInt(ak.nonce);
           }
           if (!recentBlock || now() - recentBlock.at > BLOCK_HASH_MAX_AGE_MS) {
-            const b = await withDeadline(provider.viewBlock({ finality: 'final' }), sendTimeoutMs);
+            const b = await withDeadline(provider.viewBlock({ finality: 'final' }), step());
             recentBlock = { hash: b.header.hash, at: now() };
           }
           block = { header: { hash: recentBlock.hash } };
         } catch (err) {
+          if (err instanceof HttpError) throw err;
           const e = rpcCause(err);
           log({ event: 'rpc_failed', error: e?.constructor?.name, message: String(e?.message || e) });
           if (e instanceof AccessKeyDoesNotExistError) throw new HttpError(503, 'relayer_unfunded');
+          if (deadline - now() <= 0) throw outOfTime();
           throw new HttpError(502, 'near_unavailable');
         }
+        if (step() <= 0) throw outOfTime();
         const n = nonce + 1n;
         const tx = createTransaction(accountId, publicKey, gateAccountId, n, [actions.functionCall(CLAIM_METHOD, args, CLAIM_GAS, 0n)], baseDecode(block.header.hash));
         const { txHash, signedTransaction } = await signer.signTransaction(tx);
         const hash = baseEncode(txHash);
         try {
-          await withDeadline(provider.sendTransactionUntil(signedTransaction, 'INCLUDED'), sendTimeoutMs);
+          await withDeadline(provider.sendTransactionUntil(signedTransaction, 'INCLUDED'), step());
           nonce = n;
           return hash;
         } catch (err) {
@@ -269,9 +281,10 @@ export function createNearBackend({
     });
   }
 
-  /** Poll the transaction until every receipt has executed (EXECUTED_OPTIMISTIC or later), bounded by finalTimeoutMs. */
-  async function waitFinal(hash) {
-    const deadline = now() + finalTimeoutMs;
+  /** Poll the transaction until every receipt has executed (EXECUTED_OPTIMISTIC or later), bounded by finalTimeoutMs
+   *  and by the claim's own deadline. */
+  async function waitFinal(hash, claimDeadline) {
+    const deadline = Math.min(now() + finalTimeoutMs, claimDeadline);
     for (;;) {
       const left = deadline - now();
       if (left <= 0) throw new HttpError(504, 'near_timeout', { tx: hash });
@@ -293,10 +306,11 @@ export function createNearBackend({
   async function claim({ identity, expiry, attestation, app_public_key }) {
     if (!config) throw new Error('near backend not initialised');
     const t0 = now();
-    const hash = await submit({ identity, expiry, attestation, app_public_key });
+    const deadline = t0 + claimBudgetMs; // set before the queue, so waiting behind other claims counts
+    const hash = await submit({ identity, expiry, attestation, app_public_key }, deadline);
     const t1 = now();
     log({ event: 'claim_sent', tx: hash, identity, submit_ms: t1 - t0 });
-    const r = await waitFinal(hash);
+    const r = await waitFinal(hash, deadline);
     log({ event: 'claim_final', tx: hash, final_ms: now() - t1 }); // BACKLOG C1: where the key release's time goes
     return parseOutcome(r, hash);
   }

@@ -47,8 +47,8 @@ In this order; a request that fails one never reaches NEAR, so it costs us nothi
 | attestation verifies, strict RFC 8032, against the gate's attestor key with tag `real` (mock: `ATTESTOR_MODE`) | 401 `bad_attestation` |
 | `app_public_key` = a·G1 ‖ a·G2: both valid subgroup points, same scalar (pairing check) | 400 `bad_app_public_key` |
 | a repeat of a claim already sent (same `identity`, `expiry`, `app_public_key`): no new transaction | the first request's reply, success or error |
-| per-identity limit (6 / h), counted only on the first sight of a valid attestation | 429 `rate_limited` |
-| global cap, `RELAYER_DAILY_CAP` claims per 24 h (default 300), counted only after all checks | 429 `daily_cap_reached` |
+| per-identity limit (6 / h; the identity is one X account's identity for one card), counted only on the first sight of a valid attestation | 429 `identity_rate_limited` with `retry_after_s` (seconds until its hour resets) |
+| global cap, `RELAYER_DAILY_CAP` claims per 24 h (default 300), counted only after all checks (a refusal here does not charge the identity) | 429 `daily_cap_reached` |
 
 Limits are in memory and reset on restart.
 
@@ -57,7 +57,9 @@ a real claim body until it expires, spending our gas and the victim's per-identi
 claim tuple at most once: a repeat while the first is in flight or after it settled gets the same reply (harmless:
 only the holder of `a` can unmask it) and counts against no limit. An error that came with a `tx` (a transaction was
 sent, or may still land) is kept the same way; an error before any transaction (`near_unavailable`, `near_rejected`,
-`relayer_unfunded`) is forgotten, so the claimant can retry the same body. Entries go when the attestation expires.
+`relayer_unfunded`, a `near_timeout` with no `tx`) is forgotten, so the claimant can retry the same body, and its
+per-identity and daily counts are given back: an outage does not use up anyone's hour or the site's day while no
+claim was sent. Entries go when the attestation expires.
 
 ### Errors after sending (near backend)
 
@@ -73,7 +75,11 @@ sent, or may still land) is kept the same way; an error before any transaction (
 | other transaction failure, bad return value | 502 `near_failed`, `near_bad_response` |
 | RPC refused the transaction / RPC unreachable | 502 `near_rejected` / `near_unavailable` |
 | relayer account out of balance or allowance, key removed | 503 `relayer_unfunded` |
-| not executed within 60 s of submission | 504 `near_timeout` (with `tx`: it may still land; the same body gets the same error, a fresh sign-in sends a new claim) |
+| not executed within 60 s of submission, or the whole claim (queue wait included) past its 80 s budget | 504 `near_timeout` (with `tx`: it may still land; the same body gets the same error, a fresh sign-in sends a new claim. Without `tx`: the budget ran out before sending, nothing was sent) |
+
+The 80 s claim budget (`claimBudgetMs`) stays under the edge proxy's 90 s route timeout for `/api/near/`
+(`deploy/envoy.yaml`), so the page always gets the relayer's own `near_timeout`, never the proxy's bodyless 504.
+Change the two together.
 
 ## How the near backend sends
 

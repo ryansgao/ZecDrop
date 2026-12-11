@@ -114,9 +114,15 @@ export function createRelayer({
       return earlier.outcome;
     }
     // Counted only on the first sight of a valid attestation, so neither forged requests nor replays of a real one
-    // can burn a victim's quota or the daily cap.
-    if (!idLimiter.hit(identity)) throw new HttpError(429, 'rate_limited');
-    if (!dayLimiter.hit('all')) throw new HttpError(429, 'daily_cap_reached');
+    // can burn a victim's quota or the daily cap. The identity is one X account's identity for one card, so this
+    // refusal has its own code and says when the window resets (the per-IP one above is a minute, this is an hour).
+    if (!idLimiter.hit(identity)) {
+      throw new HttpError(429, 'identity_rate_limited', { retry_after_s: Math.ceil(idLimiter.retryAfterMs(identity) / 1000) });
+    }
+    if (!dayLimiter.hit('all')) {
+      idLimiter.undo(identity); // nothing was sent: the identity's hour is not charged for the site's cap
+      throw new HttpError(429, 'daily_cap_reached');
+    }
 
     const outcome = backend.claim({ identity, expiry, attestation: body.attestation, app_public_key: body.app_public_key });
     sent.set(key, { outcome, expiresMs: expiry * 1000 });
@@ -127,8 +133,14 @@ export function createRelayer({
     } catch (e) {
       // A failure that carries a tx hash means a transaction was sent (it ran, or may still land): keep it, so a
       // repeat gets the same error and no second transaction. A failure before any transaction was sent (RPC down,
-      // relayer unfunded, node refused it) is forgotten, so the claimant can simply try again.
-      if (!e?.extra?.tx && sent.get(key)?.outcome === outcome) sent.delete(key);
+      // relayer unfunded, node refused it) is forgotten, so the claimant can simply try again, and its quota is given
+      // back: a NEAR outage must not use up the identity's hour or the site's daily cap while no claim was sent. Inside
+      // the same-outcome guard, so concurrent repeats sharing this outcome refund the one counted hit once.
+      if (!e?.extra?.tx && sent.get(key)?.outcome === outcome) {
+        sent.delete(key);
+        idLimiter.undo(identity);
+        dayLimiter.undo('all');
+      }
       // The gate refused a signature our copy of its key accepted: the key was rotated since we read it. Re-read now,
       // so the next forged-or-stale attestation is refused here, before it costs gas.
       if (e?.code === 'bad_attestation' && backend.refresh) {
@@ -169,7 +181,7 @@ export function createRelayer({
    *  finds itself listening on anything but loopback. */
   function server() {
     const srv = createServer(handler);
-    srv.requestTimeout = 120_000; // a claim can wait ~60 s for its executed outcome
+    srv.requestTimeout = 120_000; // a claim answers within its 80 s budget (near-backend.js claimBudgetMs)
     if (backend.kind === 'mock') {
       srv.on('listening', () => {
         const a = srv.address();
