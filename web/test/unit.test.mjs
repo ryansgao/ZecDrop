@@ -8,7 +8,7 @@ import {
   accountName, amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerShareText, composeIntent, fromClaimText, fundingAmount, inXViewer, isGiftLink, isNewAccount,
   normAmount, normHandle, normXId, oauthErrorText, oauthReturn, parseFragment, parseSendFragment, reclaimNeedsConfirm,
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
-  bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText,
+  bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText, sessionErrorText,
   dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
   blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
   sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText, SEALED_STAY,
@@ -384,29 +384,38 @@ test('relayer error codes become plain sentences; unknown codes are not echoed r
   assert.match(relayerErrorText('daily_cap_reached'), /stays sealed and safe/);
   // The retry advice fits every path (X sign-in, "Open the card as …", mock sign-in): never "sign in again".
   for (const c of [...codes, 'bad_app_pk']) assert.doesNotMatch(relayerErrorText(c), /sign in again/i, c);
-  for (const c of ['near_timeout', 'ckd_failed']) assert.match(relayerErrorText(c), /stays sealed and safe; try again\.$/, c);
-  assert.equal(relayerErrorText('HTTP 404'), 'The key network request failed (HTTP 404). Try again in a minute.');
-  assert.equal(relayerErrorText('<b>x</b>'), 'The key network request failed (unknown). Try again in a minute.');
-  assert.equal(relayerErrorText('constructor'), 'The key network request failed (constructor). Try again in a minute.');
+  for (const c of ['near_timeout', 'ckd_failed']) assert.match(relayerErrorText(c), /stays sealed and safe; start again from the button above\.$/, c);
+  assert.equal(relayerErrorText('HTTP 404'), 'The key network request failed (HTTP 404). Wait a minute, then start again from the button above.');
+  assert.equal(relayerErrorText('<b>x</b>'), 'The key network request failed (unknown). Wait a minute, then start again from the button above.');
+  assert.equal(relayerErrorText('constructor'), 'The key network request failed (constructor). Wait a minute, then start again from the button above.');
+  // No kept key comes with these lines, so the Try again button is not on screen: they never say "try again" (its
+  // label), and the ones that send the person back name the button that is there (F9).
+  const lines = [...codes, 'bad_app_pk', 'HTTP 404'].flatMap((c) => [0, 401, 429, 502, 504, undefined].map((status) => relayerErrorText(c, { status })));
+  lines.push(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 90 }));
+  for (const e of [{ message: 'xid_rate_limited', status: 429 }, { message: 'rate_limited', status: 429 }, { message: 'internal', status: 500 }, { message: 'x', status: undefined }, { message: 'bad_salts', status: 400 }]) {
+    lines.push(sessionErrorText(e));
+  }
+  for (const t of lines) assert.doesNotMatch(t, /try again/i, t);
+  for (const t of lines.filter((t) => /again/.test(t) && !/Reload/.test(t))) assert.match(t, /[Ss]tart again from the button above/, t);
 });
 
 test('relayer limits: per-network minute vs per-card hour, with the real wait when the relayer gives it', () => {
   assert.match(relayerErrorText('rate_limited'), /from this network just now\. Wait a minute/);
   const hour = relayerErrorText('identity_rate_limited');
-  assert.match(hour, /many times with your X account in the last hour\. Try again within the hour; the card stays sealed and safe/);
+  assert.match(hour, /many times with your X account in the last hour\. Wait up to an hour, then start again from the button above; the card stays sealed and safe/);
   assert.ok(!/minute|connection/.test(hour), hour);
-  assert.match(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 1499 }), /Try again in 25 minutes; the card stays sealed and safe/);
-  assert.match(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 30 }), /Try again in 1 minute;/);
+  assert.match(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 1499 }), /Wait 25 minutes, then start again from the button above; the card stays sealed and safe/);
+  assert.match(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 30 }), /Wait 1 minute, then/);
   for (const bad of [0, -5, 1.5, '600', null]) assert.equal(relayerErrorText('identity_rate_limited', { retryAfterS: bad }), hour);
 });
 
 test('relayer unreachable or edge-only answers: the claim service, not the key network, and the card is safe', () => {
   // fetch rejected (offline; "Failed to fetch", Safari "Load failed", Firefox's dotted NetworkError): status 0.
   for (const m of ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.']) {
-    assert.equal(relayerErrorText(m, { status: 0 }), "Could not reach this site's claim service. Check your connection, then try again in a minute; the card stays sealed and safe.");
+    assert.equal(relayerErrorText(m, { status: 0 }), "Could not reach this site's claim service. Check your connection, then start again from the button above; the card stays sealed and safe.");
   }
   // Envoy / tunnel 5xx with a text body: no relayer code.
-  const down = "This site's claim service is not answering right now. Try again in a few minutes; the card stays sealed and safe.";
+  const down = "This site's claim service is not answering right now. Wait a few minutes, then start again from the button above; the card stays sealed and safe.";
   for (const st of [502, 503, 530]) assert.equal(relayerErrorText(`HTTP ${st}`, { status: st }), down);
   assert.equal(relayerErrorText('upstream_unavailable', { status: 502 }), down); // the dev server's proxy
   // The edge's own 504 (route timeout): the plain timeout sentence, never "HTTP 504".
@@ -415,7 +424,7 @@ test('relayer unreachable or edge-only answers: the claim service, not the key n
   assert.equal(relayerErrorText('relayer_unfunded', { status: 503 }), relayerErrorText('relayer_unfunded'));
   assert.equal(relayerErrorText('near_timeout', { status: 504 }), relayerErrorText('near_timeout'));
   // 4xx without a code is still shown as a sanitised code.
-  assert.equal(relayerErrorText('HTTP 404', { status: 404 }), 'The key network request failed (HTTP 404). Try again in a minute.');
+  assert.equal(relayerErrorText('HTTP 404', { status: 404 }), 'The key network request failed (HTTP 404). Wait a minute, then start again from the button above.');
 });
 
 test('a key that may still arrive: timeout and dropped connection are told apart from relayer errors, in plain words', () => {

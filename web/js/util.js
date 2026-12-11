@@ -639,33 +639,36 @@ export function keyNetworkFor(network, { pinned, devNear = null, devServer = fal
   return { kind: 'near', gate: o.gate, mpk: o.mpk, attestors, dev: true };
 }
 
-// The claim relayer's error codes (services/relayer README), in words. The card stays sealed in every case. The retry
-// advice is "try again", never "sign in again": the button on screen may be the X sign-in, "Open the card as …" (a
-// returning visitor) or the mock sign-in, and a fresh sign-in proof comes with each of them.
+// The claim relayer's error codes (services/relayer README), in words. The card stays sealed in every case. None of these
+// lines comes with a kept key, so the Try again button is not on screen with them: their retry advice names the control
+// that is, "start again from the button above" (the X sign-in, "Open the card as …" for a returning visitor, or the mock
+// sign-in; each brings a fresh sign-in proof). Never "try again" (the hidden button's label) and never "sign in again".
+const AGAIN = 'start again from the button above';
+const START_AGAIN = 'Start again from the button above';
 const RELAYER_ERRORS = {
-  attestation_expired: 'The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Try again.',
-  attestation_ttl_too_long: "The sign-in checker's clock is ahead of the key network's. Wait a minute, then try again.",
-  bad_attestation: 'The key network did not accept the sign-in proof. Try again.',
-  bad_identity: 'The sign-in proof does not fit this card. Try again.',
-  bad_app_public_key: 'This browser sent a malformed one-time key. Reload the page and try again.',
-  bad_app_pk: 'This browser sent a malformed one-time key. Reload the page and try again.', // the regtest key service's name
-  bad_expiry: 'The sign-in proof was malformed. Try again.',
-  invalid_json: 'This page sent a malformed request. Reload it and try again.',
+  attestation_expired: `The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). ${START_AGAIN}.`,
+  attestation_ttl_too_long: `The sign-in checker's clock is ahead of the key network's. Wait a minute, then ${AGAIN}.`,
+  bad_attestation: `The key network did not accept the sign-in proof. ${START_AGAIN}.`,
+  bad_identity: `The sign-in proof does not fit this card. ${START_AGAIN}.`,
+  bad_app_public_key: 'This browser sent a malformed one-time key. Reload the page and start again.',
+  bad_app_pk: 'This browser sent a malformed one-time key. Reload the page and start again.', // the regtest key service's name
+  bad_expiry: `The sign-in proof was malformed. ${START_AGAIN}.`,
+  invalid_json: 'This page sent a malformed request. Reload it and start again.',
   // Per IP, per minute: shared networks (campus wifi, a phone carrier) share it, so it blames no one.
-  rate_limited: 'Too many tries from this network just now. Wait a minute, then try again; the card stays sealed and safe.',
+  rate_limited: `Too many tries from this network just now. Wait a minute, then ${AGAIN}; the card stays sealed and safe.`,
   // Per card and X account, per hour (relayer perIdentity); with retry_after_s the page says how long (relayerErrorText).
-  identity_rate_limited: 'This card has been tried many times with your X account in the last hour. Try again within the hour; the card stays sealed and safe until then.',
-  daily_cap_reached: 'This site has opened as many cards today as it pays network fees for. Try again tomorrow; the card stays sealed and safe until then.',
-  relayer_unfunded: "This site's claim service has run out of network fees. Try again later; the card stays sealed and safe until then.",
-  near_timeout: 'The key network took too long to answer. The card stays sealed and safe; try again.',
-  ckd_failed: 'The key network did not answer this time. The card stays sealed and safe; try again.',
-  near_unavailable: 'Could not reach the key network (NEAR). Try again in a minute.',
-  near_failed: 'The key network refused the request. Try again in a minute.',
-  near_rejected: 'The key network refused the request. Try again in a minute.',
-  near_bad_response: 'The key network sent an answer this page cannot read. Try again in a minute.',
-  gas_too_low: "This site's claim service is misconfigured. Try again later.",
-  internal: "This site's claim service had a problem. Try again in a minute.",
-  upstream_unavailable: "This site's claim service is not answering right now. Try again in a few minutes; the card stays sealed and safe.",
+  identity_rate_limited: `This card has been tried many times with your X account in the last hour. Wait up to an hour, then ${AGAIN}; the card stays sealed and safe until then.`,
+  daily_cap_reached: 'This site has opened as many cards today as it pays network fees for. Come back tomorrow; the card stays sealed and safe until then.',
+  relayer_unfunded: "This site's claim service has run out of network fees. Come back later; the card stays sealed and safe until then.",
+  near_timeout: `The key network took too long to answer. The card stays sealed and safe; ${AGAIN}.`,
+  ckd_failed: `The key network did not answer this time. The card stays sealed and safe; ${AGAIN}.`,
+  near_unavailable: `Could not reach the key network (NEAR). Wait a minute, then ${AGAIN}.`,
+  near_failed: `The key network refused the request. Wait a minute, then ${AGAIN}.`,
+  near_rejected: `The key network refused the request. Wait a minute, then ${AGAIN}.`,
+  near_bad_response: `The key network sent an answer this page cannot read. Wait a minute, then ${AGAIN}.`,
+  gas_too_low: "This site's claim service is misconfigured. Come back later.",
+  internal: `This site's claim service had a problem. Wait a minute, then ${AGAIN}.`,
+  upstream_unavailable: `This site's claim service is not answering right now. Wait a few minutes, then ${AGAIN}; the card stays sealed and safe.`,
 };
 
 /**
@@ -677,15 +680,26 @@ const RELAYER_ERRORS = {
 export function relayerErrorText(code, { status, retryAfterS } = {}) {
   if (code === 'identity_rate_limited' && Number.isSafeInteger(retryAfterS) && retryAfterS > 0) {
     const min = Math.ceil(retryAfterS / 60);
-    return `This card has been tried many times with your X account in the last hour. Try again in ${min} minute${min === 1 ? '' : 's'}; the card stays sealed and safe until then.`;
+    return `This card has been tried many times with your X account in the last hour. Wait ${min} minute${min === 1 ? '' : 's'}, then ${AGAIN}; the card stays sealed and safe until then.`;
   }
   const known = Object.hasOwn(RELAYER_ERRORS, code) ? RELAYER_ERRORS[code] : null;
   if (known) return known;
-  if (status === 0) return "Could not reach this site's claim service. Check your connection, then try again in a minute; the card stays sealed and safe.";
+  if (status === 0) return `Could not reach this site's claim service. Check your connection, then ${AGAIN}; the card stays sealed and safe.`;
   if (status === 504) return RELAYER_ERRORS.near_timeout;
   if (status >= 500) return RELAYER_ERRORS.upstream_unavailable;
   const safe = /^[A-Za-z0-9_ ]{1,40}$/.test(code || '') ? code : 'unknown';
-  return `The key network request failed (${safe}). Try again in a minute.`;
+  return `The key network request failed (${safe}). Wait a minute, then ${AGAIN}.`;
+}
+
+/**
+ * A failed /session/attest (the returning visitor's "Open the card as …") in plain words: never a raw code, never
+ * "sign in again", and, like the relayer lines, it names the button on screen, not the hidden Try again.
+ */
+export function sessionErrorText(e) {
+  if (e.message === 'xid_rate_limited') return `This X account was used to open cards many times in the last hour. Wait an hour, then ${AGAIN}; the card stays sealed and safe.`;
+  if (e.message === 'rate_limited') return `Too many tries from this network just now. Wait a minute, then ${AGAIN}.`;
+  if (e.status === undefined || e.status >= 500) return `Could not reach the sign-in checker just now. Wait a minute, then ${AGAIN}.`;
+  return `Could not open the card with your sign-in on this browser. ${START_AGAIN}, or sign out and sign in with X.`;
 }
 
 /** Shown once a key release runs well past its usual 7-10 s (claim.js getKey): a slow MPC answer can take a minute or more. */

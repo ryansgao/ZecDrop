@@ -18,7 +18,7 @@ import {
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
   amountBeforeOpenText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, cardChainState, claimHereLink, engineErrorKind, engineErrorText, errorLine, fromCheckedText, fromClaimText, inXViewer, isIOS, normXId,
-  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, safariLink, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
+  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, safariLink, sessionErrorText, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
   sweepRefusalText, toHex, watchLineText, zatsToZec,
 } from './util.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
@@ -1032,14 +1032,6 @@ async function sessionClaim() {
   show('session-open', false);
   // This account cannot open it: offer the X sign-in for another account (it replaces the session).
   if (!isOpened()) show('signin', true);
-}
-
-/** A failed /session/attest in plain words: never a raw code, never advice to sign in with X again. */
-function sessionErrorText(e) {
-  if (e.message === 'xid_rate_limited') return 'This X account was used to open cards many times in the last hour. Try again in an hour; the card stays sealed and safe.';
-  if (e.message === 'rate_limited') return 'Too many tries from this network just now. Wait a minute, then try again.';
-  if (e.status === undefined || e.status >= 500) return 'Could not reach the sign-in checker just now. Try again in a minute.';
-  return 'Could not open the card with your sign-in on this browser. Try again, or sign out and sign in with X.';
 }
 
 /**

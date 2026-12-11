@@ -869,7 +869,7 @@ test('relayer errors are shown in plain words, and the sign-in can be retried', 
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed'); // the stage that failed is marked
   fail = 'attestation_expired';
   await claim.locator('#mock-go').click();
-  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Try again.');
+  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Start again from the button above.');
   fail = 'near_timeout';
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#claim-error')).toContainText('taking longer than usual'); // and Try again is offered (wait.spec.mjs)
@@ -898,7 +898,7 @@ test('relayer limits and outages: the per-card hour with its real wait, the serv
   await expect(err).not.toContainText('connection');
   fail = 'down';
   await claim.locator('#mock-go').click();
-  await expect(err).toHaveText("Could not open the card: This site's claim service is not answering right now. Try again in a few minutes; the card stays sealed and safe.");
+  await expect(err).toHaveText("Could not open the card: This site's claim service is not answering right now. Wait a few minutes, then start again from the button above; the card stays sealed and safe.");
   fail = 'offline';
   await claim.locator('#mock-go').click();
   // No answer at all: the key may still arrive, so the sign-in is kept for Try again (wait.spec.mjs).
@@ -994,7 +994,7 @@ test('X sign-in return, then the key network fails: the retry is one tap on "Ope
   await expect(other.locator('#signin-btn')).toBeEnabled();
 });
 
-test('returning visitor: a key network failure after "Open the card as …" says to try again, and the same button retries', async ({ page, baseURL }) => {
+test('returning visitor: a key network failure after "Open the card as …" says to start again from it, and the same button retries', async ({ page, baseURL }) => {
   const first = await makeCard(page);
   const second = await makeCard(page);
   const claim = await page.context().newPage();
@@ -1017,8 +1017,13 @@ test('returning visitor: a key network failure after "Open the card as …" says
     fail = [status, code];
     await again.locator('#session-open').click();
     await expect(again.locator('#claim-error')).toContainText(says, { timeout: 30_000 });
-    // The advice fits the screen: no "Sign in again" while the only button is "Open the card as …".
+    // The advice fits the screen: no "Sign in again" while the only button is "Open the card as …", and no "try
+    // again" unless the Try again button is there (a kept key); otherwise it names the button above (F9).
     await expect(again.locator('#claim-error')).not.toContainText('Sign in');
+    if (await again.locator('#retry-key').isHidden()) {
+      await expect(again.locator('#claim-error')).not.toContainText(/try again/i);
+      await expect(again.locator('#claim-error')).toContainText(/[Ss]tart again from the button above/);
+    }
     await expect(again.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
     await expect(again.locator('#session-open')).toBeVisible();
     await expect(again.locator('#session-open')).toBeEnabled();
@@ -1156,7 +1161,7 @@ test('regtest card: key service errors are shown in words, not as a raw code', a
   });
   await claim.goto(card.sealed);
   await signIn(claim, '1234');
-  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Try again.', { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Start again from the button above.', { timeout: 30_000 });
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   expect(problems).toEqual([]);
@@ -1174,10 +1179,10 @@ test("returning visitor over a limit: the X account's hour and the network's min
   let code = 'xid_rate_limited';
   await claim.route('**/api/attestor/session/attest', (r) => r.fulfill({ status: 429, json: { error: code } }));
   await claim.locator('#session-open').click();
-  await expect(claim.locator('#claim-error')).toContainText('This X account was used to open cards many times in the last hour. Try again in an hour; the card stays sealed and safe.');
+  await expect(claim.locator('#claim-error')).toContainText('This X account was used to open cards many times in the last hour. Wait an hour, then start again from the button above; the card stays sealed and safe.');
   code = 'rate_limited';
   await claim.locator('#session-open').click();
-  await expect(claim.locator('#claim-error')).toContainText('Too many tries from this network just now. Wait a minute, then try again.');
+  await expect(claim.locator('#claim-error')).toContainText('Too many tries from this network just now. Wait a minute, then start again from the button above.');
   expect(problems).toEqual([]);
 });
 
