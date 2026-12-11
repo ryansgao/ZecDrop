@@ -900,7 +900,7 @@ test('relayer limits and outages: the per-card hour with its real wait, the serv
   await claim.goto(card.sealed);
   await signIn(claim, '1234');
   const err = claim.locator('#claim-error');
-  await expect(err).toContainText('tried many times with your X account in the last hour. Try again in 25 minutes', { timeout: 30_000 });
+  await expect(err).toContainText('tried many times with your X account in the last hour. Wait 25 minutes, then start again from the button above', { timeout: 30_000 });
   await expect(err).not.toContainText('connection');
   fail = 'down';
   await claim.locator('#mock-go').click();
@@ -2193,7 +2193,7 @@ test('the real engine against a server that is down (502, gRPC unavailable) or s
     await route.fulfill({ status: 200, headers: { 'content-type': 'application/grpc-web+proto', 'grpc-status': '14', 'grpc-message': 'unavailable' }, body: '' });
   });
   await page.goto(`/c#${bearerFragment('t', 20)}`);
-  await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network just now. Try again in a minute');
+  await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network just now. Use Copy link for Zodl below');
   const address = (await page.locator('#card-address').textContent()).trim();
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill(address);
