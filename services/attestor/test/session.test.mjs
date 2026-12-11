@@ -181,6 +181,13 @@ test('per-id budget: reading the session costs nothing, each card opened costs o
   assert.equal((await (await sessionPost(s, '/session', {}, { cookie })).json()).signed_in, true);
 });
 
+test('one NAT, a room of visitors (default limits): 60 people x 4 requests in a minute pass; the flood guard stops the 241st', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH }); // DEFAULTS.perIp: 240/min
+  t.after(s.close);
+  for (let i = 0; i < 240; i++) assert.equal((await sessionPost(s, '/session', {})).status, 200, `request ${i + 1}`);
+  assert.equal((await sessionPost(s, '/session', {})).status, 429);
+});
+
 test('sign-out clears the cookie', async (t) => {
   const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH });
   t.after(s.close);

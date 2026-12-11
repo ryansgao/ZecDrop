@@ -180,6 +180,19 @@ test('per-identity limit counts only attested claims; per-IP limit; daily cap', 
   }
 });
 
+test('one NAT, a room of claimers (defaults): 15 people x recipient + reclaim copy in a minute all pass; the flood guard stops the 121st', async () => {
+  const { srv, base: b } = await start({}, fakeBackend()); // DEFAULTS: perIp 120/min, perIdentity 6/h, daily cap 300
+  try {
+    for (let i = 0; i < 15; i++) {
+      for (let copy = 0; copy < 2; copy++) assert.equal((await post(claimBody(), b)).status, 200, `claimer ${i} copy ${copy}`);
+    }
+    for (let i = 30; i < 120; i++) assert.notEqual((await post({}, b)).status, 429, `request ${i + 1}`);
+    assert.equal((await post(claimBody(), b)).json.error, 'rate_limited');
+  } finally {
+    srv.close();
+  }
+});
+
 test('a replayed claim body sends no second transaction and counts against no limit', async () => {
   let release;
   const gate = new Promise((r) => (release = r));

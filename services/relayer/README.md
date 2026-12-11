@@ -39,7 +39,7 @@ In this order; a request that fails one never reaches NEAR, so it costs us nothi
 
 | Check | Error |
 |---|---|
-| per-IP limit (10 / min; behind a proxy, the client from `X-Forwarded-For` only if the peer is in `TRUSTED_PROXY`) | 429 `rate_limited` |
+| per-IP limit (120 / min, a flood guard sized for ~60 claimers behind one NAT; gas is bounded by the rows below; behind a proxy, the client from `X-Forwarded-For` only if the peer is in `TRUSTED_PROXY`) | 429 `rate_limited` |
 | JSON body, `content-type: application/json`, at most 4 KiB | 415, 400 `invalid_json`, 413 `body_too_large` |
 | `identity` is exactly `zcard:v1:<gate network>:x:<64 lowercase hex>` (77 chars) | 400 `bad_identity` |
 | `attestation` 64 bytes, `app_public_key` 144 bytes, lowercase hex | 400 `bad_attestation`, `bad_app_public_key` |

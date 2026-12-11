@@ -69,11 +69,15 @@ F1 relayer down or rate-limited · F2 MPC slow / timeout · F3 light-wallet serv
 F5 funding not yet confirmed · F6 sender/recipient race · F7 tab closed mid-claim (resume from the same card) ·
 F8 attestation expired / sign-in cancelled. State: todo (some already handled in `claim.js`; audit first).
 
+| id | outcome | check | state |
+|---|---|---|---|
+| F1a | A room behind one NAT (hackathon, campus wifi) is not locked out by per-IP limits. | edge tests with default limits | done 2026-12-11: per-IP limits are flood guards only, never the cost guard (gas: attestation + 6/h per identity + daily cap 300; attestations: 20/h per X id; paid X lookups: monthly cap + 24 h cache). Relayer 10 → 120/min (1-2 claims per person: ~60 people a minute), attestor 60 → 240/min (~4 requests per person). Tests: 15 claimers × 2 claims from one IP pass and the 121st request is refused; 240 attestor requests pass, the 241st is refused. Trade-off kept: the testnet daily cap (300 claims) is the ceiling for a large event; raise `RELAYER_DAILY_CAP` before one |
+
 ## G. Robustness and ops
 
 | id | outcome | check | state |
 |---|---|---|---|
-| G1 | Daily live smoke of the deployed testnet site (our own site only), failures reported to the breakage ledger. | first run observed firing | built 2026-12-11: a daily job on the operator's machine runs `tests/testnet/sealed-live.mjs` and `sealed-open-live.mjs --card <smoke card>` (a dedicated funded card, not swept); a failed check files a breakage report. First run by hand green (9 checks, open 31 s); waiting for the first scheduled run |
+| G1 | Daily live smoke of the deployed testnet site (our own site only), failures reported to the maintainer automatically. | first run observed firing | built 2026-12-11: a daily scheduled run of `tests/testnet/smoke.mjs` (`sealed-live.mjs`, then `sealed-open-live.mjs --card <smoke card>`) (a dedicated funded card, not swept); a failed check reports itself to the maintainer. First run by hand green (9 checks, open 31 s); waiting for the first scheduled run |
 | G2 | Independent security review of seal v2, attestor, relayer limits. | review findings closed | todo |
 | G3 | Docs current (README for users, FORMAT, deploy runbook). | definition of finished item 5 | todo |
 

@@ -59,7 +59,10 @@ function sameString(a, b) {
 export const DEFAULTS = Object.freeze({
   ttlSec: 300,
   perXId: { limit: 20, windowMs: 60 * 60 * 1000 },
-  perIp: { limit: 60, windowMs: 60 * 1000 },
+  // Per IP: a flood guard sized for a room behind one NAT. One recipient makes ~4 requests (session read, sign-in start,
+  // callback or session attest, sign-out), so 240 a minute lets ~60 people sign in within the same minute. Cost is not
+  // bounded here: attestations by perXId, paid X lookups by the lookup's own monthly cap and 24 h cache (lookup.js).
+  perIp: { limit: 240, windowMs: 60 * 1000 },
 });
 
 /**

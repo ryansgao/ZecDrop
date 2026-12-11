@@ -15,7 +15,11 @@ import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTru
 import { RateLimiter } from './ratelimit.js';
 
 export const DEFAULTS = Object.freeze({
-  perIp: { limit: 10, windowMs: 60 * 1000 },
+  // Per IP: a flood guard only, sized for a room behind one NAT (a hackathon, campus wifi): each claimer makes 1-2
+  // claims (recipient, then the sender's reclaim copy), so 120 a minute lets ~60 people open cards in the same minute.
+  // It never guards gas: a claim that sends a transaction needs an attestor-signed attestation, and those are bounded by
+  // the per-identity limit and the daily cap below; a replayed body is answered from cache and sends nothing.
+  perIp: { limit: 120, windowMs: 60 * 1000 },
   perIdentity: { limit: 6, windowMs: 60 * 60 * 1000 },
   dailyCap: 300,
   minExpiryMarginSec: 5, // the transaction needs a block or two; an attestation about to expire would fail on chain
