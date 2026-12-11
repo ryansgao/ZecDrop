@@ -15,7 +15,7 @@ import {
 } from 'near-api-js/rpc-errors';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { HttpError } from '../src/http.js';
-import { CLAIM_GAS, checkKeyPermission, createNearBackend, failureToError, parseOutcome, rpcCause } from '../src/near-backend.js';
+import { CLAIM_GAS, NEAR_TIMEOUTS, checkKeyPermission, createNearBackend, failureToError, parseOutcome, rpcCause } from '../src/near-backend.js';
 
 const GATE = 'zcard-gate-fd10ef.testnet';
 const RELAYER = 'zcard-relayer.testnet';
@@ -244,6 +244,62 @@ test('a claim whose budget runs out before its transaction is sent answers near_
   };
   await assert.rejects(b.claim(ARGS), (e) => e.status === 504 && e.code === 'near_timeout' && !e.extra?.tx);
   assert.equal(p.sends.length, 0, 'nothing was signed or sent');
+});
+
+test('a late key: outcome(tx) re-reads a timed-out claim, bounded by repollTimeoutMs, and sends nothing', async () => {
+  let clock = 0;
+  let landed = false;
+  const p = fakeProvider({
+    outcome: () => (landed ? { final_execution_status: 'EXECUTED_OPTIMISTIC', status: { SuccessValue: successValue(REAL) } } : new TransactionTimeoutError()),
+  });
+  const b = await backend(p, {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += Math.max(ms, 1000);
+    },
+  });
+  const err = await b.claim(ARGS).catch((e) => e);
+  assert.equal(err.code, 'near_timeout');
+  const tx = err.extra.tx;
+  // Still not executed: another near_timeout after the re-read bound (15 s), not the full 60 s.
+  const t0 = clock;
+  await assert.rejects(b.outcome(tx), (e) => e.code === 'near_timeout' && e.extra.tx === tx);
+  assert.ok(clock - t0 >= NEAR_TIMEOUTS.repollTimeoutMs && clock - t0 <= NEAR_TIMEOUTS.repollTimeoutMs + 1000, `${clock - t0} ms`);
+  landed = true;
+  const out = await b.outcome(tx);
+  assert.equal(out.big_c, REAL.big_c);
+  assert.equal(out.tx, tx);
+  assert.equal(p.sends.length, 1, 'no second transaction');
+});
+
+test('a slow submission shortens the outcome wait: the whole claim stays inside claimBudgetMs', async () => {
+  let clock = 0;
+  const p = fakeProvider({
+    onSend: () => {
+      clock += 70_000; // queue + RPC retries took 70 s
+    },
+    outcome: () => new TransactionTimeoutError(),
+  });
+  const b = await backend(p, {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += Math.max(ms, 1);
+    },
+  });
+  await assert.rejects(b.claim(ARGS), (e) => e.code === 'near_timeout' && e.extra.tx === p.sends[0].hash);
+  assert.ok(clock <= NEAR_TIMEOUTS.claimBudgetMs + 1000, `claim took ${clock} ms`);
+  assert.ok(p.polls.get(p.sends[0].hash) >= 1, 'polled at least once');
+});
+
+test('the relayer answers before the edge cuts it: claim budget and re-read bound are under the 90 s route timeout', () => {
+  const yaml = readFileSync(new URL('../../../deploy/envoy.yaml', import.meta.url), 'utf8');
+  const m = /route:\s*\{\s*cluster:\s*relayer\b[^}]*\btimeout:\s*(\d+)s/.exec(yaml);
+  assert.ok(m, 'deploy/envoy.yaml routes /api/near to the relayer with a timeout');
+  const edgeMs = Number(m[1]) * 1000;
+  // 5 s of slack for the last poll's own round trip and the response.
+  assert.ok(NEAR_TIMEOUTS.claimBudgetMs + 5_000 <= edgeMs, `claim budget ${NEAR_TIMEOUTS.claimBudgetMs} vs edge ${edgeMs}`);
+  assert.ok(NEAR_TIMEOUTS.finalTimeoutMs <= NEAR_TIMEOUTS.claimBudgetMs);
+  assert.ok(NEAR_TIMEOUTS.repollTimeoutMs + 5_000 <= edgeMs);
 });
 
 test('malformed success values are refused', () => {

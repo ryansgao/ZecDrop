@@ -17,12 +17,23 @@ const MAX_EXPIRY_AHEAD_S = 600;
  * @param {'t'|'m'|'r'} [o.network]         identities this mock gate accepts (default 't', the network the page uses)
  * @param {Uint8Array} o.attestorPublicKey  32-byte Ed25519 key of the (mock) attestor
  * @param {'mock'|'real'} [o.attestorMode]  attestation tag accepted (default 'mock')
+ * @param {number} [o.delayMs]              slow-MPC mode (dev only): the answer comes this long after the claim (default 0)
+ * @param {number} [o.timeoutMs]            the wait bound in slow-MPC mode, like the NEAR backend's: a later answer is a
+ *                                          504 near_timeout with the tx, and outcome(tx) reads it once it has "landed"
  */
-export function createMockBackend({ msk, gateAccountId, network = 't', attestorPublicKey, attestorMode = 'mock', now = () => Date.now(), log = () => {} }) {
+export function createMockBackend({
+  msk, gateAccountId, network = 't', attestorPublicKey, attestorMode = 'mock', delayMs = 0, timeoutMs = 60_000,
+  now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {},
+}) {
   if (!isAccountId(gateAccountId)) throw new Error(`dev gate is not a NEAR account id: ${gateAccountId}`);
   if (!['t', 'm', 'r'].includes(network)) throw new Error('network must be t, m or r');
   if (!(attestorPublicKey instanceof Uint8Array) || attestorPublicKey.length !== 32) throw new Error('attestorPublicKey must be 32 bytes');
   if (!ATTEST_MODES.includes(attestorMode)) throw new Error('attestorMode must be mock or real');
+  if (!Number.isSafeInteger(delayMs) || delayMs < 0 || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('delayMs must be >= 0 and timeoutMs > 0 (integers, ms)');
+  }
+  /** Slow-MPC mode: tx -> { out, readyAt } for answers still "on their way". */
+  const late = new Map();
   const mpk = mpkFromMsk(msk);
   const config = Object.freeze({
     gate: gateAccountId,
@@ -51,14 +62,32 @@ export function createMockBackend({ msk, gateAccountId, network = 't', attestorP
     if (!key) throw new HttpError(400, 'bad_app_public_key');
     const out = ckdRespond({ msk, mpk, gateAccountId, identity, pk1: key.pk1 });
     const tx = `mock-${randomBytes(16).toString('hex')}`;
-    log({ event: 'mock_claim', tx, identity });
+    log({ event: 'mock_claim', tx, identity, delay_ms: delayMs });
+    if (delayMs > 0) {
+      late.set(tx, { out, readyAt: now() + delayMs });
+      await sleep(Math.min(delayMs, timeoutMs));
+      if (delayMs > timeoutMs) throw new HttpError(504, 'near_timeout', { tx });
+      late.delete(tx);
+    }
     return { ...out, tx };
+  }
+
+  /** Re-read a timed-out claim (slow-MPC mode): its answer once it is ready, else near_timeout again after timeoutMs. */
+  async function outcome(tx) {
+    const l = late.get(tx);
+    if (!l) throw new HttpError(504, 'near_timeout', { tx });
+    const wait = l.readyAt - now();
+    await sleep(Math.max(0, Math.min(wait, timeoutMs)));
+    if (wait > timeoutMs) throw new HttpError(504, 'near_timeout', { tx });
+    late.delete(tx);
+    return { ...l.out, tx };
   }
 
   return {
     kind: 'mock',
     init: async () => config,
     claim,
+    outcome,
     get config() {
       return config;
     },

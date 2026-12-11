@@ -113,6 +113,9 @@ function withDeadline(p, ms) {
   );
 }
 
+/** Default waits (ms). The whole claim and a re-read each stay under the edge's 90 s route timeout (test/budget). */
+export const NEAR_TIMEOUTS = Object.freeze({ sendTimeoutMs: 20_000, finalTimeoutMs: 60_000, claimBudgetMs: 80_000, repollTimeoutMs: 15_000 });
+
 /**
  * @param {object} o
  * @param {object} o.provider        near-api-js Provider (JsonRpcProvider / FailoverRpcProvider) or a test fake with
@@ -124,7 +127,8 @@ function withDeadline(p, ms) {
  * @param {number} [o.sendTimeoutMs]  bound on one submit (default 20 s)
  * @param {number} [o.claimBudgetMs]  bound on a whole claim, queue wait included (default 80 s): under the edge proxy's
  *                                   90 s route timeout (deploy/envoy.yaml), so the relayer always answers near_timeout
- *                                   itself and the page never sees the proxy's bodyless 504
+ *                                   itself (with the tx once one was sent) and the page never sees the proxy's bodyless 504
+ * @param {number} [o.repollTimeoutMs] bound on re-reading a timed-out claim's outcome (outcome(); default 15 s)
  * @param {number} [o.pollMs]        pause between tx status polls (default 1 s)
  * @param {number} [o.nonceRetries]  re-signs after InvalidNonce (default 3)
  * @param {boolean} [o.allowFullAccessKey] accept a full-access key (default false: the key must be a function-call key
@@ -135,9 +139,10 @@ export function createNearBackend({
   signer,
   accountId,
   gateAccountId,
-  finalTimeoutMs = 60_000,
-  sendTimeoutMs = 20_000,
-  claimBudgetMs = 80_000,
+  finalTimeoutMs = NEAR_TIMEOUTS.finalTimeoutMs,
+  sendTimeoutMs = NEAR_TIMEOUTS.sendTimeoutMs,
+  claimBudgetMs = NEAR_TIMEOUTS.claimBudgetMs,
+  repollTimeoutMs = NEAR_TIMEOUTS.repollTimeoutMs,
   pollMs = 1_000,
   nonceRetries = 3,
   allowFullAccessKey = false,
@@ -310,8 +315,20 @@ export function createNearBackend({
     const hash = await submit({ identity, expiry, attestation, app_public_key }, deadline);
     const t1 = now();
     log({ event: 'claim_sent', tx: hash, identity, submit_ms: t1 - t0 });
+    // A timeout carries the tx once one was sent: a repeat of the claim re-reads it (outcome()).
     const r = await waitFinal(hash, deadline);
     log({ event: 'claim_final', tx: hash, final_ms: now() - t1 }); // BACKLOG C1: where the key release's time goes
+    return parseOutcome(r, hash);
+  }
+
+  /**
+   * Re-read a claim that timed out (504 near_timeout with its tx): the MPC may have answered since. Bounded by
+   * repollTimeoutMs; answers and fails like claim(), and sends nothing.
+   */
+  async function outcome(hash) {
+    if (!config) throw new Error('near backend not initialised');
+    const r = await waitFinal(hash, now() + repollTimeoutMs);
+    log({ event: 'claim_late', tx: hash });
     return parseOutcome(r, hash);
   }
 
@@ -320,6 +337,7 @@ export function createNearBackend({
     init,
     refresh,
     claim,
+    outcome,
     get config() {
       return config;
     },

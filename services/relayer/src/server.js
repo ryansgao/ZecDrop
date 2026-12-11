@@ -8,7 +8,8 @@
 // Replays: gate.claim's arguments are public on NEAR once the first transaction lands, so anyone can re-post a real
 // claim body until it expires. One claim tuple is sent at most once: a repeat shares the first request's outcome
 // (in flight or settled) and counts against no limit. The cached answer is harmless to hand out, because only the holder
-// of the app key's scalar can unmask it.
+// of the app key's scalar can unmask it. A shared outcome that timed out (near_timeout, with its tx) is read again on a
+// repeat (backend.outcome): the MPC may have answered since, and the page's "Try again" re-sends the same body.
 import { createServer } from 'node:http';
 import { isGateIdentity, parseAppKey, verifyAttestation } from './ckd.js';
 import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
@@ -111,7 +112,7 @@ export function createRelayer({
     const earlier = sent.get(key);
     if (earlier) {
       log({ event: 'claim_repeat', identity });
-      return earlier.outcome;
+      return repeat(earlier);
     }
     // Counted only on the first sight of a valid attestation, so neither forged requests nor replays of a real one
     // can burn a victim's quota or the daily cap. The identity is one X account's identity for one card, so this
@@ -148,6 +149,31 @@ export function createRelayer({
       }
       throw e;
     }
+  }
+
+  /**
+   * A repeat shares the first request's outcome. If that was near_timeout with a tx, the transaction may have executed
+   * since (a late MPC answer): re-read it, once for all concurrent repeats. A success, or a final failure, replaces the
+   * cached outcome; another timeout keeps the first error, and the next repeat reads again.
+   */
+  function repeat(entry) {
+    return entry.outcome.catch((e) => {
+      if (e?.code !== 'near_timeout' || !e.extra?.tx || !backend.outcome) throw e;
+      entry.repoll ??= backend.outcome(e.extra.tx).then(
+        (out) => {
+          entry.outcome = Promise.resolve(out);
+          return out;
+        },
+        (err) => {
+          entry.repoll = null;
+          if (err?.code === 'near_timeout') throw e;
+          entry.outcome = Promise.reject(err);
+          entry.outcome.catch(() => {});
+          throw err;
+        },
+      );
+      return entry.repoll;
+    });
   }
 
   async function handler(req, res) {

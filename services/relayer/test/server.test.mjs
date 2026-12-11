@@ -249,6 +249,101 @@ test('a failed claim: with a tx it is kept (no resend); before any tx it is forg
   }
 });
 
+test('a late key: a repeat of a timed-out claim re-reads its tx (once for concurrent repeats) and gets the answer; no second transaction', async () => {
+  const be = fakeBackend(() => {
+    throw new HttpError(504, 'near_timeout', { tx: 'Late' });
+  });
+  const reads = [];
+  let hold = Promise.resolve();
+  let landed = false;
+  be.outcome = async (tx) => {
+    reads.push(tx);
+    await hold;
+    if (landed === 'failed') throw new HttpError(502, 'ckd_failed', { tx });
+    if (!landed) throw new HttpError(504, 'near_timeout', { tx });
+    return { big_y: 'bls12381g1:y', big_c: 'bls12381g1:c', tx };
+  };
+  let repeats = 0;
+  const log = (e) => e.event === 'claim_repeat' && repeats++;
+  const { srv, base: b } = await start({ perIp: { limit: 1000, windowMs: 60_000 }, log }, be);
+  try {
+    const body = claimBody();
+    const timedOut = { status: 504, json: { error: 'near_timeout', tx: 'Late' } };
+    assert.deepEqual(await post(body, b), timedOut);
+    assert.deepEqual(reads, [], 'the first request does not re-read');
+    // Not landed yet: two repeats at once share one re-read, and both get the first error back.
+    let release;
+    hold = new Promise((r) => (release = r));
+    const two = [post(body, b), post(body, b)];
+    while (repeats < 2) await new Promise((r) => setTimeout(r, 5));
+    release();
+    for (const r of await Promise.all(two)) assert.deepEqual(r, timedOut);
+    assert.deepEqual(reads, ['Late']);
+    // The MPC has answered since: the next repeat reads it, and later repeats get the cached answer.
+    landed = true;
+    const ok = { status: 200, json: { big_y: 'bls12381g1:y', big_c: 'bls12381g1:c', tx: 'Late' } };
+    assert.deepEqual(await post(body, b), ok);
+    assert.deepEqual(await post(body, b), ok);
+    assert.deepEqual(reads, ['Late', 'Late']);
+    assert.equal(be.calls.length, 1, 'one transaction for all of it');
+
+    // A re-read that finds the transaction failed on chain keeps that failure (no further reads).
+    const other = claimBody();
+    landed = 'failed';
+    assert.equal((await post(other, b)).json.error, 'near_timeout');
+    assert.equal((await post(other, b)).json.error, 'ckd_failed');
+    assert.equal((await post(other, b)).json.error, 'ckd_failed');
+    assert.equal(reads.length, 3);
+    assert.equal(be.calls.length, 2);
+  } finally {
+    srv.close();
+  }
+});
+
+test('slow-MPC mode of the mock backend (dev): a late answer is near_timeout with the tx, and the repeat gets it once it lands', async () => {
+  let t = clock; // the mock's own clock: its waits advance it, so the test runs in no real time
+  const mk = (delayMs, timeoutMs) => createMockBackend({
+    msk: randomScalar(), gateAccountId: 'zcard-gate-dev.test', attestorPublicKey: attestorPk, attestorMode: 'real', delayMs, timeoutMs,
+    now: () => t,
+    sleep: async (ms) => {
+      t += ms;
+    },
+  });
+  const slow = mk(400, 150);
+  await slow.init();
+  const { srv, base: b } = await start({ perIp: { limit: 1000, windowMs: 60_000 } }, slow);
+  try {
+    const body = claimBody();
+    const first = await post(body, b);
+    assert.equal(first.status, 504);
+    assert.equal(first.json.error, 'near_timeout');
+    assert.match(first.json.tx, /^mock-[0-9a-f]{32}$/);
+    assert.equal(t, clock + 150, 'the relayer waited its bound');
+    // Still on its way (250 ms left, more than the 150 ms bound): the same error again.
+    assert.deepEqual(await post(body, b), first);
+    assert.equal(t, clock + 300);
+    const late = await post(body, b);
+    assert.equal(late.status, 200);
+    assert.equal(late.json.tx, first.json.tx);
+    assert.match(late.json.big_c, /^bls12381g1:/);
+    assert.equal(t, clock + 400, 'answered when it landed');
+  } finally {
+    srv.close();
+  }
+  // A delay under the bound is just a slow answer.
+  t = clock;
+  const slowOk = mk(120, 1000);
+  await slowOk.init();
+  const s2 = await start({ perIp: { limit: 1000, windowMs: 60_000 } }, slowOk);
+  try {
+    assert.equal((await post(claimBody(), s2.base)).status, 200);
+    assert.equal(t, clock + 120);
+  } finally {
+    s2.srv.close();
+  }
+  assert.throws(() => mk(-1, 10), /delayMs/);
+});
+
 test('TRUSTED_PROXY: X-Forwarded-For is used only from the configured proxy', async () => {
   const t = await start({ perIp: { limit: 1, windowMs: 60_000 }, trustedProxies: ['127.0.0.1'] });
   try {

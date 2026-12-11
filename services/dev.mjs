@@ -5,6 +5,9 @@
 //   node services/dev.mjs --selftest   start them, run one mock claim round trip per path over HTTP, exit 0/1
 // Env: ATTESTOR_PORT (8787), KEYSERVICE_PORT (8788), RELAYER_PORT (8789), DEV_HOST (127.0.0.1, loopback only: mock
 // mode), DEV_GATE_ACCOUNT_ID (the mock gate's name, default zcard-gate-dev.test). Ports 0 = free ports.
+// Slow-MPC mode (to see and test the long key wait): DEV_MPC_DELAY_MS (the mock MPC answers this long after a claim,
+// default 0) and DEV_MPC_TIMEOUT_MS (the relayer's wait bound, default 60000: a later answer is a 504 near_timeout, and
+// a repeat of the same claim reads it once it has arrived, as on NEAR).
 // Keys persist in services/{attestor,keyservice,relayer}/.dev-data (gitignored, dev only).
 // Run `npm install` in services/attestor, services/keyservice and services/relayer first.
 import { fileURLToPath } from 'node:url';
@@ -49,6 +52,8 @@ const ckd = createMockBackend({
   network: 't',
   attestorPublicKey: Uint8Array.from(Buffer.from(attestor.pubkey, 'hex')),
   attestorMode: 'mock',
+  delayMs: Number(env.DEV_MPC_DELAY_MS || 0),
+  timeoutMs: Number(env.DEV_MPC_TIMEOUT_MS || 60_000),
   log: log('relayer'),
 });
 await ckd.init();
@@ -71,6 +76,7 @@ console.log(`relayer    (mock NEAR gate + MPC, t)    ${R}   gate ${ckd.config.ga
 console.log(`  POST ${A}/attest   { x_access_token, x_id, salt, network, app_pk }`);
 console.log(`  GET  ${K}/mpk     POST ${K}/release { identity, attestation, app_pk, expiry }`);
 console.log(`  GET  ${R}/config  POST ${R}/claim { identity, expiry, attestation, app_public_key }`);
+if (env.DEV_MPC_DELAY_MS) console.log(`  slow MPC: answers after ${env.DEV_MPC_DELAY_MS} ms, relayer waits ${env.DEV_MPC_TIMEOUT_MS || 60_000} ms`);
 
 if (process.argv.includes('--selftest')) {
   const { x25519 } = await import('./keyservice/node_modules/@noble/curves/ed25519.js');
