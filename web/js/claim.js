@@ -30,6 +30,7 @@ show('dev-banner', config.mode === 'mock');
 const ua = navigator.userAgent;
 if (inXViewer(ua)) {
   show('inapp', true);
+  show('signin-inapp', true);
   if (isIOS(ua) && safariLink(location.href)) {
     $('open-safari').href = safariLink(location.href);
     show('open-safari', true);
@@ -95,7 +96,16 @@ if (state.link) {
   setText('network', NETWORK_NAME[l.network]);
   show('card', true);
   if (oauthError) showClaimError(oauthError);
-  if (oauthDone) finishOAuth(oauthDone).catch(showClaimError);
+  if (oauthDone) {
+    finishOAuth(oauthDone).catch(showClaimError);
+    readSessionInfo().then(showSession);
+  } else if (l.network !== 'm') {
+    // Returning visitor (BACKLOG B2): signed in on this browser before, so the card opens with no tap and no trip to X.
+    readSessionInfo().then((s) => {
+      showSession(s);
+      if (s) return sessionClaim();
+    }).catch(showClaimError);
+  }
 }
 
 function progress(text) {
@@ -469,7 +479,82 @@ async function mockClaim(xId) {
   showClaimError(cannotOpenText(xId));
 }
 
-// ---- real sign-in: X OAuth 2.0 through the attestor (never tested against live X; see README) ----
+// ---- returning visitors: the attestor's own sign-in session (BACKLOG B2; services/attestor/src/session.js) ----
+// After one X sign-in the attestor keeps an HttpOnly cookie "this browser proved X id N" (30 days). The page never
+// sees the cookie; it asks the attestor who is signed in, and for attestations under its one-time app key.
+
+/** { x_id, handle, expires } of this browser's session, or null (none, expired, or the attestor has no sessions). */
+async function readSessionInfo() {
+  try {
+    const s = await postJSON('/api/attestor/session', {});
+    return s.signed_in && normXId(s.x_id) ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+function showSession(s) {
+  if (s) setText('session-name', s.handle ? `@${s.handle} (X account #${s.x_id})` : `X account #${s.x_id}`);
+  show('session', !!s);
+}
+
+async function sessionClaim() {
+  $('signin-btn').disabled = true;
+  show('claim-error', false);
+  progress('You are signed in on this browser. Opening the card…');
+  const kn = await cardKeyNetwork();
+  const app = newAppKey(kn);
+  const list = envelopes();
+  try {
+    let r;
+    try {
+      r = await postJSON('/api/attestor/session/attest', {
+        network: state.link.network, salts: list.map(({ env }) => toHex(envelopeSalt(env))), app_pk: app.pk,
+      });
+    } catch (e) {
+      if (e.status !== 401) throw new Error(oauthErrorText(e.message));
+      showSession(null); // the session ended in the meantime: back to the sign-in button
+      progress('');
+      $('signin-btn').disabled = false;
+      return;
+    }
+    const xId = normXId(r.x_id);
+    if (!xId || !Number.isSafeInteger(r.expiry) || !Array.isArray(r.attestations)) throw new Error('the sign-in checker gave an incomplete answer');
+    await openAttested(xId, r.expiry, list.map((_, i) => r.attestations[i] ?? null), app, kn, true);
+  } finally {
+    app.wipe();
+  }
+}
+
+/**
+ * Open the card with attestations for `xId` (one per envelope, in envelopes() order; null = none). Recipient first, then
+ * the sender's reclaim copy: on NEAR each try is one transaction, so stop at the first that opens.
+ */
+async function openAttested(xId, expiry, atts, app, kn, fromSession = false) {
+  const list = envelopes();
+  for (let i = 0; i < list.length; i++) {
+    const a = atts[i];
+    if (!a?.identity || !a?.attestation) continue;
+    const secret = await openOne(list[i].env, xId, { identity: a.identity, attestation: a.attestation, expiry }, app, kn);
+    if (secret) return unsealed(secret, xId, list[i].role);
+  }
+  showClaimError(cannotOpenText(xId) + (fromSession ? ' If you have another X account, sign out below and sign in with that one.' : ''));
+}
+
+$('signout-btn').addEventListener('click', async () => {
+  $('signout-btn').disabled = true;
+  try {
+    await postJSON('/api/attestor/session/end', {});
+    showSession(null);
+    show('claim-error', false);
+  } catch {
+    flash($('signout-btn'), 'Could not sign out just now. Try again');
+  } finally {
+    $('signout-btn').disabled = false;
+  }
+});
+
+// ---- real sign-in: X OAuth 2.0 through the attestor ----
 
 async function startOAuth() {
   const kn = keyNetwork(state.link.network, config); // throws for a network with no key network (mainnet)
@@ -489,20 +574,12 @@ async function finishOAuth({ stash, params }) {
   if (!xId || !Number.isSafeInteger(expiry)) throw new Error('sign-in returned no X account');
   const kn = await cardKeyNetwork();
   const app = appKeyFromStash(stash, kn);
-  const list = envelopes();
   try {
-    // Recipient first, then the sender's reclaim copy: on NEAR each try is one transaction, so stop at the first that opens.
-    for (let i = 0; i < list.length; i++) {
-      const identity = params.get(`i${i}`);
-      const attestation = params.get(`a${i}`);
-      if (!identity || !attestation) continue;
-      const secret = await openOne(list[i].env, xId, { identity, attestation, expiry }, app, kn);
-      if (secret) return unsealed(secret, xId, list[i].role);
-    }
+    const atts = envelopes().map((_, i) => ({ identity: params.get(`i${i}`), attestation: params.get(`a${i}`) }));
+    await openAttested(xId, expiry, atts, app, kn);
   } finally {
     app.wipe();
   }
-  showClaimError(cannotOpenText(xId));
 }
 
 /** Neither envelope opened with a correct key: another account's card, or (v=2) a link edited after it was made. */

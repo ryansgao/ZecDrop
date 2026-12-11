@@ -118,9 +118,11 @@ async function devCard(body) {
 
 async function proxy(req, res, base, rest) {
   const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
-  // Cookies pass both ways: the attestor binds the OAuth state to the browser with a cookie scoped to the callback path.
+  // Cookies pass both ways: the attestor binds the OAuth state to the browser with a cookie scoped to the callback path,
+  // and keeps its sign-in session in another. Origin and Sec-Fetch-Site pass up: the session routes answer only the
+  // pages' own origin (production forwards them too: the Pages Worker copies the request, Envoy keeps headers).
   const fwd = {};
-  for (const h of ['content-type', 'cookie']) if (req.headers[h]) fwd[h] = req.headers[h];
+  for (const h of ['content-type', 'cookie', 'origin', 'sec-fetch-site']) if (req.headers[h]) fwd[h] = req.headers[h];
   const r = await fetch(base + rest, { method: req.method, headers: fwd, body, redirect: 'manual' });
   const headers = { 'content-type': r.headers.get('content-type') || 'application/octet-stream' };
   const loc = r.headers.get('location');

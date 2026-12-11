@@ -11,6 +11,14 @@
 // The OAuth path never hands the X access token to the browser: the attestor uses it once and revokes it.
 // app_pk: 32-byte X25519 key for network r; 144-byte NEAR CKD key for t and m, checked (points + pairing) before
 // anything is signed or a sign-in is started (src/appkey.js).
+// Returning visitors (BACKLOG B2, src/session.js): a successful sign-in also sets a first-party session cookie
+// (HttpOnly, Secure, SameSite=Strict, host-only, 30 days) saying "this browser proved X id N". Then, same-origin only:
+//   POST /session                                           -> { signed_in, x_id?, handle?, expires? }
+//   POST /session/attest { network, salts: [hex], app_pk }  -> { x_id, expiry, attestations: [{ identity, attestation }] }
+//   POST /session/end                                       -> { signed_in: false }  (clears the cookie)
+// These answer only a request whose Origin is one of the pages' own origins (Sec-Fetch-Site, when sent, must be
+// same-origin) and send no CORS headers: an attestation for the victim's id under an attacker's app key would release
+// the victim's card key, so no other origin — not even a sibling subdomain, which is "same-site" — may obtain one.
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -22,7 +30,8 @@ import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTru
 import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { RateLimiter } from './ratelimit.js';
-import { XAuthError, mockWhoAmI, realWhoAmI } from './x-identity.js';
+import { SESSION_TTL_SEC, mintSession, readSession, sessionKeyFrom } from './session.js';
+import { XAuthError, mockWhoAmI, realMe } from './x-identity.js';
 
 /** Cookie binding an OAuth `state` to the browser that started the sign-in (login-CSRF defence). */
 export const STATE_COOKIE = 'zcard_oauth_state';
@@ -73,6 +82,7 @@ export function createAttestor({
   perIp = DEFAULTS.perIp,
   allowedOrigins = ['*'],
   trustedProxies = [],
+  sessionTtlSec = SESSION_TTL_SEC,
   log = () => {},
 }) {
   if (mode !== 'mock' && mode !== 'real') throw new Error('mode must be mock or real');
@@ -82,9 +92,18 @@ export function createAttestor({
   // Cookie path = the callback's path, so the cookie goes nowhere else; Secure unless the callback is on loopback
   // (plain-http local dev; Safari drops Secure cookies on http://localhost).
   const cbUrl = oauth?.redirectUri ? new URL(oauth.redirectUri) : null;
-  const cookieAttrs = cbUrl
-    ? `Path=${cbUrl.pathname}; HttpOnly; SameSite=Lax${isLoopbackAddress(cbUrl.hostname.replace(/^\[|\]$/g, '')) ? '' : '; Secure'}`
-    : '';
+  const loopbackCb = cbUrl ? isLoopbackAddress(cbUrl.hostname.replace(/^\[|\]$/g, '')) : false;
+  const cookieAttrs = cbUrl ? `Path=${cbUrl.pathname}; HttpOnly; SameSite=Lax${loopbackCb ? '' : '; Secure'}` : '';
+  // Session cookie: __Host- (host-only, Secure, Path=/: a sibling subdomain cannot set or overwrite it) except on a
+  // loopback callback or in mock mode without OAuth, where pages are plain http and Secure cookies are dropped.
+  const sessionSecure = cbUrl ? !loopbackCb : mode === 'real';
+  const SESSION_COOKIE = sessionSecure ? '__Host-zecdrop_session' : 'zecdrop_session';
+  const sessionAttrs = `Path=/; HttpOnly; SameSite=Strict${sessionSecure ? '; Secure' : ''}`;
+  const sessionKey = sessionKeyFrom(signingKey);
+  const nowSec = () => Math.floor(now() / 1000);
+  const sessionCookie = (xId, handle) =>
+    `${SESSION_COOKIE}=${mintSession(sessionKey, { xId, handle, nowSec: nowSec(), ttlSec: sessionTtlSec })}; Max-Age=${sessionTtlSec}; ${sessionAttrs}`;
+  const clearSessionCookie = `${SESSION_COOKIE}=; Max-Age=0; ${sessionAttrs}`;
   const xidLimiter = new RateLimiter({ ...perXId, now });
   const ipLimiter = new RateLimiter({ ...perIp, now });
   const pending = new PendingStore({ now });
@@ -130,7 +149,53 @@ export function createAttestor({
     const appPk = parseAppPk(b.app_pk, network); // after the cheap checks: the pairing check costs ~25 ms
     const [out] = attestFor(provenId, [salt], network, appPk);
     log({ event: 'attest', x_id: provenId, identity: out.identity });
-    return out;
+    return { body: out, cookie: sessionCookie(provenId, '') };
+  }
+
+  /** Session endpoints answer only the pages themselves (see top). Mock mode (loopback only) accepts loopback pages. */
+  function requirePageOrigin(req) {
+    const origin = req.headers.origin;
+    let ok = false;
+    if (typeof origin === 'string' && origin !== 'null') {
+      if (oauth?.returnOrigins?.includes(origin)) ok = true;
+      else if (mode === 'mock') {
+        try {
+          ok = isLoopbackAddress(new URL(origin).hostname.replace(/^\[|\]$/g, '')) || new URL(origin).hostname === 'localhost';
+        } catch {
+          ok = false;
+        }
+      }
+    }
+    const site = req.headers['sec-fetch-site'];
+    if (!ok || (site !== undefined && site !== 'same-origin')) throw new HttpError(403, 'origin_not_allowed');
+  }
+
+  function currentSession(req) {
+    for (const v of readCookies(req, SESSION_COOKIE)) {
+      const s = readSession(sessionKey, v, nowSec());
+      if (s) return s;
+    }
+    return null;
+  }
+
+  async function sessionRoute(path, req) {
+    requirePageOrigin(req);
+    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+    const b = await readJson(req);
+    if (path === '/session/end') return { body: { signed_in: false }, cookie: clearSessionCookie };
+    const s = currentSession(req);
+    if (path === '/session') {
+      return { body: s ? { signed_in: true, x_id: s.xId, handle: s.handle, expires: s.exp } : { signed_in: false } };
+    }
+    // /session/attest
+    if (!s) throw new HttpError(401, 'no_session');
+    const network = parseNetwork(b.network);
+    if (!Array.isArray(b.salts) || b.salts.length < 1 || b.salts.length > 2) throw new HttpError(400, 'bad_salts');
+    const salts = b.salts.map((x) => hexField(x, 16, 'salt'));
+    const appPk = parseAppPk(b.app_pk, network);
+    const outs = attestFor(s.xId, salts, network, appPk);
+    log({ event: 'session_attest', x_id: s.xId, n: outs.length });
+    return { body: { x_id: s.xId, expiry: outs[0].expiry, attestations: outs.map(({ identity, attestation }) => ({ identity, attestation })) } };
   }
 
   function returnTarget(raw) {
@@ -179,7 +244,8 @@ export function createAttestor({
       if (known) return `${known.returnTo}#${new URLSearchParams({ error: 'state_not_bound_to_browser' })}`;
       throw new HttpError(400, 'state_not_bound_to_browser');
     }
-    res.setHeader('set-cookie', `${STATE_COOKIE}=; Max-Age=0; ${cookieAttrs}`);
+    const cookies = [`${STATE_COOKIE}=; Max-Age=0; ${cookieAttrs}`];
+    res.setHeader('set-cookie', cookies);
     const p = pending.take(state);
     if (!p) throw new HttpError(400, 'bad_state');
     const back = (params) => `${p.returnTo}#${new URLSearchParams(params)}`;
@@ -191,7 +257,11 @@ export function createAttestor({
       return back({ error: 'token_exchange_failed' });
     }
     try {
-      const xId = await realWhoAmI({ fetch, base: xApiBase })(token);
+      const me = await realMe({ fetch, base: xApiBase })(token);
+      const xId = me.id;
+      // X proved the id: remember this browser (B2) even if attesting below fails (e.g. rate limited).
+      cookies.push(sessionCookie(xId, me.username));
+      res.setHeader('set-cookie', cookies);
       const outs = attestFor(xId, p.salts, p.network, p.appPk);
       const params = { x_id: xId, expiry: String(outs[0].expiry) };
       outs.forEach((o, i) => Object.assign(params, { [`i${i}`]: o.identity, [`a${i}`]: o.attestation }));
@@ -224,7 +294,14 @@ export function createAttestor({
         if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
         return sendJson(res, 200, await lookup.byHandle(url.searchParams.get('handle')), cors);
       }
-      if (req.method === 'POST' && url.pathname === '/attest') return sendJson(res, 200, await attest(req), cors);
+      if (req.method === 'POST' && url.pathname === '/attest') {
+        const { body, cookie } = await attest(req);
+        return sendJson(res, 200, body, { ...cors, 'set-cookie': cookie });
+      }
+      if (req.method === 'POST' && ['/session', '/session/attest', '/session/end'].includes(url.pathname)) {
+        const { body, cookie } = await sessionRoute(url.pathname, req);
+        return sendJson(res, 200, body, cookie ? { 'set-cookie': cookie } : {}); // no CORS headers: same-origin only
+      }
       if (req.method === 'GET' && url.pathname === '/oauth/start') {
         const { location, cookie } = oauthStart(url, req);
         res.writeHead(302, { location, 'set-cookie': cookie, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });

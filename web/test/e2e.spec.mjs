@@ -137,7 +137,7 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   expect(got.height).toBe(new URL(card.sealed).hash.match(/&h=(\d+)/)[1]);
   expect(got.amount).toBeNull(); // the advisory amount is not authenticated, so it is not copied into the card
   // The NEAR path: one attestation, one relayer claim (the recipient's envelope opened first), no key service.
-  expect(claimCalls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/attest', '/api/near/claim']);
+  expect(claimCalls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/attestor/attest', '/api/near/claim']);
 
   expect(problems).toEqual([]);
   expect(claimProblems).toEqual([]);
@@ -155,15 +155,14 @@ test('an edited amount (the 11 Dec report: &a=10000000) is shown only as the lin
   await signIn(claim, '1234');
   await expect(claim.locator('#claim-error')).toContainText('the link was changed after it was made', { timeout: 30_000 });
   await expect(claim.locator('#opened')).toBeHidden();
-  // Removing the amount is an edit too (other fields: packages/seal link tests).
+  // Removing the amount is an edit too (other fields: packages/seal link tests). This browser is signed in now, so the
+  // next visits open through the session (B2) with no tap: the edit is refused on that path too.
   await claim.goto('about:blank');
   await claim.goto(card.sealed.replace('&a=0.05', ''));
-  await signIn(claim, '1234');
   await expect(claim.locator('#claim-error')).toContainText('the link was changed after it was made', { timeout: 30_000 });
   // The unedited link still opens.
   await claim.goto('about:blank');
   await claim.goto(card.sealed);
-  await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   expect(problems).toEqual([]);
 });
@@ -181,7 +180,7 @@ test('regtest card: sealed with the key service MPK, opened through /api/keyserv
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await claim.locator('#copy-gift').click();
   expect(giftSecret(await clipboard(claim), 'r').hex).toBe(giftSecret(card.backup, 'r').hex);
-  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/keyservice/mpk', '/api/attestor/attest', '/api/keyservice/release']);
+  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/keyservice/mpk', '/api/attestor/attest', '/api/keyservice/release']);
   expect(problems).toEqual([]);
   expect(claimProblems).toEqual([]);
 });
@@ -190,12 +189,12 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   const card = await makeCard(page);
   const claim = await page.context().newPage();
   const problems = guard(claim, baseURL);
-  await claim.goto(card.sealed);
   const calls = apiCalls(claim);
+  await claim.goto(card.sealed);
   await signIn(claim, '9999');
   await expect(claim.locator('#claim-error')).toContainText("X account #9999 can't open this card. Either it was sealed to a different account, or the link was changed", { timeout: 30_000 });
   // Both envelopes were tried through the NEAR path: d is released for 9999's own identities, which open neither.
-  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/attest', '/api/near/claim', '/api/attestor/attest', '/api/near/claim']);
+  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/attestor/attest', '/api/near/claim', '/api/attestor/attest', '/api/near/claim']);
   await expect(claim.locator('#opened')).toBeHidden();
 
   // The sender's reclaim envelope opens for 5678, with the same secret.
@@ -208,6 +207,67 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   expect(problems).toEqual([]);
 });
 
+test('returning visitor (B2): after one sign-in the next card opens with no tap and no trip to X; Not you? Sign out ends it', async ({ page, baseURL }) => {
+  const first = await makeCard(page);
+  const second = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(first.sealed);
+  // First visit: nobody signed in, so the page explains the sign-in and waits for the tap.
+  await expect(claim.locator('#signin-why')).toContainText('ZecDrop reads only your numeric account id, once');
+  await expect(claim.locator('#signin-why')).toContainText('It can never post, read your messages, or follow anyone.');
+  await expect(claim.locator('#signin-inapp')).toBeHidden();
+  await expect(claim.locator('#session')).toBeHidden();
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  // Second card, same browser: opens by itself through the session; no sign-in request, no click.
+  const again = await page.context().newPage();
+  const againProblems = guard(again, baseURL);
+  const calls = apiCalls(again);
+  await again.goto(second.sealed);
+  await expect(again.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(again.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  await expect(again.locator('#session')).toContainText('Signed in as X account #1234 on this browser.');
+  await again.locator('#copy-gift').click();
+  expect(giftSecret(await clipboard(again)).hex).toBe(second.secret);
+  expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/attestor/session/attest', '/api/near/claim']);
+
+  // Sign out: the line goes, and the next visit waits for a sign-in again.
+  await again.locator('#signout-btn').click();
+  await expect(again.locator('#session')).toBeHidden();
+  const third = await page.context().newPage();
+  const thirdCalls = apiCalls(third);
+  await third.goto(first.sealed);
+  await expect(third.locator('#signin-btn')).toBeEnabled();
+  await expect(third.locator('#session')).toBeHidden();
+  await third.waitForTimeout(500);
+  await expect(third.locator('#opened')).toBeHidden();
+  expect(thirdCalls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session']);
+  // The session cookie is HttpOnly: the page itself never sees it.
+  expect(await third.evaluate(() => document.cookie)).toBe('');
+  expect(problems).toEqual([]);
+  expect(againProblems).toEqual([]);
+});
+
+test('returning visitor signed in as another account: the card does not open, and the page offers sign out', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '9999');
+  await expect(claim.locator('#claim-error')).toContainText("X account #9999 can't open this card", { timeout: 30_000 });
+  await claim.reload();
+  await expect(claim.locator('#claim-error')).toContainText('If you have another X account, sign out below and sign in with that one.', { timeout: 30_000 });
+  await expect(claim.locator('#session')).toContainText('X account #9999');
+  await expect(claim.locator('#signin-btn')).toBeEnabled();
+  await expect(claim.locator('#opened')).toBeHidden();
+  // Signing in as the right account from here still works (the mock sign-in replaces the session).
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
 test("X's in-app viewer (iPhone UA) shows the Open in Safari hint, and the claim still works there", async ({ browser, page, baseURL }) => {
   const card = await makeCard(page);
   const ctx = await browser.newContext({ userAgent: IPHONE_X_APP_UA });
@@ -217,6 +277,7 @@ test("X's in-app viewer (iPhone UA) shows the Open in Safari hint, and the claim
   await expect(claim.locator('#inapp')).toBeVisible();
   await expect(claim.locator('#inapp')).toContainText("You're in X's built-in viewer");
   await expect(claim.locator('#open-safari')).toBeVisible();
+  await expect(claim.locator('#signin-inapp')).toContainText('X asks you to sign in once in this window');
   expect(await claim.locator('#open-safari').getAttribute('href')).toBe(`x-safari-${card.sealed}`);
   await claim.locator('#copy-page').click();
   expect(await claim.evaluate(() => navigator.clipboard.readText())).toBe(card.sealed);
@@ -462,7 +523,8 @@ for (const [network, opened] of [['t', ['/api/near/claim']], ['r', ['/api/keyser
     expect(await claim.evaluate(() => sessionStorage.getItem('zcard-claim-pending'))).toBeNull(); // the app key is wiped
     await claim.locator('#copy-gift').click();
     expect(giftSecret(await clipboard(claim), network).hex).toBe(card.secret);
-    expect(calls.filter((p) => p !== '/api/config')).toEqual(opened); // the recipient's i0 opened: one key request
+    expect(calls.filter((p) => p !== '/api/config' && p !== '/api/attestor/session')).toEqual(opened); // the recipient's i0 opened: one key request
+    expect(calls).toContain('/api/attestor/session'); // asked who is signed in, to show the session line (B2)
     expect(problems).toEqual([]);
   });
 }

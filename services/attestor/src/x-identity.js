@@ -20,7 +20,10 @@ export function mockWhoAmI(token) {
   return m[1];
 }
 
-export function realWhoAmI({ fetch = globalThis.fetch, base = X_API_BASE, timeoutMs = 5000 } = {}) {
+/** Like realWhoAmI, but resolves to { id, username } (username as X returned it; display only, never a key). */
+export const realMe = (opts = {}) => realWhoAmI({ ...opts, full: true });
+
+export function realWhoAmI({ fetch = globalThis.fetch, base = X_API_BASE, timeoutMs = 5000, full = false } = {}) {
   return async function whoAmI(token) {
     if (typeof token !== 'string' || token.length < 10 || token.length > 4096 || /\s/.test(token)) {
       throw new XAuthError('bad_token');
@@ -46,6 +49,6 @@ export function realWhoAmI({ fetch = globalThis.fetch, base = X_API_BASE, timeou
     }
     const id = body?.data?.id;
     if (!isXId(id)) throw new XAuthError('x_bad_response', 502);
-    return id;
+    return full ? { id, username: typeof body.data.username === 'string' ? body.data.username : '' } : id;
   };
 }

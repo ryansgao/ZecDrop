@@ -27,8 +27,11 @@ const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const log = (svc) => (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc, ...e }));
 const listen = (srv, port) => new Promise((r) => srv.listen(port, host, () => r(srv.address().port)));
 
+// One browser on loopback signs in as the same few mock ids for the whole e2e run (and returning-visitor sessions add
+// attestations), so the per-id limit is raised here; the production default (20/hour) is tested in services/attestor.
 const attestor = createAttestor({
   mode: 'mock',
+  perXId: { limit: 1000, windowMs: 60 * 60 * 1000 },
   signingKey: loadOrCreateSigningKey(here('./attestor/.dev-data/attestor-key.json')),
   log: log('attestor'),
 });
