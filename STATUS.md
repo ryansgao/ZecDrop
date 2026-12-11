@@ -35,6 +35,23 @@ Test results below: clean-state rerun by an independent verifier on 2026-12-04 a
 | Zcash chain: fund a card, claim it (`tests/regtest`) | works on regtest | Zebra 7.2.0 with NU7: funding tx is v6 and Ironwood-only, claim sweeps it fully shielded, OVK discarded, a second claim fails. Public testnet too (cards funded from a test wallet, `tests/testnet/FUNDER.md`; claims above). Not the Zodl app itself | `tests/regtest/run.sh` (Docker) | all steps pass, 59 checks incl. the browser pass-it-on |
 | Hosting | works (testnet) | Pages: static `dist/` on a CDN at https://zecdrop.ships.sh, which forwards `/api/*` to the API host. API host: `deploy/` (Envoy front + real-mode attestor + NEAR relayer, locked containers; `deploy/README.md`) running on a test server since 2026-12-04, revived by its health timer when a service stops (tested) | live checks above; `docker compose -f deploy/compose.yml config` | all routes answer; config ok |
 
+## Where the wait goes (BACKLOG C1, live testnet, 2026-12-11)
+
+Measured on https://zecdrop.ships.sh with `tests/testnet/sealed-open-live.mjs` (an operator attestation stands in for X's
+sign-in, so the X redirect itself is not timed) and the relayer's own logs.
+
+| Leg | Before C2 | After C2 (deployed baf8ed4) |
+|---|---|---|
+| Attestation (sign-in check) | 1.2-1.6 s | 1.4 s |
+| Claim page load after the sign-in return | 0.3-0.9 s | 0.4-0.6 s |
+| Key release: relayer → NEAR gate → MPC answer | 8.5-9.2 s (submit 1.8-2.5 s, final 5.8-6.7 s) | 6.1-7.1 s (waits for the executed answer, not finality) |
+| Key arrives → card open (unmask, check against the pinned master key, card module) | 0.35-0.6 s | 0.5-0.7 s (module loaded during the release) |
+| Card open → Amount row from the chain (scan) | ~2.0 s | ~2.1 s |
+| **Sign-in return → card open** | **~9-10 s** | **7.2-8.3 s** |
+
+Claiming after that (Send to my address): scan ~2-5 s, prove and broadcast 25-70 s in the browser, then confirmations
+at 25 s a block.
+
 ## What blocks real use
 
 1. **NEAR CKD: sign-off, then mainnet.** Wired and proven on NEAR testnet (`docs/NEAR.md`). Still open: near/mpc maintainers confirm CKD-as-IBE is sound (project rule: no mainnet before); a browser claim through real X sign-in (waits on 2a); locking the gate. ~~Telling the testnet gate the deployed attestor's key~~: done 2026-12-04. ~~The claim page calling the gate instead of the mock key service; the attestor signing the 144-byte app key; who pays NEAR gas~~: done 2026-12-04 (claim page → `/api/near/claim` → relayer, which pays the gas; attestor `appkey.js`).
