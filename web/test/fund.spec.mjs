@@ -63,7 +63,7 @@ async function makeBearer(page, { amount = '0.05', network = null } = {}) {
   await page.locator('#amount').fill(amount);
   await expect(page.locator('#height')).not.toHaveValue('');
   if (network) {
-    await page.locator('details summary').click();
+    await page.locator('details:has(#network) summary').click();
     await page.locator('#network').selectOption(network);
   }
   await page.locator('#make').click();
@@ -219,7 +219,7 @@ test('a card on a network the site does not serve is not watched; a new card rep
   const first = await makeBearer(page);
   await expect.poll(() => page.evaluate(() => window.__engineCalls.length)).toBeGreaterThan(1);
   // A regtest card on this testnet site: nothing to watch it with.
-  await page.locator('details summary').click();
+  await page.locator('details:has(#network) summary').click();
   await page.locator('#network').selectOption('r');
   await page.locator('#make').click();
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'off');
