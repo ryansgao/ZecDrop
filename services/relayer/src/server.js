@@ -120,10 +120,12 @@ export function createRelayer({
     if (!idLimiter.hit(identity)) {
       throw new HttpError(429, 'identity_rate_limited', { retry_after_s: Math.ceil(idLimiter.retryAfterMs(identity) / 1000) });
     }
+    const idWindow = idLimiter.windowStart(identity);
     if (!dayLimiter.hit('all')) {
-      idLimiter.undo(identity); // nothing was sent: the identity's hour is not charged for the site's cap
+      idLimiter.undo(identity, idWindow); // nothing was sent: the identity's hour is not charged for the site's cap
       throw new HttpError(429, 'daily_cap_reached');
     }
+    const dayWindow = dayLimiter.windowStart('all');
 
     const outcome = backend.claim({ identity, expiry, attestation: body.attestation, app_public_key: body.app_public_key });
     sent.set(key, { outcome, expiresMs: expiry * 1000 });
@@ -139,8 +141,8 @@ export function createRelayer({
       // the same-outcome guard, so concurrent repeats sharing this outcome refund the one counted hit once.
       if (!e?.extra?.tx && sent.get(key)?.outcome === outcome) {
         sent.delete(key);
-        idLimiter.undo(identity);
-        dayLimiter.undo('all');
+        idLimiter.undo(identity, idWindow);
+        dayLimiter.undo('all', dayWindow);
       }
       // The gate refused a signature our copy of its key accepted: the key was rotated since we read it. Re-read now,
       // so the next forged-or-stale attestation is refused here, before it costs gas.

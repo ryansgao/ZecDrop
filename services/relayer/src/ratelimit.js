@@ -20,11 +20,17 @@ export class RateLimiter {
     return b.count <= this.limit;
   }
 
-  /** Give back one hit for `key` (a counted request that cost nothing). Never below zero: if the window rolled over
-   *  since the hit, the new bucket may hold no hit of this request, and a refund must not lend a free one. */
-  undo(key) {
+  /** Start of `key`'s current window (read right after `hit`, it names the window that hit was counted in). */
+  windowStart(key) {
+    return this.buckets.get(key)?.start ?? null;
+  }
+
+  /** Give back one hit for `key` (a counted request that cost nothing), only while `start` (windowStart right after
+   *  that hit) is still the current window: once the window has rolled over, the hit is already gone with the old
+   *  window, and taking one from the new window would lend a free hit. */
+  undo(key, start) {
     const b = this.buckets.get(key);
-    if (b && b.count > 0) b.count -= 1;
+    if (b && b.start === start && b.count > 0) b.count -= 1;
   }
 
   /** Milliseconds until `key`'s current window ends (when its count resets), or 0 if it has no live window. */

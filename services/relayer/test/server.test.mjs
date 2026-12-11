@@ -510,3 +510,26 @@ test('a refused daily cap does not charge the identity: it can claim once the ca
     srv.close();
   }
 });
+
+test('a failed claim refunds only into the window it was counted in: after a rollover it lends no free claim', async () => {
+  const hold = [];
+  const done = { big_y: 'bls12381g1:y', big_c: 'bls12381g1:c', tx: 'TxOk' };
+  const be = fakeBackend(() => (hold.length < 2 ? new Promise((ok, fail) => hold.push({ ok, fail })) : done)); // the first two are held
+  const { srv, base: b } = await start({ perIp: { limit: 1000, windowMs: 60_000 }, perIdentity: { limit: 1, windowMs: 60_000 }, dailyCap: 100 }, be);
+  try {
+    const id = identity();
+    const first = post(claimBody({ id }), b); // counted in window 1, still running
+    while (hold.length < 1) await new Promise((r) => setTimeout(r, 5));
+    clock += 61_000; // window 1 ends while the claim is in flight
+    const second = post(claimBody({ id }), b); // counted in window 2: the identity's one claim this window
+    while (hold.length < 2) await new Promise((r) => setTimeout(r, 5));
+    hold[1].ok(done);
+    assert.equal((await second).status, 200);
+    hold[0].fail(new HttpError(502, 'near_unavailable')); // no transaction: refunded, but window 1 is gone
+    assert.equal((await first).json.error, 'near_unavailable');
+    assert.equal((await post(claimBody({ id }), b)).json.error, 'identity_rate_limited', 'window 2 is still used up');
+    assert.equal(be.calls.length, 2);
+  } finally {
+    srv.close();
+  }
+});
