@@ -211,12 +211,19 @@ function warmUp() {
   if (state.link.network !== 'm' && config.lightwalletd !== false) here.engine ??= newEngine();
 }
 
+/** Show or hide "Try again". While it shows it is the one primary button: it is free and the line above names it,
+ *  whereas signing in or opening again costs a new attestation and one more of the card's opens. */
+function showRetry(on) {
+  show('retry-key', on);
+  for (const id of ['signin-btn', 'mock-go', 'session-open']) $(id).classList.toggle('primary', !on);
+}
+
 function showClaimError(e) {
   progress('');
   openStagesEnd(false);
   setText('claim-error', typeof e === 'string' ? e : `Could not open the card: ${errorLine(e)}`);
   show('claim-error', true);
-  show('retry-key', !!state.retry);
+  showRetry(!!state.retry);
   for (const id of ['signin-btn', 'mock-go', 'signout-btn']) $(id).disabled = false;
 }
 
@@ -325,7 +332,7 @@ function dropRetry() {
   clearTimeout(state.retry.timer);
   state.retry.app.wipe();
   state.retry = null;
-  show('retry-key', false);
+  showRetry(false);
   return true;
 }
 
@@ -1262,7 +1269,7 @@ $('retry-key').addEventListener('click', async () => {
   if (now !== r.xId) return retrySessionEnded(now);
   clearTimeout(r.timer);
   state.retry = null; // the run owns the key now; it is kept again only if this try ends the same way
-  show('retry-key', false);
+  showRetry(false);
   show('claim-error', false);
   for (const id of busy) $(id).disabled = true;
   r.run()

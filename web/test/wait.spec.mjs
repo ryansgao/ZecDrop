@@ -108,6 +108,9 @@ test('the connection drops while waiting: said in plain words, the key step fail
   );
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
   await expect(claim.locator('#retry-key')).toBeVisible();
+  // Try again is the one primary button while it shows: signing in again costs a new attestation and an open.
+  await expect(claim.locator('#retry-key')).toHaveClass('primary');
+  for (const id of ['#mock-go', '#signin-btn', '#session-open']) await expect(claim.locator(id)).not.toHaveClass(/primary/);
   // Then the relayer times out on the retry: the same offer, with the timeout's words.
   plan = 'timeout';
   await claim.locator('#retry-key').click();
@@ -120,6 +123,7 @@ test('the connection drops while waiting: said in plain words, the key step fail
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#retry-key')).toBeHidden();
   await expect(claim.locator('#claim-error')).toBeHidden();
+  for (const id of ['#mock-go', '#signin-btn', '#session-open']) await expect(claim.locator(id)).toHaveClass(/primary/);
   expect(bodies).toHaveLength(3);
   expect(new Set(bodies).size).toBe(1); // byte-identical: the same app key and attestation, so the relayer can re-read it
   expect(calls.filter((p) => p === '/api/attestor/attest')).toHaveLength(1); // no new sign-in

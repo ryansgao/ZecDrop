@@ -1414,6 +1414,36 @@ test('money not confirmed yet, or not there yet: the page says to keep it open a
   expect(problems).toEqual([]);
 });
 
+test('a sealed card, money not confirmed yet: pressing again re-checks from this page and never opens the card again (one relayer claim)', async ({ page, baseURL }) => {
+  const card = await makeCard(page, { from: '' }); // no reclaim copy: the open is exactly one relayer claim
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  await claim.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  await claim.route('**/js/engine-worker.js', (route) => route.fulfill({
+    contentType: 'text/javascript',
+    body: `const sum = { balanceZats: 100000, spendableZats: 0, blocksToWait: 3, unsupportedOrchardZats: 0 };
+      self.onmessage = ({ data: m }) => self.postMessage({ id: m.id, result: m.op === 'scan' ? sum : {} });`,
+  }));
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#here-actions')).toBeVisible();
+  for (let press = 1; press <= 2; press++) {
+    await claim.locator('#here-error').evaluate((e) => { e.textContent = ''; });
+    await claim.locator('#pass-start').click();
+    // A sealed card adds why to stay on this page (reopening costs one of the card's few opens an hour).
+    await expect(claim.locator('#here-error')).toHaveText('The money on this card is not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min). ' +
+      'Try again from this page: reloading or reopening the link opens the card again, and a card can be opened only a few times an hour.');
+    await expect(claim.locator('#pass-start')).toBeEnabled();
+  }
+  expect(calls.filter((p) => p === '/api/near/claim')).toEqual(['/api/near/claim']); // the open only: re-checking is free
+  expect(problems).toEqual([]);
+});
+
 test('plain card links: a mainnet card is not claimable here (testnet only); a damaged one is refused', async ({ page, request }) => {
   await page.route('**/api/config', async (route) => {
     const body = await (await route.fetch()).json();
