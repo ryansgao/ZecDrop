@@ -1,0 +1,273 @@
+// Short links (BACKLOG A3/A4, FORMAT-v1 section 2.2, docs/SHORT-LINKS.md): https://<site>/d/<id> stands for one v=2
+// sealed link. The server keeps only the link's public fields (the envelopes, n, h, a, from, p): nothing here can open
+// a card, which still needs the recipient's X sign-in and the key network.
+//   id = base64url(first 12 bytes of SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment)))   16 characters
+// where `fragment` is the link's canonical fragment (keys in the builder's order v, n, h, r, s, a, from, p). The id is
+// the content's own hash, so a stored copy that was changed no longer matches its id and is not served; whatever the
+// server returns, the claim page still opens only what the envelopes' AEAD accepts (A1).
+// GET /d/<id> answers HTML with the link-preview tags X reads (it never runs scripts) and a same-site refresh to
+// /c#<fragment>, where the claim page takes over exactly as for the long link.
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { bls12_381 } from '@noble/curves/bls12-381.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { equalBytes } from '@noble/curves/utils.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { HttpError } from './http.js';
+import { isXId } from './identity.js';
+import { HANDLE_RE, senderProofMessage } from './sender.js';
+
+export const DROP_ID_RE = /^[A-Za-z0-9_-]{16}$/;
+/** Longest fragment stored: a v=2 link with both envelopes, a 15-character `from` and a sender proof is ~680. */
+export const DROP_MAX_LEN = 1024;
+export const DROP_DEFAULTS = Object.freeze({
+  maxEntries: 20_000, // ~16 MB at ~800 bytes a line
+  ttlDays: 365,
+  perIp: { limit: 60, windowMs: 60 * 60 * 1000 },
+  perDay: { limit: 2_000, windowMs: 24 * 60 * 60 * 1000 },
+});
+
+const KEYS = ['v', 'n', 'h', 'r', 's', 'a', 'from', 'p'];
+const NETWORKS = ['t', 'r']; // mainnet sealed cards are refused everywhere (no gate yet)
+const HEIGHT_RE = /^(0|[1-9][0-9]{0,9})$/;
+const AMOUNT_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/;
+const FROM_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ENV_RE = /^[A-Za-z0-9_-]{247}$/; // 185 bytes, base64url without padding
+const PROOF_RE = /^([1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{86})$/;
+const ENVELOPE_VERSION_META = 0x02;
+const G2 = bls12_381.G2.Point;
+
+const bad = () => new HttpError(400, 'bad_link');
+
+/** A v=2 envelope: canonical base64url, 185 bytes, version 2, and U (bytes 17..113) a valid G2 point. */
+function checkEnvelope(s) {
+  if (typeof s !== 'string' || !ENV_RE.test(s)) throw bad();
+  const b = new Uint8Array(Buffer.from(s, 'base64url'));
+  if (b.length !== 185 || Buffer.from(b).toString('base64url') !== s || b[0] !== ENVELOPE_VERSION_META) throw bad();
+  try {
+    const u = b.subarray(17, 113);
+    const p = G2.fromBytes(u);
+    p.assertValidity();
+    if (p.is0() || !equalBytes(p.toBytes(true), u)) throw new Error();
+  } catch {
+    throw bad();
+  }
+}
+
+/**
+ * Parses a sealed link's fragment (with or without '#'), strictly, and returns its canonical form. Only v=2 links
+ * (fields bound into the envelopes) on testnet or regtest, with a well-formed `p` if any: the send page makes exactly
+ * these. Throws HttpError 400 bad_link otherwise.
+ * @returns {{ fragment: string, fields: string, link: Record<string,string> }}  fields = without p (the proof digest's input)
+ */
+export function canonicalDrop(raw) {
+  if (typeof raw !== 'string') throw bad();
+  const frag = raw.replace(/^#/, '');
+  if (frag.length === 0 || frag.length > DROP_MAX_LEN) throw bad();
+  const m = new Map();
+  for (const kv of frag.split('&')) {
+    const i = kv.indexOf('=');
+    if (i <= 0) throw bad();
+    const k = kv.slice(0, i);
+    if (!KEYS.includes(k) || m.has(k)) throw bad();
+    m.set(k, kv.slice(i + 1));
+  }
+  const link = Object.fromEntries(m);
+  if (link.v !== '2' || !NETWORKS.includes(link.n) || !HEIGHT_RE.test(link.h ?? '')) throw bad();
+  checkEnvelope(link.r);
+  if (link.s !== undefined) checkEnvelope(link.s);
+  if (link.a !== undefined && !AMOUNT_RE.test(link.a)) throw bad();
+  if (link.from !== undefined && !FROM_RE.test(link.from)) throw bad();
+  if (link.p !== undefined && !PROOF_RE.test(link.p)) throw bad();
+  const parts = [];
+  for (const k of KEYS.slice(0, -1)) if (link[k] !== undefined) parts.push(`${k}=${link[k]}`);
+  const fields = parts.join('&');
+  return { fragment: link.p !== undefined ? `${fields}&p=${link.p}` : fields, fields, link };
+}
+
+/** The short id of a canonical fragment (see top). */
+export function dropId(fragment) {
+  const h = sha256(concatBytes(utf8ToBytes('zecdrop-drop-v1'), new Uint8Array(1), utf8ToBytes(fragment)));
+  return Buffer.from(h.subarray(0, 12)).toString('base64url');
+}
+
+/**
+ * The sender a drop's preview may name: its proof (FORMAT-v1 section 2.1) verified with this attestor's own key and
+ * mode, on testnet only (regtest has no attestor key on the claim page, so it never shows a checked sender there
+ * either). Returns { xId, handle } or null. Never throws.
+ */
+export function checkedDropSender(drop, publicKey, mode) {
+  try {
+    const { link, fields } = drop;
+    const m = link.p !== undefined ? PROOF_RE.exec(link.p) : null;
+    if (!m || link.n !== 't' || !HANDLE_RE.test(link.from ?? '') || !isXId(m[1])) return null;
+    const iat = Number(m[2]);
+    const sig = new Uint8Array(Buffer.from(m[3], 'base64url'));
+    if (!Number.isSafeInteger(iat) || sig.length !== 64 || Buffer.from(sig).toString('base64url') !== m[3]) return null;
+    const msg = senderProofMessage(m[1], link.from, iat, sha256(utf8ToBytes(fields)), mode);
+    return ed25519.verify(sig, msg, publicKey, { zip215: false }) ? { xId: m[1], handle: link.from } : null;
+  } catch {
+    return null;
+  }
+}
+
+const NETWORK_UNIT = { t: 'testnet ZEC', r: 'regtest ZEC' };
+
+/**
+ * The preview's words. The amount is what the link says (the chain is read only when the card opens), so it is always
+ * "says"; a verified sender proof binds it to the sender's X sign-in, so then it is the sender's statement. With no
+ * verified proof the preview names no sender at all (a link's `from` is just text anyone can write).
+ */
+export function dropPreview(link, sender) {
+  const amount = link.a !== undefined ? `${link.a} ${NETWORK_UNIT[link.n]}` : null;
+  const who = sender ? `@${sender.handle.toLowerCase()}` : null;
+  let title;
+  if (who) title = amount ? `${who} sent you a ZecDrop that says ${amount}` : `${who} sent you a ZecDrop`;
+  else title = amount ? `A ZecDrop: the link says ${amount}` : 'A ZecDrop for one X account';
+  const description = (who
+    ? `${who} (X account #${sender.xId}) was signed in with X when making this link. `
+    : 'The sender is not checked. ') +
+    'Only the X account it was sealed to can open it; the amount is read from the Zcash network when it opens.';
+  return { title, description };
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/** Response headers for the /d pages: no script, style, image or frame of any kind. */
+export const DROP_PAGE_HEADERS = Object.freeze({
+  'content-type': 'text/html; charset=utf-8',
+  'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+  'cache-control': 'no-store',
+});
+
+/** The page at /d/<id>: preview tags for X (Twitterbot reads the HTML it is sent), then a same-site refresh to /c. */
+export function dropPage({ id, drop, sender, origin = null }) {
+  const { title, description } = dropPreview(drop.link, sender);
+  const target = `/c#${drop.fragment}`;
+  const url = origin ? `${origin}/d/${id}` : null;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<meta name="description" content="${esc(description)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="ZecDrop">
+<meta property="og:title" content="${esc(title)}">
+<meta property="og:description" content="${esc(description)}">
+${url ? `<meta property="og:url" content="${esc(url)}">\n` : ''}<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="${esc(title)}">
+<meta name="twitter:description" content="${esc(description)}">
+<meta http-equiv="refresh" content="0; url=${esc(target)}">
+</head>
+<body>
+<p>${esc(title)}.</p>
+<p><a href="${esc(target)}">Open the card</a></p>
+</body>
+</html>
+`;
+}
+
+/** The page for an unknown or expired id: no refresh, and what to do instead. */
+export function dropMissingPage() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZecDrop: link not found</title>
+</head>
+<body>
+<p>This short ZecDrop link is unknown here, or it expired. If the sender also gave you the long link (it starts with
+/c#v=2), that one still opens the card. Otherwise ask the sender to send it again.</p>
+</body>
+</html>
+`;
+}
+
+/**
+ * Write-once store of drops: id -> { fragment, t (created, unix ms) }. In memory, and appended to a JSONL file next to
+ * the attestor key when `path` is given. Bounded: at most `maxEntries` live entries, each kept `ttlDays` from creation.
+ * A line whose id does not match its content, or that does not parse, is dropped on load (and the file rewritten).
+ */
+export class DropStore {
+  constructor({ path = null, maxEntries = DROP_DEFAULTS.maxEntries, ttlDays = DROP_DEFAULTS.ttlDays, now = () => Date.now(), log = () => {} } = {}) {
+    Object.assign(this, { path, maxEntries, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map() });
+    if (path && existsSync(path)) {
+      let dropped = 0;
+      for (const line of readFileSync(path, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        const e = this.#entry(line);
+        if (e) this.map.set(e.id, { fragment: e.fragment, t: e.t });
+        else dropped += 1;
+      }
+      if (dropped) {
+        log({ event: 'drops_dropped_on_load', n: dropped });
+        this.#rewrite();
+      }
+    }
+  }
+
+  /** A stored line, checked: parses, canonical, id = its content's hash, not expired. Else null. */
+  #entry(line) {
+    try {
+      const o = JSON.parse(line);
+      if (!DROP_ID_RE.test(o?.id) || !Number.isSafeInteger(o.t) || this.now() - o.t >= this.ttlMs) return null;
+      const c = canonicalDrop(o.f);
+      return c.fragment === o.f && dropId(c.fragment) === o.id ? { id: o.id, fragment: c.fragment, t: o.t } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #rewrite() {
+    if (!this.path) return;
+    const tmp = `${this.path}.tmp`;
+    const body = [...this.map].map(([id, e]) => JSON.stringify({ id, f: e.fragment, t: e.t }) + '\n').join('');
+    writeFileSync(tmp, body, { mode: 0o600 });
+    renameSync(tmp, this.path);
+  }
+
+  #prune() {
+    const t = this.now();
+    let n = 0;
+    for (const [id, e] of this.map) if (t - e.t >= this.ttlMs) (this.map.delete(id), (n += 1));
+    if (n) this.#rewrite();
+  }
+
+  get size() {
+    return this.map.size;
+  }
+
+  /** The drop for `id`, re-checked against its id; null if unknown, expired or not matching. */
+  get(id) {
+    if (!DROP_ID_RE.test(id ?? '')) return null;
+    const e = this.map.get(id);
+    if (!e || this.now() - e.t >= this.ttlMs) return null;
+    try {
+      const c = canonicalDrop(e.fragment);
+      return dropId(c.fragment) === id ? { ...c, t: e.t } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Stores a canonical drop; the same content again returns its id (created false). 507 store_full when full. */
+  put(drop) {
+    const id = dropId(drop.fragment);
+    const have = this.map.get(id);
+    if (have) {
+      if (have.fragment === drop.fragment) return { id, created: false };
+      throw new HttpError(409, 'drop_id_taken'); // 96-bit collision: never overwrite
+    }
+    if (this.map.size >= this.maxEntries) this.#prune();
+    if (this.map.size >= this.maxEntries) throw new HttpError(507, 'store_full');
+    const e = { fragment: drop.fragment, t: this.now() };
+    if (this.path) appendFileSync(this.path, JSON.stringify({ id, f: e.fragment, t: e.t }) + '\n', { mode: 0o600 });
+    this.map.set(id, e);
+    return { id, created: true };
+  }
+}

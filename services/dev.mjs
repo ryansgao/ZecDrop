@@ -13,6 +13,7 @@
 import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress } from './attestor/src/http.js';
 import { loadOrCreateSigningKey } from './attestor/src/keystore.js';
+import { DropStore } from './attestor/src/drops.js';
 import { createAttestor } from './attestor/src/server.js';
 import { loadOrCreateMsk } from './keyservice/src/msk-store.js';
 import { createKeyService } from './keyservice/src/server.js';
@@ -35,6 +36,9 @@ const listen = (srv, port) => new Promise((r) => srv.listen(port, host, () => r(
 const attestor = createAttestor({
   mode: 'mock',
   perXId: { limit: 1000, windowMs: 60 * 60 * 1000 },
+  // Short links in memory only (a dev run starts empty); every e2e card is written from one address, so its limit is raised.
+  drops: new DropStore(),
+  dropLimits: { perIp: { limit: 1000, windowMs: 60 * 60 * 1000 } },
   signingKey: loadOrCreateSigningKey(here('./attestor/.dev-data/attestor-key.json')),
   log: log('attestor'),
 });

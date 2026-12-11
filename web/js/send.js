@@ -10,7 +10,7 @@
 import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest, senderProofParam } from '/lib/seal.browser.js';
 import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show } from './common.js';
 import {
-  accountName, aboveDust, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
+  accountName, aboveDust, dropId, shortLinkFailText, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
   normHandle, normXId, parseSendFragment, reclaimNeedsConfirm, replyText, sendModeFor, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
 } from './util.js';
 
@@ -19,7 +19,8 @@ const SEND_STASH = 'zecdrop-send-pending';
 const STASHED_FIELDS = ['to', 'amount', 'from', 'height', 'network'];
 
 const config = await loadConfig();
-const state = { card: null, sealed: null, cardModule: null, recipient: null, reclaim: null };
+// sealed: the long link; postLink: what to post (the short link when the site kept one, else the long link).
+const state = { card: null, sealed: null, postLink: null, cardModule: null, recipient: null, reclaim: null };
 // The signed-in sender ({ x_id, handle, expires } from the attestor's session), or null. Only a session with a handle
 // can sign for a link (the proof names the handle); X always gives one, the claim page's mock sign-in does not.
 let sender = null;
@@ -418,6 +419,31 @@ async function showSenderLine(signer, sealed) {
   show('sender-line', true);
 }
 
+const SHORT_WAIT_MS = 5000;
+
+/**
+ * The short link for a sealed link (BACKLOG A3/A4): the site keeps the link's public fields (envelopes and the fields
+ * they bind; nothing that opens the card) under the hash of the fragment, and /d/<id> gives X a preview. The id is
+ * checked here against the page's own hash of the link it made, and the short link must answer on this site (a host
+ * that does not forward /d/ would make it dead). Returns { url } or { error: <code> }; on any failure the long link is
+ * posted instead, which works the same.
+ */
+async function shortLink(sealed) {
+  const fragment = new URL(sealed).hash.slice(1);
+  try {
+    const id = await dropId(fragment);
+    const made = async () => {
+      const j = await postJSON('/api/attestor/drops', { link: fragment });
+      if (j.id !== id || j.path !== `/d/${id}`) return { error: 'mismatch' };
+      const r = await fetch(`/d/${id}`, { method: 'HEAD', cache: 'no-store', redirect: 'manual' });
+      return r.ok ? { url: `${location.origin}/d/${id}` } : { error: 'not_served' };
+    };
+    return await Promise.race([made(), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), SHORT_WAIT_MS))]);
+  } catch (e) {
+    return { error: e?.body?.error || e?.message || 'error' };
+  }
+}
+
 /** "Post to @handle": seal to the recipient's X id (and the sender's, for reclaim), post the sealed link. */
 async function makeSealed() {
   if (!state.recipient) await lookup();
@@ -459,12 +485,23 @@ async function makeSealed() {
   const proof = signer ? await senderProof(signer, linkFields) : undefined;
   if (signer && !proof) return; // the reason is on the page
   const sealed = buildSealedLink({ origin: location.origin, ...linkFields, ...(proof ? { proof } : {}) });
+  const short = await shortLink(sealed);
   state.card = card;
   state.sealed = sealed;
+  state.postLink = short.url ?? sealed;
   showSenderLine(signer, sealed);
 
   $('sealed').value = sealed;
-  $('post').href = composeIntent(replyText(rec.handle, sealed));
+  $('post-link').value = state.postLink;
+  // With a short link the long one is a keepsake under "Long link"; without, it is the link to post, shown above.
+  show('long-link', !!short.url);
+  $('long-link').open = false;
+  setText('short-note', short.url
+    ? 'Short link: X shows a preview card with it. It is kept on this site; the long link below opens the same card without it.'
+    : shortLinkFailText(short.error));
+  $('short-note').classList.toggle('warn-text', !short.url);
+  show('short-note', true);
+  $('post').href = composeIntent(replyText(rec.handle, state.postLink));
   $('post').textContent = rec.handle ? `Post to @${rec.handle}` : 'Post on X';
   setText('address', card.address);
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(amount)));
@@ -515,6 +552,9 @@ $('share-link').addEventListener('click', async () => {
 });
 $('copy-bearer-address').addEventListener('click', async (ev) => {
   if (state.card && (await copyText(state.card.address, 'clip-fallback'))) flash(ev.target, 'Copied address');
+});
+$('copy-post-link').addEventListener('click', async (ev) => {
+  if (state.postLink && (await copyText(state.postLink, 'clip-fallback'))) flash(ev.target, 'Copied');
 });
 $('copy-sealed').addEventListener('click', async (ev) => {
   if (state.sealed && (await copyText(state.sealed, 'clip-fallback'))) flash(ev.target, 'Copied');

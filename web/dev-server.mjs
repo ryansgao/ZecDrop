@@ -13,7 +13,7 @@
 // CONFIRM_POLL_MS (how often the claim page polls for confirmations, default 5000).
 // Routes: /s -> send.html, /c -> claim.html, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
 // /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /api/attestor/*, /api/keyservice/* and
-// /api/near/* (the claim relayer) -> the services, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config,
+// /api/near/* (the claim relayer) -> the services, /d/* (short links) -> the attestor, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config,
 // /api/dev/*.
 // NEAR overrides (dev only): when the relayer is the MOCK backend, its GET /config carries its dev gate and MPK; this
 // server puts them in /api/config as `devNear: { t: { gate, mpk, attestors } }` and answers /js/dev-flag.js with
@@ -129,6 +129,9 @@ async function proxy(req, res, base, rest) {
   const headers = { 'content-type': r.headers.get('content-type') || 'application/octet-stream' };
   const loc = r.headers.get('location');
   if (loc) headers.location = loc;
+  // The short-link pages (/d/<id>) carry their own, stricter CSP: no script at all.
+  const csp = r.headers.get('content-security-policy');
+  if (csp) headers['content-security-policy'] = csp;
   const cookies = r.headers.getSetCookie();
   if (cookies.length) headers['set-cookie'] = cookies;
   send(res, r.status, Buffer.from(await r.arrayBuffer()), headers);
@@ -188,6 +191,8 @@ export function createDevServer({
       const url = new URL(req.url, 'http://x');
       const p = url.pathname;
       if (p.startsWith('/api/attestor/')) return await proxy(req, res, attestorUrl, p.slice('/api/attestor'.length) + url.search);
+      // Short links (BACKLOG A3/A4): the attestor serves /d/<id> itself, as the production edge forwards it.
+      if (p.startsWith('/d/')) return await proxy(req, res, attestorUrl, p + url.search);
       if (p.startsWith('/api/keyservice/')) return await proxy(req, res, keyserviceUrl, p.slice('/api/keyservice'.length) + url.search);
       if (p.startsWith('/api/near/') && relayerUrl) return await proxy(req, res, relayerUrl, p.slice('/api/near'.length) + url.search);
       if (p.startsWith('/api/lightwalletd/') && lightwalletdUrl) return proxyLightwalletd(req, res, lightwalletdUrl, p.slice('/api/lightwalletd'.length));

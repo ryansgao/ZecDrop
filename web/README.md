@@ -30,6 +30,7 @@ CSP header and `/s` → `send.html`, `/c` → `claim.html`) and routes, on the s
 | `/api/near/*` | `services/relayer` (`RELAYER_BACKEND=near`) | opening testnet sealed cards |
 | `/api/lightwalletd/*` | a gRPC-web light-wallet server | "claim it right here" |
 | `/api/keyservice/*` | `services/keyservice` | regtest sealed cards only; not deployed for testnet |
+| `/d/*` | `services/attestor` (its `/d/<id>`, path unchanged) | short links and X's preview card (BACKLOG A3/A4, `docs/SHORT-LINKS.md`); without it the send page still works and posts long links |
 
 **Production `/api/config`**, served as a static file, exactly these fields:
 
@@ -82,6 +83,14 @@ ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and
   sign-in; anything else shows "the link says". The send page's sign-in is a 1-hour sender session that cannot open
   cards (the claim page ignores it and the attestor refuses to attest on it); the send page says so, and says when the
   browser instead holds a 30-day session from opening a card, which can. The real X round trip has not run (test X account suspended).
+- **Short links (BACKLOG A3/A4)**: after sealing, Post mode sends the link's fragment to `/api/attestor/drops` and posts
+  `/d/<id>` when the answer's id equals the page's own hash of the fragment (`util.js` `dropId`) and `HEAD /d/<id>`
+  answers on the site (a host that does not forward `/d/*` would make it dead); the long link stays
+  under "Long link". Store refusing, slow (5 s) or answering another id: the long link is posted and the page says why.
+  `/d/<id>` (served by the attestor, proxied by the dev server) carries X's preview tags and refreshes to `/c#<link>`;
+  the claim page is unchanged. E2E: the preview as X's crawler fetches it (checked sender and "says 0.05", or no
+  sender), the short link opening the same card, a copy rewritten in flight refused after the key release, and the
+  fallbacks.
 - **X account lookup** (`/api/dev/x-user`): a fixed table (1234 @alice, 5678 @bob, 9999 @mallory, a 5-day-old account).
   Production needs a server-side users lookup (one X API read).
 - **Birthday height** (`/api/dev/tip`): a placeholder (3,900,000 or `ZCARD_TIP_HEIGHT`), not read from a node. Nothing

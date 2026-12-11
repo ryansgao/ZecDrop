@@ -12,7 +12,7 @@ import {
   dayText, fromCheckedText, senderCheckedNote, senderFromGate, senderProofMode, sendSignInReturn,
   blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
   sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText, SEALED_STAY,
-  sendSignInErrorText, senderScopeText, shownHandle,
+  sendSignInErrorText, senderScopeText, shownHandle, dropId, shortLinkFailText,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
@@ -1003,4 +1003,14 @@ test('send page sign-in return: #signed_in=1 or #error=…, nothing else', () =>
   assert.deepEqual(sendSignInReturn('#error=x_denied'), { kind: 'error', error: 'x_denied' });
   assert.deepEqual(sendSignInReturn('#signed_in=1&signed_in=1'), { kind: 'error', error: 'malformed' });
   for (const h of ['', '#', '#to=1234&a=0.5&from=5678', '#signed_in=0']) assert.equal(sendSignInReturn(h), null, h);
+});
+
+test('short link id (A3): same bytes as the attestor (services/attestor test/drops.test.mjs vector); failure lines in words', async () => {
+  assert.equal(await dropId('v=2&n=t&h=1&r=x'), 'aqV5YUiJ2MVSa1ec');
+  assert.match(await dropId('v=2&n=t&h=3712345&r=' + 'A'.repeat(247)), /^[A-Za-z0-9_-]{16}$/);
+  assert.equal(shortLinkFailText('drop_daily_limit'), 'No short link this time (the site made its most short links for today). The long link above opens the same card; X shows it without a preview.');
+  assert.match(shortLinkFailText('drop_rate_limited'), /many links in the last hour/);
+  assert.match(shortLinkFailText('not_served'), /did not open on this site/);
+  assert.match(shortLinkFailText('HTTP 502'), /\(the site did not answer\)/);
+  assert.match(shortLinkFailText('__proto__'), /\(the site did not answer\)/);
 });

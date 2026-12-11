@@ -1,7 +1,12 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11) and the sender proof (rev 4, 2026-12-11)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11) and the short link (rev 5, 2026-12-12)
 
 The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
 never needed to open a card.
+
+Rev 5 (2026-12-12) adds the **short link** `https://<our host>/d/<id>` (section 2.2): the site keeps a v=2 link's
+public fields under the hash of its fragment and answers `/d/<id>` with link-preview tags for X and a refresh to the
+long link. Nothing about the long link, the envelopes or the claim page changes; long links keep working. Design and
+measurements: `docs/SHORT-LINKS.md`.
 
 Rev 4 (2026-12-11) adds the optional link key **`p`**, the sender proof (section 2.1): the attestor's Ed25519 signature
 that whoever made the link was signed in with X as the account in `p`, under the handle in `from`, over a hash of every
@@ -115,8 +120,33 @@ signature = Ed25519(attestor key, msg)                                 # mode = 
   beside it, because handles change hands and the number does not.
 - **Length:** `p` is 117 characters for a 19-digit X id (`&p=` makes 120): a typical sealed link with a reclaim copy
   goes from 562 to 682 characters on `https://zecdrop.ships.sh` (amount `0.05`, `from` five characters). In a short
-  path (backlog A3, `/d/<id>`), `p` would be stored with the envelopes and the digest computed over the same canonical
-  key string, so nothing in the proof changes.
+  path (backlog A3, `/d/<id>`, section 2.2), `p` is stored with the envelopes and the digest is computed over the same
+  canonical key string, so nothing in the proof changes.
+
+### 2.2 Short link `/d/<id>` (rev 5)
+
+```
+https://<our host>/d/<id>
+fragment = the long link's fragment in the builder's key order v, n, h, r, s, a, from, p   (buildSealedLink, after '#')
+id       = base64url(SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment))[0..12])    # 16 characters
+```
+
+- **Write:** the send page sends `POST /api/attestor/drops { link: fragment }` (same origin only) and gets
+  `{ id, path: "/d/<id>" }`. It computes `id` itself and uses the short link only if the answer matches; otherwise,
+  or on any error, it posts the long link. The attestor accepts only `v=2` links on `t` or `r`, strictly parsed as in
+  section 2 (plus: each envelope's `U` must be a valid G2 point, and a `p` must be well formed), and stores the
+  canonical fragment. Ids are write-once: the same fragment returns the same id; another fragment under a taken id is
+  refused (409 `drop_id_taken`). Limits and expiry: `docs/SHORT-LINKS.md` ("Growth bound").
+- **Read:** `GET /d/<id>` returns HTML with `og:*` / `twitter:*` tags and `<meta http-equiv="refresh" content="0;
+  url=/c#<fragment>">`, CSP `default-src 'none'`. The server serves a drop only while its stored fragment still hashes
+  to its id. Unknown or expired: 404 with a plain page and no refresh.
+- **Preview words:** the title names the sender (`@handle`, lowercased, with the account number in the description)
+  only when `p` verifies (section 2.1) with the attestor's own key and mode on a `t` link; otherwise no sender. The
+  amount is always worded as what the link says ("says 0.05 testnet ZEC"): `p` binds it to the sender's sign-in, but
+  only the chain says what the card holds.
+- **What the store holds:** only fields a posted long link already shows. It cannot open a card (that needs the key
+  release, which needs the recipient's X sign-in). A changed copy that is served anyway reaches the claim page as the
+  fragment of `/c`, where it fails exactly like an edited long link (section 2, v=2 binding).
 
 ## 3. Envelope (identity-based encryption, Boneh–Franklin style over BLS12-381)
 

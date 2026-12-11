@@ -904,3 +904,29 @@ export function tipBirthday(network, tip, nowMs) {
   const ceiling = c.height + Math.ceil(Math.max(0, nowMs - c.at) / 20000) + TIP_SLACK_BLOCKS;
   return tip <= ceiling ? tip - TIP_BIRTHDAY_MARGIN : null;
 }
+
+// ---- short links (BACKLOG A3/A4, FORMAT-v1 §2.2; services/attestor src/drops.js) ----
+
+/**
+ * The short id the server files a sealed link's fragment under: base64url of the first 12 bytes of
+ * SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment)), 16 characters. The send page computes it itself, so a
+ * short link it hands out points at exactly the link it made. Uses the platform's SHA-256 (WebCrypto).
+ */
+export async function dropId(fragment) {
+  const bytes = new TextEncoder().encode(`zecdrop-drop-v1\0${fragment}`);
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).subarray(0, 12);
+  return btoa(String.fromCharCode(...h)).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+const SHORT_FAILS = {
+  drop_rate_limited: 'this browser made many links in the last hour',
+  drop_daily_limit: 'the site made its most short links for today',
+  store_full: 'the short-link store is full',
+  mismatch: 'the site answered for another link',
+  not_served: 'the short link did not open on this site',
+};
+/** Why there is no short link, then that the long link works the same (it never needs this site's store). */
+export function shortLinkFailText(code) {
+  const why = Object.hasOwn(SHORT_FAILS, code) ? SHORT_FAILS[code] : 'the site did not answer';
+  return `No short link this time (${why}). The long link above opens the same card; X shows it without a preview.`;
+}

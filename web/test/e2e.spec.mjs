@@ -59,17 +59,18 @@ async function makeCard(page, { to = '1234', amount = '0.05', from = '5678', net
   await expect(page.locator('#to')).toHaveValue(to);
   await expect(page.locator('#height')).not.toHaveValue('');
   if (network) {
-    await page.locator('details summary').click();
+    await page.locator('details:has(#network) summary').click();
     await page.locator('#network').selectOption(network);
   }
   if (from) await page.locator('#from-confirm').check();
   await page.locator('#make').click();
   await waitMade(page);
   const sealed = await page.locator('#sealed').inputValue();
+  const posted = await page.locator('#post-link').inputValue();
   const address = (await page.locator('#address').textContent()).trim();
   await page.locator('#copy-backup').click();
   const backup = await clipboard(page);
-  return { sealed, address, backup, secret: giftSecret(backup, network || 't').hex };
+  return { sealed, posted, address, backup, secret: giftSecret(backup, network || 't').hex };
 }
 
 /** Records the paths of every /api/ request a page (or context) makes. */
@@ -109,7 +110,9 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   expect(card.sealed).toMatch(new RegExp(`^${baseURL}/c#v=2&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}&s=[A-Za-z0-9_-]{247}&a=0\\.05&from=bob$`));
   const post = new URL(await page.locator('#post').getAttribute('href'));
   expect(post.origin + post.pathname).toBe('https://x.com/intent/tweet');
-  expect(post.searchParams.get('text')).toBe(`@alice I sent you some ZEC (private Zcash). Only your X account can claim it: ${card.sealed}`);
+  // What is posted is the short link (BACKLOG A3); the long one stays under "Long link".
+  expect(card.posted).toMatch(new RegExp(`^${baseURL}/d/[A-Za-z0-9_-]{16}$`));
+  expect(post.searchParams.get('text')).toBe(`@alice I sent you some ZEC (private Zcash). Only your X account can claim it: ${card.posted}`);
   await expect(page.locator('#post')).toHaveText('Post to @alice');
   await page.locator('#copy-address').click();
   expect(await clipboard(page)).toBe(card.address);
@@ -495,7 +498,7 @@ test('signed-in sender (A2): the link carries a sender proof, and the claim page
   expect(sealed).toMatch(new RegExp(`^${baseURL}/c#v=2&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}&s=[A-Za-z0-9_-]{247}&a=0\\.05&from=bob&p=5678\\.\\d{10}\\.[A-Za-z0-9_-]{86}$`));
   await expect(page.locator('#sender-line')).toHaveText('The claim page shows this card as sent by @bob, checked with X.');
   const post = new URL(await page.locator('#post').getAttribute('href'));
-  expect(post.searchParams.get('text')).toContain(sealed);
+  expect(post.searchParams.get('text')).toContain(await page.locator('#post-link').inputValue());
 
   // The recipient's own browser: nobody signed in there.
   const ctx = await browser.newContext();
@@ -918,17 +921,25 @@ async function oauthReturnFor(page, frag, xId) {
     const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
     const link = seal.parseSealedLink(`#${frag}`);
     const app = seal.ckdAppKey();
-    const params = new URLSearchParams({ x_id: xId });
     const envs = [link.recipient, link.sender].filter(Boolean);
-    for (let i = 0; i < envs.length; i++) {
-      const r = await fetch('/api/attestor/attest', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ x_access_token: `mock:${xId}`, x_id: xId, salt: hex(seal.envelopeSalt(envs[i])), network: link.network, app_pk: app.appPkHex }),
-      });
-      const att = await r.json();
-      if (i === 0) params.set('expiry', String(att.expiry));
-      params.set(`i${i}`, att.identity);
-      params.set(`a${i}`, att.attestation);
+    let params;
+    // The real callback signs every salt with one expiry. Two mock /attest calls can straddle a second and get two
+    // (the sender envelope's then fails as bad_attestation), so ask again until they agree.
+    for (let tries = 0; tries < 3; tries++) {
+      params = new URLSearchParams({ x_id: xId });
+      const expiries = new Set();
+      for (let i = 0; i < envs.length; i++) {
+        const r = await fetch('/api/attestor/attest', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ x_access_token: `mock:${xId}`, x_id: xId, salt: hex(seal.envelopeSalt(envs[i])), network: link.network, app_pk: app.appPkHex }),
+        });
+        const att = await r.json();
+        expiries.add(att.expiry);
+        if (i === 0) params.set('expiry', String(att.expiry));
+        params.set(`i${i}`, att.identity);
+        params.set(`a${i}`, att.attestation);
+      }
+      if (expiries.size === 1) break;
     }
     sessionStorage.setItem('zcard-claim-pending', JSON.stringify({ frag, kind: 'ckd', a: app.aHex, pk: app.appPkHex }));
     return params.toString();
@@ -1243,7 +1254,7 @@ test('Send by message (default): card made in the browser, plain gift.zodl.com l
   expect(await page.locator('#share-link').isVisible()).toBe(await page.evaluate(() => typeof navigator.share === 'function'));
 
   // Regtest: the key's HRP follows the network.
-  await page.locator('details summary').click();
+  await page.locator('details:has(#network) summary').click();
   await page.locator('#network').selectOption('r');
   await page.locator('#make').click();
   await waitMade(page, '#bearer-result');
@@ -2060,5 +2071,119 @@ test('the real engine against a server that is down (502, gRPC unavailable) or s
   await expect(page.locator('#send-go')).toBeEnabled({ timeout: 15_000 });
   await expect(err).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
   expect(latest.length).toBeGreaterThan(before);
+  expect(problems).toEqual([]);
+});
+
+// ---- short links and the X preview (BACKLOG A3/A4) ----
+
+/** The link-preview tags of a /d page, as X's crawler fetches it (no script runs; it reads the HTML it is sent). */
+async function previewTags(request, url) {
+  const r = await request.get(url, { headers: { 'user-agent': 'Twitterbot/1.0' }, maxRedirects: 0 });
+  expect(r.status()).toBe(200);
+  expect(r.headers()['content-security-policy']).toMatch(/^default-src 'none';/);
+  const html = await r.text();
+  expect(html).not.toMatch(/<script/i);
+  const tag = (k) => /content="([^"]*)"/.exec(html.match(new RegExp(`<meta (?:property|name)="${k}"[^>]*>`))?.[0] ?? '')?.[1] ?? null;
+  return { title: tag('og:title'), twitterTitle: tag('twitter:title'), card: tag('twitter:card'), description: tag('og:description') };
+}
+
+test('short link (A3/A4): the post carries /d/<id>; X\'s crawler sees "@bob … says 0.05"; the short link opens the same card', async ({ browser, page, baseURL, request }) => {
+  const problems = guard(page, baseURL);
+  await page.goto('/s#to=1234&a=0.05');
+  await senderSignIn(page);
+  await page.locator('#make').click();
+  await waitMade(page);
+  const long = await page.locator('#sealed').inputValue();
+  const short = await page.locator('#post-link').inputValue();
+  // The id is the hash of the link the page made (the server's answer is checked against it).
+  const id = await page.evaluate(async (frag) => (await import('/js/util.js')).dropId(frag), new URL(long).hash.slice(1));
+  expect(short).toBe(`${baseURL}/d/${id}`);
+  expect(short.length).toBeLessThan(60);
+  expect(long.length).toBeGreaterThan(600);
+  await expect(page.locator('#short-note')).toContainText('X shows a preview card with it');
+  await expect(page.locator('#long-link')).toBeVisible();
+  expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toContain(short);
+  await page.locator('#copy-post-link').click();
+  expect(await clipboard(page)).toBe(short);
+
+  // The preview: sender named because its proof verifies on the server; the amount is the link's word.
+  const tags = await previewTags(request, short);
+  expect(tags).toMatchObject({ card: 'summary', title: '@bob sent you a ZecDrop that says 0.05 testnet ZEC', twitterTitle: '@bob sent you a ZecDrop that says 0.05 testnet ZEC' });
+  expect(tags.description).toContain('@bob (X account #5678) was signed in with X when making this link.');
+
+  // The recipient taps the short link: the page hands over to the claim page with the full link, which works as ever.
+  const ctx = await browser.newContext();
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  const claim = await ctx.newPage();
+  const claimProblems = guard(claim, baseURL);
+  await claim.goto(short);
+  await claim.waitForURL((u) => u.pathname === '/c');
+  expect(claim.url()).toBe(long);
+  await expect(claim.locator('#from')).toHaveText('@bob — checked with X');
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  // A link made without signing in: the preview names nobody.
+  await page.locator('#sender-signout').click();
+  await expect(page.locator('#sender-signin')).toBeVisible();
+  await page.locator('#from').fill('');
+  await page.locator('#make').click();
+  await waitMade(page);
+  const unsigned = await previewTags(request, await page.locator('#post-link').inputValue());
+  expect(unsigned.title).toBe('A ZecDrop: the link says 0.05 testnet ZEC');
+  expect(unsigned.description).toMatch(/^The sender is not checked\./);
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
+  await ctx.close();
+});
+
+test('short link whose server copy was changed (a=0.05 -> 10000000): shown only as "the link says", and the card refuses to open (A1)', async ({ page, baseURL }) => {
+  const card = await makeCard(page, { from: '' }); // no reclaim copy: one relayer claim
+  expect(card.posted).toMatch(/\/d\/[A-Za-z0-9_-]{16}$/);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  // The server (or whoever can write its store) hands out an edited copy of the fields.
+  await claim.route('**/d/*', async (route) => {
+    const r = await route.fetch();
+    const body = (await r.text()).replaceAll('a=0.05', 'a=10000000');
+    expect(body).toContain('a=10000000');
+    await route.fulfill({ response: r, body });
+  });
+  await claim.goto(card.posted);
+  await claim.waitForURL((u) => u.pathname === '/c');
+  await expect(claim.locator('#amount-note')).toHaveText('the link says 10000000 ZEC; the real amount shows once the card opens');
+  await signIn(claim, '1234');
+  await expect(claim.locator('#claim-error')).toContainText('the link was changed after it was made', { timeout: 30_000 });
+  await expect(claim.locator('#opened')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+test('short-link store refusing or down: the send page posts the long link and says why; old long links still open on /c', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/attestor/drops', (route) => route.fulfill({ status: 507, contentType: 'application/json', body: '{"error":"store_full"}' }));
+  const card = await makeCard(page, { from: '' });
+  expect(card.posted).toBe(card.sealed);
+  await expect(page.locator('#short-note')).toHaveText('No short link this time (the short-link store is full). The long link above opens the same card; X shows it without a preview.');
+  await expect(page.locator('#long-link')).toBeHidden();
+  expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toContain(card.sealed);
+  // A server that answers with another id than the page's own hash of the link is not trusted either.
+  await page.unroute('**/api/attestor/drops');
+  await page.route('**/api/attestor/drops', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"AAAAAAAAAAAAAAAA","path":"/d/AAAAAAAAAAAAAAAA"}' }));
+  await page.locator('#make').click();
+  await waitMade(page);
+  expect(await page.locator('#post-link').inputValue()).toBe(await page.locator('#sealed').inputValue());
+  await expect(page.locator('#short-note')).toContainText('No short link this time (the site answered for another link).');
+  // Stored, but the site does not serve /d/ (a host without the forward): a dead short link is never posted.
+  await page.unroute('**/api/attestor/drops');
+  await page.route('**/d/*', (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' }));
+  await page.locator('#make').click();
+  await waitMade(page);
+  expect(await page.locator('#post-link').inputValue()).toBe(await page.locator('#sealed').inputValue());
+  await expect(page.locator('#short-note')).toContainText('No short link this time (the short link did not open on this site).');
+  await page.unroute('**/d/*');
+  // An unknown short id is a plain page with what to do, not a redirect.
+  const r = await page.request.get('/d/AAAAAAAAAAAAAAAA');
+  expect(r.status()).toBe(404);
+  expect(await r.text()).toContain('the long link (it starts with');
   expect(problems).toEqual([]);
 });

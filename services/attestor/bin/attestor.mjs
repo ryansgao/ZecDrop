@@ -7,10 +7,14 @@
 //      Handle lookup (enables GET /lookup?handle=): X_BEARER_TOKEN (the product's own X app, app-only), X_LOOKUP_CAP_USD (default 2/month)
 //      OAuth (enables /oauth/*; the only way to attest in real mode): X_CLIENT_ID, X_CLIENT_SECRET (confidential
 //      clients only), OAUTH_REDIRECT_URI (must match the X app's registered callback), OAUTH_RETURN_ORIGINS (comma list)
+//      Short links (POST /drops, GET /d/<id>; src/drops.js): PUBLIC_ORIGIN (the pages' origin, for the preview's og:url and
+//      the same-origin check; default the first OAUTH_RETURN_ORIGINS), DROPS_MAX (20000), DROPS_TTL_DAYS (365). The store
+//      is drops.jsonl next to the key (the same persistent volume).
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress, parseTrustedProxies } from '../src/http.js';
 import { loadOrCreateSigningKey } from '../src/keystore.js';
+import { DropStore } from '../src/drops.js';
 import { SessionCutoffs } from '../src/session.js';
 import { createAttestor } from '../src/server.js';
 import { createLookup } from '../src/lookup.js';
@@ -55,6 +59,12 @@ const a = createAttestor({
   // Sign-out cutoffs live next to the key (the same persistent volume), so a restart does not revive ended sessions.
   sessionCutoffs: new SessionCutoffs({ path: join(dirname(keyPath), 'session-cutoffs.json') }),
   allowedOrigins: (env.ALLOWED_ORIGINS || '*').split(','),
+  drops: new DropStore({
+    path: join(dirname(keyPath), 'drops.jsonl'),
+    ...(env.DROPS_MAX ? { maxEntries: Number(env.DROPS_MAX) } : {}),
+    ...(env.DROPS_TTL_DAYS ? { ttlDays: Number(env.DROPS_TTL_DAYS) } : {}),
+  }),
+  publicOrigin: env.PUBLIC_ORIGIN || null,
   log: (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'attestor', ...e })),
 });
 const srv = a.server();

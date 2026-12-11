@@ -94,10 +94,17 @@
     <p id="sender-line" class="small" hidden></p>
 
     <h2>1. Post it</h2>
-    <p class="small">Post first, then fund: the public post carries your sealed reclaim copy, so funded money can't be stranded if this page is closed.</p>
+    <p class="small">Post first, then fund: the post leads to your sealed reclaim copy, so funded money can't be stranded if this page is closed.</p>
     <a id="post" class="button primary" target="_blank" rel="noopener noreferrer">Post to X</a>
-    <button id="copy-sealed" type="button">Copy sealed link</button>
-    <textarea id="sealed" readonly rows="4" spellcheck="false"></textarea>
+    <button id="copy-post-link" type="button">Copy link</button>
+    <input id="post-link" readonly spellcheck="false">
+    <p id="short-note" class="small" hidden></p>
+    <details id="long-link">
+      <summary>Long link</summary>
+      <p class="small">Opens the same card without this site's short-link store. Keep it if you want a copy that does not depend on this site.</p>
+      <button id="copy-sealed" type="button">Copy long link</button>
+      <textarea id="sealed" readonly rows="4" spellcheck="false"></textarea>
+    </details>
 
     <h2>2. Fund it from Zodl</h2>
     <p>Send <b id="fund-amount" class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address: Zodl → Send → Paste.</p>

@@ -1,13 +1,13 @@
 # deploy/ — the ZecDrop API host (testnet)
 
 Three containers behind one loopback port. The static pages (`web/`, `npm run build`) are served elsewhere at
-`PUBLIC_ORIGIN`; that host forwards `/api/*` to `127.0.0.1:8820` here (a tunnel publishes the port; `/health` is reached on the tunnel's own hostname), so the pages stay same-origin
+`PUBLIC_ORIGIN`; that host forwards `/api/*` and `/d/*` (short links, BACKLOG A3/A4) to `127.0.0.1:8820` here (a tunnel publishes the port; `/health` is reached on the tunnel's own hostname), so the pages stay same-origin
 (`connect-src 'self'`).
 
 | Service | Image | Serves | State |
 |---|---|---|---|
-| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods), `/api/attestor/*`, `/api/near/*`, `/health`; anything else 404 | none |
-| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only | Ed25519 key in the `attestor-data` volume, created on first start |
+| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged), `/health`; anything else 404 | none |
+| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only. Also the short-link store: `POST /api/attestor/drops`, `GET /d/<id>` (`docs/SHORT-LINKS.md`) | Ed25519 key in the `attestor-data` volume, created on first start; short links in `drops.jsonl` in the same volume (public sealed fields only, bounded: `DROPS_MAX`, `DROPS_TTL_DAYS`) |
 | `relayer` | `Dockerfile.service`, `SERVICE=relayer` | `POST /claim` → `gate.claim` on NEAR testnet (`zcard-gate-fd10ef.testnet`), pays the gas | none; reads its NEAR key from `secrets/relayer-key.json` |
 
 All three run read-only, with no capabilities, as a non-root user. They share the `api` network (`172.30.82.0/24`):
@@ -26,6 +26,8 @@ Envoy has the fixed address `172.30.82.10`, and the services read `X-Forwarded-F
 | `X_CLIENT_SECRET` | no | only for a confidential X client |
 | `X_BEARER_TOKEN` | no | enables `/api/attestor/lookup?handle=` (app-only token) |
 | `RELAYER_ACCOUNT_ID` | yes | the NEAR account that signs claims and pays gas, e.g. `zcard-claim-fd10ef.testnet` |
+| `DROPS_MAX` | no | short links kept at most, default 20000 (~16 MB) |
+| `DROPS_TTL_DAYS` | no | days a short link lives, default 365 (the long link works after) |
 | `RELAYER_DAILY_CAP` | no | claims per 24 h, default 300 |
 | `NEAR_RPC_URL` | no | comma list, default FastNEAR then dRPC (testnet) |
 
@@ -59,7 +61,10 @@ Run from the repo root.
 `docker compose -f deploy/compose.yml -p zecdrop up -d --build && docker compose -f deploy/compose.yml -p zecdrop up -d
 --force-recreate --no-deps front` rebuilds from the working tree. The second command is needed: `envoy.yaml` is a
 mounted file, so a change to it alone does not make Compose recreate the front, and Envoy keeps serving the old routes
-(seen 2026-12-11; recreating costs about a second of downtime). Limits in the
+(seen 2026-12-11; recreating costs about a second of downtime).
+The pages host must forward `/d/*` to this host as it does `/api/*` (since BACKLOG A3/A4); without that, short links
+404 at the pages host; the send page checks that its new short link answers before posting it, so it then falls back
+to long links (and says so) instead of posting dead ones. Limits in the
 attestor and relayer are in memory and reset on restart. The light-wallet routes have two buckets per method in
 `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a request
 without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their own

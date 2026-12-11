@@ -22,6 +22,9 @@
 //   POST /session/sender { card_hash }                      -> { x_id, handle, iat, signature }  (BACKLOG A2, src/sender.js:
 //                                                              "this card was made by a browser signed in as @handle")
 //   POST /session/mock { x_access_token: "mock:<id>", handle } -> { signed_in, x_id, handle, expires, sender_only }  MOCK MODE ONLY
+// Short links (BACKLOG A3/A4, src/drops.js), when a drop store is configured:
+//   POST /drops { link: <v=2 sealed link fragment> }       -> { id, path: "/d/<id>" }   (same-origin only, like /session*)
+//   GET  /d/<id>                                            -> HTML: link-preview tags + a same-site refresh to /c#<link>
 // A sender signs in on the send page without a card: GET /oauth/start?return_to=&signin=1 -> X -> return_to#signed_in=1
 // (no attestation). That sign-in sets a SENDER session (src/session.js): 1 hour, sender proofs only, refused by
 // /session/attest, so it can never open a card (the sender's reclaim copies included) on the device it was made on. These answer only a request whose Origin is one of the pages' own origins (Sec-Fetch-Site, when sent, must be
@@ -37,6 +40,7 @@ import { signAttestation } from './attestation.js';
 import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
 import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
+import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropMissingPage, dropPage } from './drops.js';
 import { RateLimiter } from './ratelimit.js';
 import { signSenderProof } from './sender.js';
 import { SENDER_SESSION_TTL_SEC, SESSION_TTL_SEC, SessionCutoffs, cleanHandle, mintSession, readSession, sessionKeyFrom } from './session.js';
@@ -100,12 +104,16 @@ export function createAttestor({
   sessionTtlSec = SESSION_TTL_SEC,
   senderSessionTtlSec = SENDER_SESSION_TTL_SEC,
   sessionCutoffs = null,
+  drops = null,
+  dropLimits = {},
+  publicOrigin = null,
   log = () => {},
 }) {
   if (mode !== 'mock' && mode !== 'real') throw new Error('mode must be mock or real');
   const proxies = parseTrustedProxies(trustedProxies);
   const ipOf = (req) => clientIp(req, proxies);
-  const pubkey = bytesToHex(ed25519.getPublicKey(signingKey));
+  const publicKey = ed25519.getPublicKey(signingKey);
+  const pubkey = bytesToHex(publicKey);
   // Cookie path = the callback's path, so the cookie goes nowhere else; Secure unless the callback is on loopback
   // (plain-http local dev; Safari drops Secure cookies on http://localhost).
   const cbUrl = oauth?.redirectUri ? new URL(oauth.redirectUri) : null;
@@ -127,6 +135,10 @@ export function createAttestor({
   const xidLimiter = new RateLimiter({ ...perXId, now });
   const ipLimiter = new RateLimiter({ ...perIp, now });
   const pending = new PendingStore({ now });
+  // Short-link writes: per visitor, and for the whole site per day (the store's own cap bounds what is kept).
+  const dropIpLimiter = new RateLimiter({ ...(dropLimits.perIp ?? DROP_DEFAULTS.perIp), now });
+  const dropDayLimiter = new RateLimiter({ ...(dropLimits.perDay ?? DROP_DEFAULTS.perDay), now });
+  const pageOrigin = publicOrigin ?? oauth?.returnOrigins?.[0] ?? null;
 
   function parseNetwork(n) {
     if (!NETWORKS.includes(n)) throw new HttpError(400, 'bad_network');
@@ -178,7 +190,7 @@ export function createAttestor({
     const origin = req.headers.origin;
     let ok = false;
     if (typeof origin === 'string' && origin !== 'null') {
-      if (oauth?.returnOrigins?.includes(origin)) ok = true;
+      if (oauth?.returnOrigins?.includes(origin) || origin === publicOrigin) ok = true;
       else if (mode === 'mock') {
         try {
           ok = isLoopbackAddress(new URL(origin).hostname.replace(/^\[|\]$/g, '')) || new URL(origin).hostname === 'localhost';
@@ -261,6 +273,31 @@ export function createAttestor({
     const outs = attestFor(s.xId, salts, network, appPk);
     log({ event: 'session_attest', x_id: s.xId, n: outs.length });
     return { body: { x_id: s.xId, expiry: outs[0].expiry, attestations: outs.map(({ identity, attestation }) => ({ identity, attestation })) } };
+  }
+
+  /** POST /drops: keep a sealed link's public fields under its short id (src/drops.js). */
+  async function putDrop(req) {
+    requirePageOrigin(req);
+    const ip = ipOf(req);
+    if (!ipLimiter.hit(ip) || !dropIpLimiter.hit(ip)) throw new HttpError(429, 'drop_rate_limited');
+    if (!dropDayLimiter.hit('site')) throw new HttpError(429, 'drop_daily_limit');
+    const b = await readJson(req);
+    const { id, created } = drops.put(canonicalDrop(b.link));
+    if (created) log({ event: 'drop_put', id, n: drops.size });
+    return { id, path: `/d/${id}` };
+  }
+
+  /** GET /d/<id>: the preview page, or a plain "not found" page (never a JSON body: people and X's crawler land here). */
+  function dropRoute(id, req, res) {
+    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+    const drop = drops.get(id);
+    if (!drop) {
+      res.writeHead(404, DROP_PAGE_HEADERS);
+      return res.end(dropMissingPage());
+    }
+    const sender = checkedDropSender(drop, publicKey, mode);
+    res.writeHead(200, DROP_PAGE_HEADERS);
+    return res.end(dropPage({ id, drop, sender, origin: pageOrigin }));
   }
 
   function returnTarget(raw) {
@@ -401,6 +438,8 @@ export function createAttestor({
         const { body, cookie } = await sessionRoute(url.pathname, req);
         return sendJson(res, 200, body, cookie ? { 'set-cookie': cookie } : {}); // no CORS headers: same-origin only
       }
+      if (drops && req.method === 'POST' && url.pathname === '/drops') return sendJson(res, 200, await putDrop(req));
+      if (drops && (req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/d/')) return dropRoute(url.pathname.slice(3), req, res);
       if (req.method === 'GET' && url.pathname === '/oauth/start') {
         const { location, cookie } = oauthStart(url, req);
         res.writeHead(302, { location, ...(cookie ? { 'set-cookie': cookie } : {}), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });

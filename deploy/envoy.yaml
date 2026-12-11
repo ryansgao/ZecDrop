@@ -3,6 +3,7 @@
 #   /api/lightwalletd/<allowed rpc> -> gRPC-web, translated to gRPC over TLS to a public testnet light-wallet server
 #   /api/attestor/*                 -> attestor (X sign-in -> signed attestation)
 #   /api/near/*                     -> relayer (sends the NEAR gate claim, pays its gas)
+#   /d/<id>                         -> attestor (short link: preview tags + refresh to /c; written via /api/attestor/drops)
 #   /health                         -> 200 (the server's health timer)
 # Anything else is 404. Only the six light-wallet methods the claim engine uses are forwarded.
 static_resources:
@@ -91,6 +92,10 @@ static_resources:
                           typed_per_filter_config: *lwd_limit
                         - match: { prefix: "/api/attestor/" }
                           route: { cluster: attestor, prefix_rewrite: "/", timeout: 30s }
+                        - match: { prefix: "/d/" }
+                          # Short links (BACKLOG A3/A4): the attestor answers /d/<id> itself (preview tags for X, then a
+                          # same-site refresh to /c#<link>). The pages host forwards /d/* here like /api/*.
+                          route: { cluster: attestor, timeout: 10s }
                         - match: { prefix: "/api/near/" }
                           # 90 s stays above the relayer's own 80 s claim budget (near-backend.js claimBudgetMs), so a
                           # slow claim ends with the relayer's near_timeout, not this proxy's bodyless 504.

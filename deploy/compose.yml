@@ -41,6 +41,11 @@ services:
       X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
       OAUTH_REDIRECT_URI: ${PUBLIC_ORIGIN}/api/attestor/oauth/callback
       OAUTH_RETURN_ORIGINS: ${PUBLIC_ORIGIN}
+      # Short links (/d/<id>, BACKLOG A3/A4): kept in drops.jsonl in the attestor-data volume, at most DROPS_MAX for
+      # DROPS_TTL_DAYS each (services/attestor src/drops.js).
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
+      DROPS_MAX: ${DROPS_MAX:-20000}
+      DROPS_TTL_DAYS: ${DROPS_TTL_DAYS:-365}
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
     volumes:
       - attestor-data:/data
