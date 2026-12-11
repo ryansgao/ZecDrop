@@ -11,6 +11,11 @@ sealed drop is the last unproven step. The blockers are at the bottom.
 States: **works** (built and its own tests pass), **mocked** (works, but a stand-in replaces the real service),
 **untested** (written, never run against the real thing), **not built**.
 
+**2026-12-12, after the F1-F8 fixes (ca97382, deployed):** attestor 58, relayer 51, key service 28, seal 58, web unit 48,
+web Playwright 68 pass (6 skipped: 5 timing runs off by default, 1 needs a local binary), engine 7 Rust + 6 WASM,
+regtest 64 checks, each run on the merged head by the integrator and again by two reviewers who did not build it. Where a
+row's last result below differs, this line is newer.
+
 Test results below: clean-state rerun by an independent verifier on 2026-12-04 after round 2, plus the follow-up fixes
 (dust floor, readable sign-in error) run the same day. Seal, key service, attestor, relayer, web and gate rows rerun
 2026-12-04 after the NEAR claim path was wired.
@@ -40,14 +45,22 @@ Test results below: clean-state rerun by an independent verifier on 2026-12-04 a
 Measured on https://zecdrop.ships.sh with `tests/testnet/sealed-open-live.mjs` (an operator attestation stands in for X's
 sign-in, so the X redirect itself is not timed) and the relayer's own logs.
 
-| Leg | Before C2 | After C2 (deployed baf8ed4) |
-|---|---|---|
-| Attestation (sign-in check) | 1.2-1.6 s | 1.4 s |
-| Claim page load after the sign-in return | 0.3-0.9 s | 0.4-0.6 s |
-| Key release: relayer → NEAR gate → MPC answer | 8.5-9.2 s (submit 1.8-2.5 s, final 5.8-6.7 s) | 6.1-7.1 s (waits for the executed answer, not finality) |
-| Key arrives → card open (unmask, check against the pinned master key, card module) | 0.35-0.6 s | 0.5-0.7 s (module loaded during the release) |
-| Card open → Amount row from the chain (scan) | ~2.0 s | ~2.1 s |
-| **Sign-in return → card open** | **~9-10 s** | **7.2-8.3 s** |
+| Leg | Before C2 | After C2 (deployed baf8ed4) | Deployed ca97382 (2026-12-12, 3 smoke runs) |
+|---|---|---|---|
+| Attestation (sign-in check) | 1.2-1.6 s | 1.4 s | 1.2-1.6 s |
+| Claim page load after the sign-in return | 0.3-0.9 s | 0.4-0.6 s | 0.4 s |
+| Key release: relayer → NEAR gate → MPC answer | 8.5-9.2 s (submit 1.8-2.5 s, final 5.8-6.7 s) | 6.1-7.1 s (waits for the executed answer, not finality) | 6.3-7.0 s |
+| Key arrives → card open (unmask, check against the pinned master key, card module) | 0.35-0.6 s | 0.5-0.7 s (module loaded during the release) | 0.7 s |
+| Card open → Amount row from the chain (scan) | ~2.0 s | ~2.1 s | 2.8-5.8 s (cause being checked: the scan code adds no network call) |
+| **Sign-in return → card open** | **~9-10 s** | **7.2-8.3 s** | **7.9-8.2 s** |
+| **Sign-in return → money visible (Amount row)** | ~11-12 s (sum of the rows) | 8.8-11.1 s | **10.7-13.9 s** |
+
+Waiting for the executed answer instead of finality is safe on mainnet too: the gate writes no state and the released
+key is the same every time, so a dropped block undoes nothing (relayer README, "Executed, not final").
+
+The amount comes from a chain read that starts when the card opens, so the key release and the chain read add up: the
+time to "money visible" is the last row, not the card-open row. The read cannot start earlier, because the card's
+address is known only once the key arrives.
 
 Claiming after that (Send to my address): scan ~2-5 s, prove and broadcast 25-70 s in the browser, then confirmations
 at 25 s a block.
