@@ -57,12 +57,14 @@ test('refuses mainnet, bad ids, salts and keys with exit 2 and prints nothing to
 });
 
 test('signs testnet identities only, verifiable with the attestor key, expiring in 300 s, and logs each run', () => {
+  const before = Math.floor(Date.now() / 1000);
   const r = run({ x_id: '18446744073709551000', salts: [salt, bytesToHex(randomBytes(16))], network: 't', app_pk: ckdPk });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.equal(out.x_id, '18446744073709551000');
-  const now = Math.floor(Date.now() / 1000);
-  assert.ok(out.expiry > now + 290 && out.expiry <= now + 300);
+  // Bounded by the clock before and after the run, not by a fixed slack: a loaded machine can take seconds to spawn.
+  const after = Math.floor(Date.now() / 1000);
+  assert.ok(out.expiry >= before + 300 && out.expiry <= after + 300, `expiry ${out.expiry} outside [${before}, ${after}] + 300`);
   assert.equal(out.attestations.length, 2);
   for (const a of out.attestations) {
     assert.match(a.identity, /^zcard:v1:t:x:[0-9a-f]{64}$/);

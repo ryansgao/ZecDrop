@@ -286,7 +286,7 @@ test('bin: ATTESTOR_MODE must be explicit, and mock refuses a non-loopback ATTES
   const bin = fileURLToPath(new URL('../bin/attestor.mjs', import.meta.url));
   const run = (extra) => {
     const env = { PATH: process.env.PATH, ATTESTOR_KEY_PATH: '/nonexistent/never-created.json', ...extra };
-    return spawnSync(process.execPath, [bin], { env, encoding: 'utf8', timeout: 10_000 });
+    return spawnSync(process.execPath, [bin], { env, encoding: 'utf8', timeout: 60_000 }); // generous: a loaded machine starts node slowly
   };
   const none = run({});
   assert.equal(none.status, 2);

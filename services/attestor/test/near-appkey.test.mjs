@@ -195,7 +195,7 @@ function spawnBin(env) {
   let err = '';
   child.stderr.on('data', (d) => (err += d));
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => (child.kill('SIGKILL'), reject(new Error(`bin did not start: ${err}`))), 10_000);
+    const timer = setTimeout(() => (child.kill('SIGKILL'), reject(new Error(`bin did not start: ${err}`))), 60_000); // generous: slow under load
     child.on('exit', (code) => (clearTimeout(timer), reject(new Error(`bin exited ${code}: ${err}`))));
     child.stdout.on('data', (d) => {
       out += d;

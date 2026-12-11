@@ -242,7 +242,7 @@ test('bin: ATTESTOR_MODE must be set explicitly', () => {
     spawnSync(process.execPath, [bin], {
       env: { PATH: process.env.PATH, ATTESTOR_PUBKEY: bytesToHex(attestorPk), KEYSERVICE_MSK_PATH: '/nonexistent/msk.json', ...extra },
       encoding: 'utf8',
-      timeout: 10_000,
+      timeout: 60_000, // generous: a loaded machine starts node slowly
     });
   const r = run({});
   assert.equal(r.status, 2);
