@@ -219,27 +219,44 @@ export function oauthReturn(hash) {
   return null;
 }
 
+// Every code the attestor can put in #error= (services/attestor /oauth/start and /oauth/callback), each in words with
+// its own next step: retrying at once is the wrong advice for some (X's rate limit, an outage).
+const SIGNIN_BAD_REQUEST = 'This page sent a sign-in request the sign-in service could not read. Reload the page and try again.';
+const SIGNIN_OUR_SIDE = 'Something went wrong on our side while signing you in. Try again in a minute.';
+const X_NO_ANSWER = 'X did not answer the sign-in just now. Try again in a minute.';
 const OAUTH_ERRORS = {
-  x_denied: 'X sign-in was cancelled or refused.',
-  token_exchange_failed: 'X sign-in could not be completed (token exchange failed).',
-  x_id_mismatch: 'X returned a different account than expected.',
-  // On this return path only the per-X-id hour can refuse (the per-IP limit answers /oauth/start, not the callback).
-  rate_limited: 'This X account was used to open cards many times in the last hour. Try again in an hour; the card stays sealed and safe.',
+  x_denied: 'X sign-in was cancelled or refused. Try signing in again.',
+  // X redirected back with an error other than access_denied (server_error, temporarily_unavailable, …), or no code.
+  x_error: 'X could not finish the sign-in (it may be having problems right now). Try signing in again in a minute.',
+  x_unreachable: X_NO_ANSWER,
+  x_bad_response: X_NO_ANSWER,
+  x_rate_limited: 'X is limiting sign-ins right now. Try again in 15 minutes.',
+  // The code exchange failed: X's one-time code lives ~30 s, so a slow or interrupted return lands here.
+  token_exchange_failed: 'X sign-in took too long to finish or was interrupted. Try signing in again.',
+  state_not_bound_to_browser: 'This browser lost track of the sign-in it started (this can happen when a phone hands the ' +
+    'sign-in between apps). Sign in again from this page, and finish in this same browser.',
+  signin_expired: 'The X sign-in took more than 10 minutes, or the site restarted during it. Try signing in again.',
+  x_id_mismatch: 'X returned a different account than expected. Try signing in again.',
+  // The per-IP minute at /oauth/start (it now returns here as #error=); the per-X-id hour at the callback has its own code.
+  rate_limited: 'Too many sign-in attempts. Wait a few minutes, then try again.',
   xid_rate_limited: 'This X account was used to open cards many times in the last hour. Try again in an hour; the card stays sealed and safe.',
-  x_rate_limited: 'X is limiting sign-ins right now. Wait a few minutes, then sign in again.',
+  busy: 'Too many people are signing in right now. Try again in a minute.',
   // X let the account authorize the app but then refused its token on /2/users/me (seen live for a suspended account).
   x_token_rejected: 'X signed you in but would not share your account id. That happens when the X account is suspended, locked or restricted: check it on x.com.',
+  bad_token: SIGNIN_OUR_SIDE,
+  internal: SIGNIN_OUR_SIDE,
+  bad_network: SIGNIN_BAD_REQUEST,
+  bad_salts: SIGNIN_BAD_REQUEST,
+  bad_salt: SIGNIN_BAD_REQUEST,
+  bad_app_pk: SIGNIN_BAD_REQUEST,
+  signin_takes_no_card: SIGNIN_BAD_REQUEST,
 };
-
-// Codes whose text already says when to try again: an immediate "Try signing in again" would contradict it.
-const OAUTH_WAIT = new Set(['rate_limited', 'xid_rate_limited', 'x_rate_limited']);
 
 /** One line for a failed X sign-in. The code comes from the URL, so only known codes are shown in words. */
 export function oauthErrorText(code) {
-  const known = OAUTH_ERRORS[code];
-  if (known && OAUTH_WAIT.has(code)) return known;
+  if (Object.hasOwn(OAUTH_ERRORS, code)) return OAUTH_ERRORS[code];
   const safe = /^[a-z0-9_]{1,40}$/.test(code || '') ? code : 'unknown';
-  return `${known || 'X sign-in failed.'} Try signing in again.${known ? '' : ` (${safe})`}`;
+  return `X sign-in failed. Try signing in again. (${safe})`;
 }
 
 // NEAR account id rules (same regex as packages/seal): 2..64 chars, lowercase alphanumeric parts joined by - _ or .
@@ -262,23 +279,26 @@ export function keyNetworkFor(network, { pinned, devNear = null, devServer = fal
   return { kind: 'near', gate: o.gate, mpk: o.mpk, dev: true };
 }
 
-// The claim relayer's error codes (services/relayer README), in words. The card stays sealed in every case.
+// The claim relayer's error codes (services/relayer README), in words. The card stays sealed in every case. The retry
+// advice is "try again", never "sign in again": the button on screen may be the X sign-in, "Open the card as …" (a
+// returning visitor) or the mock sign-in, and a fresh sign-in proof comes with each of them.
 const RELAYER_ERRORS = {
-  attestation_expired: 'Your sign-in expired before the key network answered (it lasts 5 minutes). Sign in again.',
-  attestation_ttl_too_long: "The sign-in checker's clock is ahead of the key network's. Wait a minute, then sign in again.",
-  bad_attestation: 'The key network did not accept the sign-in proof. Sign in again.',
-  bad_identity: 'The sign-in proof does not fit this card. Sign in again.',
-  bad_app_public_key: 'This browser sent a malformed one-time key. Reload the page and sign in again.',
-  bad_expiry: 'The sign-in proof was malformed. Sign in again.',
-  invalid_json: 'This page sent a malformed request. Reload it and sign in again.',
+  attestation_expired: 'The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Try again.',
+  attestation_ttl_too_long: "The sign-in checker's clock is ahead of the key network's. Wait a minute, then try again.",
+  bad_attestation: 'The key network did not accept the sign-in proof. Try again.',
+  bad_identity: 'The sign-in proof does not fit this card. Try again.',
+  bad_app_public_key: 'This browser sent a malformed one-time key. Reload the page and try again.',
+  bad_app_pk: 'This browser sent a malformed one-time key. Reload the page and try again.', // the regtest key service's name
+  bad_expiry: 'The sign-in proof was malformed. Try again.',
+  invalid_json: 'This page sent a malformed request. Reload it and try again.',
   // Per IP, per minute: shared networks (campus wifi, a phone carrier) share it, so it blames no one.
   rate_limited: 'Too many tries from this network just now. Wait a minute, then try again; the card stays sealed and safe.',
   // Per card and X account, per hour (relayer perIdentity); with retry_after_s the page says how long (relayerErrorText).
   identity_rate_limited: 'This card has been tried many times with your X account in the last hour. Try again within the hour; the card stays sealed and safe until then.',
   daily_cap_reached: 'This site has opened as many cards today as it pays network fees for. Try again tomorrow; the card stays sealed and safe until then.',
   relayer_unfunded: "This site's claim service has run out of network fees. Try again later; the card stays sealed and safe until then.",
-  near_timeout: 'The key network took too long to answer. Sign in again to retry.',
-  ckd_failed: 'The key network did not answer this time. Sign in again to retry.',
+  near_timeout: 'The key network took too long to answer. The card stays sealed and safe; try again.',
+  ckd_failed: 'The key network did not answer this time. The card stays sealed and safe; try again.',
   near_unavailable: 'Could not reach the key network (NEAR). Try again in a minute.',
   near_failed: 'The key network refused the request. Try again in a minute.',
   near_rejected: 'The key network refused the request. Try again in a minute.',

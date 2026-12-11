@@ -657,11 +657,13 @@ test('X sign-in error return (#error=…) restores the card and shows the error;
   await claim.goto('/c#error=%3Cb%3Ehi');
   await expect(claim.locator('#claim-error')).toHaveText('X sign-in failed. Try signing in again. (unknown)');
 
-  // No stash in this tab: the attestation fragment is wiped from the address bar, and the page says why.
-  for (const stray of ['/c#x_id=1234&expiry=1&i0=aa&a0=bb', '/c#error=x_denied']) {
+  // No stash in this tab: the attestation fragment is wiped from the address bar, and the page says why. A success
+  // return set the session (this browser signed in as 1234 above), so it says so instead of "sign in from there".
+  for (const [stray, says] of [['/c#x_id=1234&expiry=1&i0=aa&a0=bb', 'You are signed in with X now'], ['/c#error=x_denied', 'sign in from there']]) {
     const p = await context.newPage();
     await p.goto(stray);
     await expect(p.locator('#bad-link')).toContainText('the card is not in this tab');
+    await expect(p.locator('#bad-link')).toContainText(says);
     expect(new URL(p.url()).hash).toBe('');
     await expect(p.locator('#card')).toBeHidden();
     await p.close();
@@ -784,7 +786,7 @@ test('relayer errors are shown in plain words, and the sign-in can be retried', 
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed'); // the stage that failed is marked
   fail = 'attestation_expired';
   await claim.locator('#mock-go').click();
-  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: Your sign-in expired before the key network answered (it lasts 5 minutes). Sign in again.');
+  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Try again.');
   fail = 'near_timeout';
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#claim-error')).toContainText('took too long');
@@ -819,8 +821,250 @@ test('relayer limits and outages: the per-card hour with its real wait, the serv
   await expect(err).toHaveText("Could not open the card: Could not reach this site's claim service. Check your connection, then try again in a minute; the card stays sealed and safe.");
   fail = 'edge_timeout';
   await claim.locator('#mock-go').click();
-  await expect(err).toHaveText('Could not open the card: The key network took too long to answer. Sign in again to retry.');
+  await expect(err).toHaveText('Could not open the card: The key network took too long to answer. The card stays sealed and safe; try again.');
   fail = null;
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
+/** What the attestor's OAuth callback returns for `xId` (built from the mock attestor's /attest, which also sets the
+ *  session cookie as the real callback does), with the matching stash written to this tab. Network t cards. */
+async function oauthReturnFor(page, frag, xId) {
+  return page.evaluate(async ({ frag, xId }) => {
+    const seal = await import('/lib/seal.browser.js');
+    const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const link = seal.parseSealedLink(`#${frag}`);
+    const app = seal.ckdAppKey();
+    const params = new URLSearchParams({ x_id: xId });
+    const envs = [link.recipient, link.sender].filter(Boolean);
+    for (let i = 0; i < envs.length; i++) {
+      const r = await fetch('/api/attestor/attest', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ x_access_token: `mock:${xId}`, x_id: xId, salt: hex(seal.envelopeSalt(envs[i])), network: link.network, app_pk: app.appPkHex }),
+      });
+      const att = await r.json();
+      if (i === 0) params.set('expiry', String(att.expiry));
+      params.set(`i${i}`, att.identity);
+      params.set(`a${i}`, att.attestation);
+    }
+    sessionStorage.setItem('zcard-claim-pending', JSON.stringify({ frag, kind: 'ckd', a: app.aHex, pk: app.appPkHex }));
+    return params.toString();
+  }, { frag, xId });
+}
+
+/** Fails the next /api/near/claim with `status` + `{ error: code }`, then lets the rest through. */
+async function failNextClaim(page, status, code) {
+  let failed = false;
+  await page.route('**/api/near/claim', async (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    await route.fulfill({ status, json: { error: code } });
+  });
+}
+
+test('X sign-in return, then the key network fails: the retry is one tap on "Open the card as …", not another trip to X', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const frag = card.sealed.split('#')[1];
+  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [401, 'attestation_expired', 'proof expired'], [504, 'near_timeout', 'stays sealed and safe; try again']]) {
+    const claim = await context.newPage();
+    const problems = guard(claim, baseURL);
+    await claim.goto('/s');
+    const ret = await oauthReturnFor(claim, frag, '1234');
+    await failNextClaim(claim, status, code);
+    await claim.goto(`/c#${ret}`);
+    await expect(claim.locator('#claim-error')).toContainText(says, { timeout: 30_000 });
+    await expect(claim.locator('#claim-error')).not.toContainText('Sign in');
+    await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
+    // Nothing secret is left behind: the stash and the attestations are gone from the tab and the address bar.
+    expect(await claim.evaluate(() => sessionStorage.getItem('zcard-claim-pending'))).toBeNull();
+    expect(new URL(claim.url()).hash).toBe(`#${frag}`);
+    // The callback set the session, so the retry is one tap and the X sign-in steps aside.
+    await expect(claim.locator('#session-open')).toBeVisible();
+    await expect(claim.locator('#session-open')).toBeEnabled();
+    await expect(claim.locator('#signin')).toBeHidden();
+    await claim.locator('#session-open').click();
+    await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+    expect(problems).toEqual([]);
+    await claim.close();
+  }
+
+  // Returning as an account that cannot open the card is not a key network failure: no one-tap offer to repeat it.
+  const other = await context.newPage();
+  await other.goto('/s');
+  const ret = await oauthReturnFor(other, frag, '9999');
+  await other.goto(`/c#${ret}`);
+  await expect(other.locator('#claim-error')).toContainText("X account #9999 can't open this card", { timeout: 30_000 });
+  await expect(other.locator('#session')).toContainText('X account #9999');
+  await expect(other.locator('#session-open')).toBeHidden();
+  await expect(other.locator('#signin-btn')).toBeVisible();
+  await expect(other.locator('#signin-btn')).toBeEnabled();
+});
+
+test('returning visitor: a key network failure after "Open the card as …" says to try again, and the same button retries', async ({ page, baseURL }) => {
+  const first = await makeCard(page);
+  const second = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(first.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  const again = await page.context().newPage();
+  const againProblems = guard(again, baseURL);
+  await again.goto(second.sealed);
+  await expect(again.locator('#session-open')).toBeVisible();
+  let fail = null;
+  await again.route('**/api/near/claim', async (route) => {
+    if (!fail) return route.continue();
+    const [status, code] = fail;
+    fail = null;
+    await route.fulfill({ status, json: { error: code } });
+  });
+  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [504, 'near_timeout', 'took too long'], [401, 'attestation_expired', 'proof expired'], [503, 'ckd_failed', 'did not answer this time']]) {
+    fail = [status, code];
+    await again.locator('#session-open').click();
+    await expect(again.locator('#claim-error')).toContainText(says, { timeout: 30_000 });
+    // The advice fits the screen: no "Sign in again" while the only button is "Open the card as …".
+    await expect(again.locator('#claim-error')).not.toContainText('Sign in');
+    await expect(again.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
+    await expect(again.locator('#session-open')).toBeVisible();
+    await expect(again.locator('#session-open')).toBeEnabled();
+    await expect(again.locator('#signout-btn')).toBeEnabled();
+    await expect(again.locator('#signin')).toBeHidden();
+  }
+  await again.locator('#session-open').click();
+  await expect(again.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await again.locator('#copy-gift').click();
+  expect(giftSecret(await clipboard(again)).hex).toBe(second.secret);
+  expect(problems).toEqual([]);
+  expect(againProblems).toEqual([]);
+});
+
+test('X sign-in error returns from the sign-in service (expired, rate limited, X failing, lost browser) restore the card with words, never a raw code', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const frag = card.sealed.split('#')[1];
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  for (const [code, says] of [
+    ['signin_expired', 'took more than 10 minutes, or the site restarted during it'],
+    ['rate_limited', 'Too many sign-in attempts'],
+    ['x_error', 'X could not finish the sign-in'],
+    ['x_rate_limited', 'Try again in 15 minutes'],
+    ['state_not_bound_to_browser', 'finish in this same browser'],
+    ['bad_app_pk', 'Reload the page and try again'],
+  ]) {
+    await claim.goto('/s');
+    await stashForSignIn(claim, frag, '11'.repeat(32), '22'.repeat(32));
+    await claim.goto(`/c#error=${code}`);
+    await expect(claim.locator('#card')).toBeVisible();
+    expect(new URL(claim.url()).hash).toBe(`#${frag}`);
+    await expect(claim.locator('#claim-error')).toContainText(says);
+    await expect(claim.locator('#claim-error')).not.toContainText(code);
+    await expect(claim.locator('#claim-error')).not.toContainText('X sign-in failed.');
+    await expect(claim.locator('#signin-btn')).toBeEnabled();
+  }
+  expect(problems).toEqual([]);
+});
+
+test('sign-in service down: "Sign in with X" stays on the card with a message instead of leaving for an error page', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, mode: 'real' } });
+  });
+  let down = true;
+  await claim.route('**/api/attestor/health', (route) => (down ? route.fulfill({ status: 503, body: 'no healthy upstream' }) : route.continue()));
+  let starts = 0;
+  await claim.route('**/api/attestor/oauth/start?*', (route) => {
+    starts++;
+    return route.fulfill({ status: 200, contentType: 'text/plain', body: 'stop here' });
+  });
+  await claim.goto(card.sealed);
+  await claim.locator('#signin-btn').click();
+  await expect(claim.locator('#claim-error')).toContainText('X sign-in is unavailable right now');
+  await expect(claim.locator('#claim-error')).toContainText('The card is safe on this page');
+  expect(new URL(claim.url()).pathname).toBe('/c');
+  expect(new URL(claim.url()).hash).toBe(`#${card.sealed.split('#')[1]}`);
+  expect(await claim.evaluate(() => sessionStorage.getItem('zcard-claim-pending'))).toBeNull();
+  await expect(claim.locator('#signin-btn')).toBeEnabled();
+  // Back up: the next tap says so (no jump to X after waiting on the network), and the tap after it goes.
+  down = false;
+  await claim.locator('#signin-btn').click();
+  await expect(claim.locator('#claim-error')).toContainText('answering again');
+  expect(starts).toBe(0);
+  await claim.locator('#signin-btn').click();
+  await expect.poll(() => starts).toBe(1);
+  expect(problems).toEqual([]);
+});
+
+test('X sign-in that comes back in another tab: the card is shown again there and opens with one tap', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const frag = card.sealed.split('#')[1];
+  const start = await context.newPage();
+  await start.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, mode: 'real' } });
+  });
+  let started = false;
+  await start.route('**/api/attestor/oauth/start?*', (route) => {
+    started = true;
+    return route.fulfill({ status: 200, contentType: 'text/plain', body: 'stop here' });
+  });
+  await start.goto(card.sealed);
+  await start.locator('#signin-btn').click();
+  await expect.poll(() => started).toBe(true);
+  // The sealed card fragment is kept for other tabs; the one-time key is not.
+  const kept = JSON.parse(await start.evaluate(() => localStorage.getItem('zcard-claim-card')));
+  expect(kept.frag).toBe(frag);
+  expect(Object.keys(kept).sort()).toEqual(['frag', 't']);
+  // X signs the browser in (the callback sets the session) and comes back in a new tab.
+  await start.evaluate(() => fetch('/api/attestor/session/mock', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ x_access_token: 'mock:1234', handle: 'alice' }),
+  }));
+  const other = await context.newPage();
+  const problems = guard(other, baseURL);
+  await other.goto('/c#x_id=1234&expiry=1&i0=aa&a0=bb');
+  await expect(other.locator('#card')).toBeVisible();
+  expect(new URL(other.url()).hash).toBe(`#${frag}`);
+  await expect(other.locator('#bad-link')).toBeHidden();
+  await expect(other.locator('#session-open')).toHaveText('Open the card as @alice');
+  expect(await other.evaluate(() => localStorage.getItem('zcard-claim-card'))).toBeNull(); // read once
+  await other.locator('#session-open').click();
+  await expect(other.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+
+  // An error return in another tab shows the card and the error.
+  const keep = (t) => other.evaluate(({ frag, t }) => localStorage.setItem('zcard-claim-card', JSON.stringify({ frag, t })), { frag, t });
+  await keep(Date.now());
+  const err = await context.newPage();
+  await err.goto('/c#error=x_denied');
+  await expect(err.locator('#card')).toBeVisible();
+  await expect(err.locator('#claim-error')).toHaveText('X sign-in was cancelled or refused. Try signing in again.');
+  // A kept card older than 15 minutes is not used.
+  await keep(Date.now() - 16 * 60 * 1000);
+  const late = await context.newPage();
+  await late.goto('/c#x_id=1234&expiry=1&i0=aa&a0=bb');
+  await expect(late.locator('#bad-link')).toContainText('You are signed in with X now, but the card is not in this tab');
+  await expect(late.locator('#bad-link')).toContainText('Open the card as @alice');
+  await expect(late.locator('#card')).toBeHidden();
+  expect(new URL(late.url()).hash).toBe('');
+});
+
+test('regtest card: key service errors are shown in words, not as a raw code', async ({ page, baseURL }) => {
+  const card = await makeCard(page, { network: 'r' });
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  let failed = false;
+  await claim.route('**/api/keyservice/release', async (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    await route.fulfill({ status: 401, json: { error: 'attestation_expired' } });
+  });
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Try again.', { timeout: 30_000 });
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   expect(problems).toEqual([]);

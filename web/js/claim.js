@@ -23,8 +23,15 @@ import {
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
+// The sealed card fragment alone, in localStorage, so a sign-in that comes back in another tab (sessionStorage is per
+// tab) can still show the card. Not a secret: the card is sealed to an X account. The one-time app key never goes here.
+const CARD_KEPT = 'zcard-claim-card';
+const CARD_KEPT_MS = 15 * 60 * 1000;
+const SIGNIN_DOWN = 'X sign-in is unavailable right now: the sign-in service did not answer. The card is safe on this page; ' +
+  'try again in a minute.';
 const config = await loadConfig();
 const state = { link: null, frag: null, gift: null, net: null };
+let attestorUp = null; // the sign-in service's last health check (checkAttestor): true, false, or not known yet
 
 show('dev-banner', config.mode === 'mock');
 
@@ -48,10 +55,12 @@ $('copy-page').addEventListener('click', async () => {
 // attestations never linger in the address bar or history.
 let oauthDone = null;
 let oauthError = null;
+let restored = false; // a sign-in that came back in another tab: the card is shown again from CARD_KEPT
 const returned = oauthReturn(location.hash);
 if (returned) {
   const pending = sessionStorage.getItem(STASH);
   sessionStorage.removeItem(STASH);
+  const kept = takeKeptCard(); // read once on every return, then gone
   let stash = null;
   try {
     stash = pending ? JSON.parse(pending) : null;
@@ -60,11 +69,25 @@ if (returned) {
     stash = null;
   }
   const params = returned.kind === 'success' ? parseFragment(location.hash) : null;
-  history.replaceState(null, '', stash ? `/c#${stash.frag}` : '/c');
-  if (!stash) {
+  history.replaceState(null, '', stash ? `/c#${stash.frag}` : kept ? `/c#${kept}` : '/c');
+  if (!stash && kept) {
+    // Back in another tab of the browser that started the sign-in. Its attestations were made for the other tab's
+    // one-time key, so they are dropped; on success the attestor also set the session, so the card below offers
+    // "Open the card as …" (one tap, no second trip to X).
+    restored = true;
+    if (returned.kind === 'error') oauthError = oauthErrorText(returned.error);
+  } else if (!stash) {
     setText('bad-link', 'You came back from X sign-in, but the card is not in this tab (it was opened in another tab, ' +
       'or the browser cleared it). Open the card link again and sign in from there.');
     show('bad-link', true);
+    // A successful sign-in set the session even so: then the card link needs one tap, not another sign-in.
+    if (returned.kind === 'success') {
+      readSession().then((s) => {
+        if (!s) return;
+        const name = s.handle ? `@${s.handle}` : `X account #${s.x_id}`;
+        setText('bad-link', `You are signed in with X now, but the card is not in this tab. Open the card link again and tap "Open the card as ${name}".`);
+      });
+    }
   } else if (returned.kind === 'error') {
     oauthError = oauthErrorText(returned.error);
   } else {
@@ -72,7 +95,7 @@ if (returned) {
   }
 }
 
-const noCard = returned && !oauthDone && !oauthError; // a sign-in return with no stashed card: explained above
+const noCard = returned && !oauthDone && !oauthError && !restored; // a sign-in return with no card: explained above
 const bearerGift = returned ? null : bearerLinkFromFragment(location.hash);
 if (bearerGift) {
   openBearer(bearerGift).catch((e) => {
@@ -107,9 +130,18 @@ if (state.link) {
     setText('fields-note', senderCheckedNote(who));
   });
   if (oauthError) showClaimError(oauthError);
+  if (config.mode !== 'mock' && l.network !== 'm') checkAttestor();
   if (oauthDone) {
-    // After the X round trip the attestor also set a session; name it once the card has opened (or failed to).
-    finishOAuth(oauthDone).catch(showClaimError).finally(() => readSession().then((s) => showSession(s, { offerOpen: false })));
+    // After the X round trip the attestor also set a session; name it once the card has opened (or failed to). If
+    // opening failed (key network, relayer, a stale stash), that session is the retry: "Open the card as …" is one tap,
+    // where the X sign-in is a second trip to X. A resolved finishOAuth either opened the card or met another
+    // account's card (wrong account); the one-tap offer stays hidden then.
+    finishOAuth(oauthDone)
+      .then(() => false, (e) => {
+        showClaimError(e);
+        return true;
+      })
+      .then((failed) => readSession().then((s) => showSession(s, { offerOpen: failed })));
   } else if (l.network !== 'm') {
     // Returning visitor (BACKLOG B2): signed in on this browser before, so one tap opens the card, with no trip to X.
     readSession().then((s) => showSession(s, { offerOpen: true }));
@@ -199,12 +231,12 @@ function newAppKey(kn) {
 /** The app key back from the stash; refused if it does not fit the card's key network or its public half. */
 function appKeyFromStash(stash, kn) {
   if (kn.kind === 'near') {
-    if (stash.kind !== 'ckd' || !/^[0-9a-f]{64}$/.test(stash.a || '')) throw new Error('the sign-in key in this tab does not fit this card. Sign in again');
+    if (stash.kind !== 'ckd' || !/^[0-9a-f]{64}$/.test(stash.a || '')) throw new Error('the sign-in key in this tab does not fit this card. Try again');
     const k = ckdAppKeyFromScalar(stash.a);
-    if (k.appPkHex !== stash.pk) throw new Error('the sign-in key in this tab is damaged. Sign in again');
+    if (k.appPkHex !== stash.pk) throw new Error('the sign-in key in this tab is damaged. Try again');
     return { kind: 'ckd', pk: k.appPkHex, a: k.a, wipe() { this.a = null; } };
   }
-  if (!/^[0-9a-f]{64}$/.test(stash.appSk || '')) throw new Error('the sign-in key in this tab does not fit this card. Sign in again');
+  if (!/^[0-9a-f]{64}$/.test(stash.appSk || '')) throw new Error('the sign-in key in this tab does not fit this card. Try again');
   const sk = Uint8Array.from(stash.appSk.match(/../g), (h) => parseInt(h, 16));
   return { kind: 'x25519', pk: stash.pk, sk, wipe: () => sk.fill(0) };
 }
@@ -236,10 +268,15 @@ async function getKey(att, app, kn) {
   openStage('key');
   warmUp();
   progress('');
-  const { encrypted_d } = await postJSON('/api/keyservice/release', {
-    identity: att.identity, attestation: att.attestation, app_pk: app.pk, expiry: att.expiry,
-  });
-  return toHex(openWithAppKey(encrypted_d, app.sk));
+  let released;
+  try {
+    released = await postJSON('/api/keyservice/release', {
+      identity: att.identity, attestation: att.attestation, app_pk: app.pk, expiry: att.expiry,
+    });
+  } catch (e) {
+    throw new Error(relayerErrorText(e.message)); // the key service answers with the relayer's codes
+  }
+  return toHex(openWithAppKey(released.encrypted_d, app.sk));
 }
 
 /**
@@ -667,11 +704,54 @@ $('signout-btn').addEventListener('click', async () => {
 
 // ---- real sign-in: X OAuth 2.0 through the attestor ----
 
+/**
+ * Whether the sign-in service answers (GET /api/attestor/health, not rate limited, no state), checked when the card
+ * shows. "Sign in with X" leaves the page, so with the service down the tap would land on the proxy's error page with
+ * no card and no way on. The check runs ahead of the tap because the jump to X must happen in the tap itself.
+ */
+function checkAttestor() {
+  return fetch('/api/attestor/health', { cache: 'no-store' })
+    .then((r) => r.ok, () => false)
+    .then((ok) => (attestorUp = ok));
+}
+
+/** The card a sign-in in this browser started from (any tab), if it is under 15 minutes old. Removed once read. */
+function takeKeptCard() {
+  let kept = null;
+  try {
+    const raw = localStorage.getItem(CARD_KEPT);
+    localStorage.removeItem(CARD_KEPT);
+    kept = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const age = Date.now() - kept?.t;
+  if (typeof kept?.frag !== 'string' || !(age >= 0 && age <= CARD_KEPT_MS) || /(^|&)(x_id|error|i0|a0)=/.test(kept.frag)) return null;
+  try {
+    parseSealedLink(`#${kept.frag}`);
+  } catch {
+    return null;
+  }
+  return kept.frag;
+}
+
 async function startOAuth() {
   const kn = keyNetwork(state.link.network, config); // throws for a network with no key network (mainnet)
+  if (attestorUp === false) {
+    // Down when last checked: check again, and either way ask for a fresh tap (no jump to X after async work).
+    $('signin-btn').disabled = true;
+    const up = await checkAttestor();
+    $('signin-btn').disabled = false;
+    return showClaimError(up ? 'The sign-in service is answering again. Tap "Sign in with X" once more.' : SIGNIN_DOWN);
+  }
   const app = newAppKey(kn);
   const salts = envelopes().map(({ env }) => toHex(envelopeSalt(env)));
   sessionStorage.setItem(STASH, JSON.stringify({ frag: state.frag, ...app.stash() }));
+  try {
+    localStorage.setItem(CARD_KEPT, JSON.stringify({ frag: state.frag, t: Date.now() }));
+  } catch {
+    // storage refused (private mode, full): only a return in another tab loses the card
+  }
   const q = new URLSearchParams({
     return_to: `${location.origin}/c`, app_pk: app.pk, network: state.link.network, salts: salts.join(','),
   });

@@ -123,13 +123,30 @@ test('X sign-in returns: success, error, and plain card fragments told apart', (
   assert.match(oauthErrorText('x_token_rejected'), /would not share your account id\. .*suspended, locked or restricted/);
   assert.match(oauthErrorText('weird_code'), /^X sign-in failed\. Try signing in again\. \(weird_code\)$/);
   assert.match(oauthErrorText('<script>'), /\(unknown\)$/); // codes from the URL are never echoed raw
-  // Limits say the true wait (the per-X-id window is an hour), with no raw code and no "sign in again" right away.
-  for (const c of ['rate_limited', 'xid_rate_limited']) {
+  // The per-X-id hour says the true wait, with no raw code and no "sign in again" right away.
+  const xid = oauthErrorText('xid_rate_limited');
+  assert.match(xid, /in the last hour\. Try again in an hour; the card stays sealed and safe\.$/);
+  assert.ok(!/minute|Try signing in again|_/.test(xid), xid);
+  assert.match(oauthErrorText('constructor'), /\(constructor\)$/); // not an inherited property
+});
+
+test('every code the attestor can send back from a sign-in has words and a next step, never a raw code', () => {
+  // /oauth/callback: x_denied, x_error, token_exchange_failed, state_not_bound_to_browser, signin_expired, X's own
+  // failures (x-identity.js XAuthError), the per-id rate limit, internal. /oauth/start: its per-IP limit, busy, and the
+  // card-parameter checks.
+  const codes = ['x_denied', 'x_error', 'token_exchange_failed', 'state_not_bound_to_browser', 'signin_expired',
+    'x_unreachable', 'x_token_rejected', 'x_rate_limited', 'x_bad_response', 'bad_token', 'rate_limited', 'internal',
+    'busy', 'xid_rate_limited', 'bad_network', 'bad_salts', 'bad_salt', 'bad_app_pk', 'signin_takes_no_card'];
+  for (const c of codes) {
     const t = oauthErrorText(c);
-    assert.match(t, /in the last hour\. Try again in an hour; the card stays sealed and safe\.$/, c);
-    assert.ok(!/minute|Try signing in again|_/.test(t), `${c}: ${t}`);
+    assert.ok(!t.includes(c) && !t.includes('_') && !/\([a-z0-9_]+\)$/.test(t) && !t.startsWith('X sign-in failed.'), `${c}: ${t}`);
+    assert.ok(!/token exchange/.test(t), `${c}: ${t}`);
+    assert.ok(/(try|sign in|check it)/i.test(t), `${c} names a next step: ${t}`);
   }
-  assert.equal(oauthErrorText('x_rate_limited'), 'X is limiting sign-ins right now. Wait a few minutes, then sign in again.');
+  // An X-side rate limit or outage does not say to retry at once.
+  assert.match(oauthErrorText('x_rate_limited'), /15 minutes/);
+  assert.match(oauthErrorText('x_unreachable'), /in a minute/);
+  assert.doesNotMatch(oauthErrorText('x_error'), /cancelled|refused/);
 });
 
 test('send mode: bot links open in Post mode, everything else in Send by message', () => {
@@ -345,6 +362,9 @@ test('relayer error codes become plain sentences; unknown codes are not echoed r
     assert.ok(!t.includes(c) && !t.includes('_') && t.endsWith('.'), `${c}: ${t}`);
   }
   assert.match(relayerErrorText('daily_cap_reached'), /stays sealed and safe/);
+  // The retry advice fits every path (X sign-in, "Open the card as …", mock sign-in): never "sign in again".
+  for (const c of [...codes, 'bad_app_pk']) assert.doesNotMatch(relayerErrorText(c), /sign in again/i, c);
+  for (const c of ['near_timeout', 'ckd_failed']) assert.match(relayerErrorText(c), /stays sealed and safe; try again\.$/, c);
   assert.equal(relayerErrorText('HTTP 404'), 'The key network request failed (HTTP 404). Try again in a minute.');
   assert.equal(relayerErrorText('<b>x</b>'), 'The key network request failed (unknown). Try again in a minute.');
   assert.equal(relayerErrorText('constructor'), 'The key network request failed (constructor). Try again in a minute.');
