@@ -305,26 +305,29 @@ async function getKey(att, app, kn) {
 
 /** Room the relayer needs before the attestation's expiry (its 5 s margin, plus the round trip). */
 const RETRY_MARGIN_MS = 15_000;
-// state.retry while a key is kept: { app, wait, run, timer }. Kept on `state`, as showClaimError can run before this point.
+// state.retry while a key is kept: { app, wait, run, timer, xId }. Kept on `state`, as showClaimError can run before
+// this point. `xId` is the account whose sign-in asked for the key: every sign-in path (X return, "Open the card as …",
+// the mock sign-in) leaves this browser's session as that account, and the kept key is only good while it still is.
 
-/** Wipe the kept app key, if any, and hide "Try again". */
+/** Wipe the kept app key, if any, and hide "Try again". Returns whether a key was kept. */
 function dropRetry() {
-  if (!state.retry) return;
+  if (!state.retry) return false;
   clearTimeout(state.retry.timer);
   state.retry.app.wipe();
   state.retry = null;
   show('retry-key', false);
+  return true;
 }
 
 /**
  * For an error from openOne: if its key may still arrive and the attestation (expiry, seconds) has time left, keep the
  * app key for "Try again" (`run` resumes the claim with it) and return the error to show; otherwise return `e`.
  */
-function keepForRetry(e, app, expiry, run) {
+function keepForRetry(e, app, expiry, run, xId) {
   const left = expiry * 1000 - Date.now() - RETRY_MARGIN_MS;
   if (!e?.wait || left <= 0) return e;
   dropRetry();
-  state.retry = { app, wait: e.wait, run, timer: setTimeout(retryExpired, left) };
+  state.retry = { app, wait: e.wait, run, xId, timer: setTimeout(retryExpired, left) };
   return new Error(keyWaitText(e.wait, true));
 }
 
@@ -918,7 +921,7 @@ async function mockClaim(xId, resume = null) {
       try {
         secret = await openOne(env, xId, att, app, kn);
       } catch (e) {
-        throw keepForRetry(e, app, att.expiry, () => mockClaim(xId, { kn, app, i, att }));
+        throw keepForRetry(e, app, att.expiry, () => mockClaim(xId, { kn, app, i, att }), xId);
       }
       if (secret) return unsealed(secret, xId, role);
     }
@@ -1022,7 +1025,7 @@ async function openAttested(xId, expiry, atts, app, kn, fromSession = false, fro
       secret = await openOne(list[i].env, xId, { identity: a.identity, attestation: a.attestation, expiry }, app, kn);
     } catch (e) {
       // "Try again" resumes at this envelope with the same key and attestations (the same request to the relayer).
-      throw keepForRetry(e, app, expiry, () => openAttested(xId, expiry, atts, app, kn, fromSession, i));
+      throw keepForRetry(e, app, expiry, () => openAttested(xId, expiry, atts, app, kn, fromSession, i), xId);
     }
     if (secret) return unsealed(secret, xId, list[i].role);
   }
@@ -1042,12 +1045,14 @@ $('signout-btn').addEventListener('click', async () => {
   $('signout-btn').disabled = true;
   // A key kept for "Try again" was asked for with this account's sign-in: signing out ends it too, even if the
   // session end below fails (the next person at this tab must not open the card with it).
-  dropRetry();
+  const dropped = dropRetry();
   try {
     await postJSON('/api/attestor/session/end', {});
     signedOut();
     if (!isOpened()) show('claim-error', false);
   } catch {
+    // The kept key is gone either way: its error line pointed at "Try again", which is no longer on screen.
+    if (dropped) show('claim-error', false);
     flash($('signout-btn'), 'Could not sign out just now. Try again');
   } finally {
     $('signout-btn').disabled = false;
@@ -1157,14 +1162,55 @@ $('mock-go').addEventListener('click', () => {
     .finally(() => ($('mock-go').disabled = false));
 });
 
-$('retry-key').addEventListener('click', () => {
+/**
+ * The account this browser is signed in as now (a full session's x_id), null when there is none (signed out here or on
+ * any browser, expired, or only the send page's sender session), or undefined when the sign-in checker did not answer.
+ */
+async function sessionNow() {
+  try {
+    const s = await postJSON('/api/attestor/session', {});
+    return s.signed_in && !s.sender_only ? normXId(s.x_id) : null;
+  } catch (e) {
+    return e.status >= 400 && e.status < 500 ? null : undefined;
+  }
+}
+
+/**
+ * The kept key's sign-in has ended (`now` is the session's account now, or null): wipe the key, never send it, and say
+ * why. Signing out on any browser ends the sign-in everywhere (claim.html), so a kept key must end with it.
+ */
+function retrySessionEnded(now) {
+  dropRetry();
+  if (now) {
+    readSession().then((s) => showSession(s, { offerOpen: true }));
+    setText('claim-error', 'This browser is now signed in as another X account, so the earlier request was not sent. ' +
+      'The card stays sealed and safe. Start again from the button above.');
+  } else {
+    signedOut();
+    setText('claim-error', 'Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
+  }
+  if (!isOpened()) show('claim-error', true);
+}
+
+$('retry-key').addEventListener('click', async () => {
   const r = state.retry;
   if (!r) return;
+  const busy = ['signin-btn', 'mock-go', 'session-open', 'signout-btn', 'retry-key'];
+  for (const id of busy) $(id).disabled = true;
+  // The page reads the session only at load: ask again now, so a sign-out (or another sign-in) elsewhere since the
+  // key was kept stops it here, before the request that would open the card is sent.
+  const now = await sessionNow();
+  for (const id of busy) $(id).disabled = false;
+  if (state.retry !== r) return; // dropped meanwhile (a new sign-in, a sign-out, the attestation ran out)
+  if (now === undefined) {
+    setText('claim-error', 'Could not check your sign-in just now, so nothing was sent. The card stays sealed and safe. Tap Try again in a moment.');
+    return show('claim-error', true);
+  }
+  if (now !== r.xId) return retrySessionEnded(now);
   clearTimeout(r.timer);
   state.retry = null; // the run owns the key now; it is kept again only if this try ends the same way
   show('retry-key', false);
   show('claim-error', false);
-  const busy = ['signin-btn', 'mock-go', 'session-open', 'signout-btn'];
   for (const id of busy) $(id).disabled = true;
   r.run()
     .catch(showClaimError)
@@ -1173,6 +1219,16 @@ $('retry-key').addEventListener('click', () => {
       for (const id of busy) $(id).disabled = false;
     });
 });
+
+// A second net for a tab left open: when it is looked at again, a kept key whose sign-in has ended goes at once.
+async function recheckKeptSignIn() {
+  const r = state.retry;
+  if (!r || document.visibilityState !== 'visible') return;
+  const now = await sessionNow();
+  if (state.retry === r && now !== undefined && now !== r.xId) retrySessionEnded(now);
+}
+document.addEventListener('visibilitychange', recheckKeptSignIn);
+addEventListener('focus', recheckKeptSignIn);
 
 $('send-start').addEventListener('click', () => {
   show('send-form', true);

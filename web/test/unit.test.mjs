@@ -426,7 +426,9 @@ test('a key that may still arrive: timeout and dropped connection are told apart
     for (const canRetry of [true, false]) {
       const t = keyWaitText(kind, canRetry);
       assert.match(t, /The card stays sealed and safe\./);
-      assert.match(t, canRetry ? /Tap Try again/ : /^(?!.*Sign in again).*Try again, and keep this page open/);
+      // Without a kept key the "Try again" button is gone: the line names no control that is not on screen, and says no
+      // "sign in again" (the button above may be "Open the card as …", "Sign in with X" or the mock sign-in).
+      assert.match(t, canRetry ? /Tap Try again/ : /^(?!.*Sign in again)(?!.*Try again).*Start again from the button above, and keep this page open/);
       assert.ok(!/_|\(|Failed to fetch|Load failed/.test(t), t);
     }
   }

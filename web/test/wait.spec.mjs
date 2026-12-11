@@ -199,6 +199,89 @@ test('returning visitor: Sign out after a timeout drops the kept key; Try again 
   expect(problems).toEqual([]);
 });
 
+test('returning visitor: signed out in another tab after a timeout, Try again sends nothing and says the sign-in ended', async ({ page, baseURL }) => {
+  const first = await makeCard(page);
+  const second = await makeCard(page);
+  const claim = await page.context().newPage();
+  await claim.goto(first);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  const again = await page.context().newPage();
+  const problems = guard(again, baseURL);
+  const bodies = await claimRoute(again, (n) => (n === 1 ? 'timeout' : 'pass'));
+  await again.goto(second);
+  await again.locator('#session-open').click();
+  await expect(again.locator('#retry-key')).toBeVisible({ timeout: 30_000 });
+  // Sign out elsewhere (here: the first tab's own route, which ends the id's sessions on every browser).
+  const end = await claim.evaluate(() => fetch('/api/attestor/session/end', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status));
+  expect(end).toBe(200);
+  await again.locator('#retry-key').click();
+  await expect(again.locator('#claim-error')).toHaveText('Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
+  await expect(again.locator('#retry-key')).toBeHidden();
+  await expect(again.locator('#signin-btn')).toBeVisible();
+  await expect(again.locator('#opened')).not.toHaveAttribute('data-ready', '1');
+  expect(bodies).toHaveLength(1);
+  expect(problems).toEqual([]);
+});
+
+test('returning visitor: another account signs in elsewhere after a timeout; looking at the tab again drops the kept key, nothing is sent', async ({ page, baseURL }) => {
+  const first = await makeCard(page);
+  const second = await makeCard(page);
+  const claim = await page.context().newPage();
+  await claim.goto(first);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  const again = await page.context().newPage();
+  const problems = guard(again, baseURL);
+  const bodies = await claimRoute(again, (n) => (n === 1 ? 'timeout' : 'pass'));
+  await again.goto(second);
+  await again.locator('#session-open').click();
+  await expect(again.locator('#retry-key')).toBeVisible({ timeout: 30_000 });
+  // Account 9999 signs in on this browser in another tab: the mock attestor's /attest sets its session, as the X
+  // callback does, replacing the session cookie.
+  const other = await page.context().newPage();
+  await other.goto('/s');
+  const status = await other.evaluate(async () => {
+    const seal = await import('/lib/seal.browser.js');
+    const r = await fetch('/api/attestor/attest', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ x_access_token: 'mock:9999', x_id: '9999', salt: '00'.repeat(16), network: 't', app_pk: seal.ckdAppKey().appPkHex }),
+    });
+    return r.status;
+  });
+  expect(status).toBe(200);
+  const before = bodies.length;
+  await again.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(again.locator('#retry-key')).toBeHidden();
+  await expect(again.locator('#claim-error')).toHaveText('This browser is now signed in as another X account, so the earlier request was not sent. The card stays sealed and safe. Start again from the button above.');
+  await expect(again.locator('#session-open')).toHaveText('Open the card as X account #9999');
+  await expect(again.locator('#opened')).not.toHaveAttribute('data-ready', '1');
+  expect(bodies).toHaveLength(before);
+  expect(problems).toEqual([]);
+});
+
+test('returning visitor: Sign out after a timeout, when the sign-out itself fails, still drops the key and its "Try again" line', async ({ page, baseURL }) => {
+  const first = await makeCard(page);
+  const second = await makeCard(page);
+  const claim = await page.context().newPage();
+  await claim.goto(first);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  const again = await page.context().newPage();
+  const bodies = await claimRoute(again, (n) => (n === 1 ? 'timeout' : 'pass'));
+  await again.route('**/api/attestor/session/end', (route) => route.fulfill({ status: 500, json: { error: 'internal' } }));
+  await again.goto(second);
+  await again.locator('#session-open').click();
+  await expect(again.locator('#claim-error')).toContainText(TRY_AGAIN, { timeout: 30_000 });
+  await again.locator('#signout-btn').click();
+  await expect(again.locator('#retry-key')).toBeHidden();
+  await expect(again.locator('#claim-error')).toBeHidden(); // no line pointing at a Try again that is gone
+  expect(bodies).toHaveLength(1);
+});
+
 test('X sign-in return: a timed-out key release offers Try again, which re-sends the same request and opens the card', async ({ page, context, baseURL }) => {
   const sealed = await makeCard(page);
   const frag = sealed.split('#')[1];
