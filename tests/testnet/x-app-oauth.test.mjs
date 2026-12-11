@@ -80,12 +80,16 @@ test('fetch: failures and junk are "unchecked", never a throw', async () => {
 test('notices: a claim is a notice; unchecked only after a week in a row', () => {
   assert.equal(xAppNotices({ state: 'clear', apps: [] }).length, 0);
   const [n] = xAppNotices({ state: 'claimed', apps: [TWEETIE] });
-  assert.match(n, /^X iOS app now claims \/i\/oauth2\/authorize.*Apps: 8248RGMF2D\.com\.atebits\.Tweetie2$/);
+  assert.equal(n.id, 'xapp-claimed');
+  assert.match(n.text, /^X iOS app now claims \/i\/oauth2\/authorize.*Apps: 8248RGMF2D\.com\.atebits\.Tweetie2$/);
   const log = (states) => states.map((s) => JSON.stringify({ xapp: { state: s } })).join('\n') + '\n';
   const u = { state: 'unchecked', apps: [], detail: 'HTTP 503' };
   const before = UNCHECKED_STREAK_NOTICE - 1;
   assert.equal(xAppNotices(u, log(Array(before - 1).fill('unchecked'))).length, 0);
-  assert.equal(xAppNotices(u, log(Array(before).fill('unchecked'))).length, 1);
+  const blind = xAppNotices(u, log(Array(before).fill('unchecked')));
+  assert.equal(blind.length, 1);
+  assert.equal(blind[0].id, 'xapp-blind'); // its own id: a reader never folds it into the claim notice
+  assert.match(blind[0].text, /unreadable 7 runs in a row \(HTTP 503\)/);
   assert.equal(uncheckedStreak(log(['unchecked', 'clear', 'unchecked', 'unchecked'])), 2);
   assert.equal(uncheckedStreak(log([undefined, 'unchecked'])), 1); // runs from before B4 have no xapp: they end a streak
 });
@@ -117,7 +121,7 @@ test('smoke summary carries notices separately from failures; an unreadable x.co
     const b = await smoke(`http://127.0.0.1:${broken.address().port}/aasa`, path.join(dir, 'b.log'));
     assert.equal(a.code, 3);
     assert.equal(a.out.xapp, 'claimed');
-    assert.equal(a.out.notices.length, 1);
+    assert.deepEqual(a.out.notices.map((n) => n.id), ['xapp-claimed']);
     assert.equal(b.code, 3);
     assert.equal(b.out.xapp, 'unchecked');
     assert.deepEqual(b.out.notices, []);

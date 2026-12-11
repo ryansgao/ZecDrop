@@ -23,7 +23,8 @@
 // run by hand.
 //
 // Exit 0: every check passed. Exit 3: a check failed. Exit 1: this script crashed. Notices never change the exit code.
-// Last stdout line: {"ok", "failed": [...], "notices": [...], "xapp": "claimed|clear|unchecked", "secs"}.
+// Last stdout line: {"ok", "failed": [...], "notices": [{"id", "text"}...], "xapp": "claimed|clear|unchecked", "secs"}.
+// A notice's id is its kind (x-app-oauth.mjs: xapp-claimed, xapp-blind) and stays the same from run to run.
 // --log appends one JSON line per run. --x-aasa-url overrides x.com's file (tests only).
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';

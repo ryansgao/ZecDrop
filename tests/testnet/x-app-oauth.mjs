@@ -104,19 +104,22 @@ export function uncheckedStreak(logText) {
   return n;
 }
 
-// The notices for one run. `previousLog` is the log before this run is appended.
+// The notices for one run, each { id, text }. `previousLog` is the log before this run is appended. The id names the
+// kind of notice and never changes between runs, so a reader can keep the two kinds apart whatever the text says (a
+// week of blind runs must never hide, or be mistaken for, the day the app claims the path).
 export function xAppNotices(result, previousLog = '') {
   if (result.state === 'claimed') {
-    return [
+    return [{
+      id: 'xapp-claimed',
       // Readable first: a reporter downstream may cut this to 200 characters and mask long tokens such as app ids.
-      'X iOS app now claims /i/oauth2/authorize: Sign in with X from a browser opens the signed-in X app (one tap, ' +
+      text: 'X iOS app now claims /i/oauth2/authorize: Sign in with X from a browser opens the signed-in X app (one tap, ' +
         `no password); revisit the sign-in design (BACKLOG B4). Apps: ${result.apps.join(', ')}`,
-    ];
+    }];
   }
   if (result.state === 'unchecked') {
     const streak = uncheckedStreak(previousLog) + 1;
     if (streak >= UNCHECKED_STREAK_NOTICE) {
-      return [`x.com app-site file unreadable ${streak} runs in a row (${result.detail}): the B4 watch is blind`];
+      return [{ id: 'xapp-blind', text: `x.com app-site file unreadable ${streak} runs in a row (${result.detail}): the B4 watch is blind` }];
     }
   }
   return [];
