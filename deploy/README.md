@@ -56,7 +56,10 @@ Run from the repo root.
 
 ## Updating
 
-`docker compose -f deploy/compose.yml -p zecdrop up -d --build` rebuilds from the working tree. Limits in the
+`docker compose -f deploy/compose.yml -p zecdrop up -d --build && docker compose -f deploy/compose.yml -p zecdrop up -d
+--force-recreate --no-deps front` rebuilds from the working tree. The second command is needed: `envoy.yaml` is a
+mounted file, so a change to it alone does not make Compose recreate the front, and Envoy keeps serving the old routes
+(seen 2026-12-11; recreating costs about a second of downtime). Limits in the
 attestor and relayer are in memory and reset on restart. The light-wallet routes have two buckets per method in
 `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a request
 without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their own
