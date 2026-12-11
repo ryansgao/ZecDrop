@@ -25,9 +25,11 @@ Ed25519) and, when `packages/seal/dist` is built, verifies a live attestation wi
 
 ```
 npm install
-npm test                                   # 34 tests (session: test/session.test.mjs): mock, real-mode lockout, OAuth PKCE + state cookie, mode tag,
+npm test                                   # 46 tests (session: test/session.test.mjs; sender proof: test/sender.test.mjs):
+                                           # mock, real-mode lockout, OAuth PKCE + state cookie, mode tag,
                                            # bind guard, X id < 2^64, trusted proxy, rate limits, lookup, NEAR app key
-                                           # checks + gate/seal byte vector, /health, the bin as a container runs it
+                                           # checks + gate/seal byte vector, sender proof vector + route checks,
+                                           # /health, the bin as a container runs it
 ATTESTOR_MODE=mock npm start               # 127.0.0.1:8787; or `node ../dev.mjs` for attestor + keyservice
 ```
 
@@ -40,6 +42,9 @@ ATTESTOR_MODE=mock npm start               # 127.0.0.1:8787; or `node ../dev.mjs
 | `POST /attest { x_access_token, x_id, salt, network, app_pk }` | **Mock mode only** (real mode: 403 `attest_disabled_in_real_mode`). → `{ identity, attestation, expiry }`. `salt` 16 B hex, `network` `m`/`t`/`r`, `app_pk` lowercase hex of the network's app key (table above; else 400 `bad_app_pk`), `x_id` decimal < 2^64. 403 `x_id_mismatch` when the token is for someone else |
 | `GET /oauth/start?return_to=&app_pk=&network=&salts=<hex>[,<hex>]` | `app_pk` checked as for `/attest` before any state or cookie is made. 302 to `https://x.com/i/oauth2/authorize` (PKCE S256, scopes `users.read tweet.read`, one-time `state`, 10 min) and sets cookie `__Host-zcard_oauth_state = base64url(SHA-256(state))`: `HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=600` (host-only, so a sibling subdomain cannot plant it; on a loopback redirect URI it is `zcard_oauth_state` with `Path=<OAUTH_REDIRECT_URI path>` and no `Secure`) |
 | `POST /session`, `POST /session/attest { network, salts: [hex], app_pk }`, `POST /session/end` | Returning visitors (BACKLOG B2): the callback also sets a 30-day sign-in session cookie (`__Host-zecdrop_session`, HttpOnly, Secure, SameSite=Strict, Path=/, HMAC keyed from the signing seed; `src/session.js`). These routes answer only `Origin` ∈ `OAUTH_RETURN_ORIGINS` (mock: loopback origins) with `Sec-Fetch-Site` absent or `same-origin`, and send no CORS headers: an attestation for someone's id under another app key would release their card key. `/session` says who is signed in, `/session/attest` attests the session's id with the same checks and limits as the callback, `/session/end` clears it and ends every session of that id on every browser (cutoff file `session-cutoffs.json` next to the key, so it survives restarts). Format: `docs/FORMAT-v1.md` §5 |
+| `GET /oauth/start?return_to=&signin=1` | The send page's sign-in (BACKLOG A2): the same X sign-in with no card, so no `network`, `salts` or `app_pk` (400 `signin_takes_no_card` if any is given). Its callback sets the session and returns `return_to#signed_in=1`; nothing is attested |
+| `POST /session/sender { card_hash }` | Sender proof (BACKLOG A2; `docs/FORMAT-v1.md` §2.1, `src/sender.js`): → `{ x_id, handle, iat, signature }`, Ed25519 over `utf8("zecdrop-sender-v1:<mode>") ‖ 0x00 ‖ x_id ‖ 0x00 ‖ handle ‖ 0x00 ‖ u64_be(iat) ‖ card_hash`. `card_hash` (32 B hex) is the page's SHA-256 of the link's keys without `p`; the id, handle and `iat` (sign-in time, seconds) are the session's, never the request's. 401 `no_session`, 409 `no_handle`, 400 `bad_card_hash`; same origin rules as the other session routes. The claim page checks it against the gate's `attestor_public_key` and shows "@handle — checked with X". `test/sender.test.mjs` pins a vector shared with `packages/seal` (signature cross-checked with OpenSSL's Ed25519) |
+| `POST /session/mock { x_access_token: "mock:<id>", handle }` | **Mock mode only** (real mode: 403 `mock_signin_disabled_in_real_mode`): the send page's stand-in for X sign-in; sets a session with that handle |
 | `GET /oauth/callback?code=&state=` | requires that cookie to match H(state) (else 400 `state_not_bound_to_browser`, nothing consumed, no code exchange), exchanges the code at `https://api.x.com/2/oauth2/token`, calls `/2/users/me` with that token, attests each salt (recipient and sender envelopes), revokes the token, clears the cookie, 302 to `return_to#x_id=&expiry=&i0=&a0=[&i1=&a1=]`. The X token never reaches the browser |
 
 Expiry is now + 300 s. Rate limits: 20 attestations per X id per hour, 240 requests per IP per minute (in memory; a flood guard sized for ~60 people signing in behind one NAT, ~4 requests each). One card opened costs one unit
@@ -86,6 +91,8 @@ open a card on a real-mode key service, even if a signing key were reused.
 - ~~A proxy in front of the attestor must pass `Cookie` / `Set-Cookie` through (the web dev server's `/api/attestor/*`
   proxy forwards neither as of 2026-12-04)~~: it forwards both now (web/README).
 - The claim page reads the callback fragment; that page is not built here.
+- The sender proof has not been made through a real X sign-in: the test X account is suspended. Its route, signature
+  and the pages around it are tested against the fake X and in the web e2e (mock mode).
 
 ## Operator attestations (testnet only) and what they expose
 
@@ -103,4 +110,3 @@ Rules that follow, before any mainnet gate exists:
 - Misuse checks (`test/operator-attest.test.mjs`): network `m`, a missing or malformed id, salt or key, and a key of the
   wrong length are refused with exit 2 and nothing signed; a `t` attestation names `zcard:v1:t:` identities, which the
   gate's `check_identity` requires, so it can never open a mainnet card even under a gate holding the same key.
-
