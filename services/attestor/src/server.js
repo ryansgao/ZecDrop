@@ -15,14 +15,16 @@
 // anything is signed or a sign-in is started (src/appkey.js).
 // Returning visitors (BACKLOG B2, src/session.js): a successful sign-in also sets a first-party session cookie
 // (HttpOnly, Secure, SameSite=Strict, host-only, 30 days) saying "this browser proved X id N". Then, same-origin only:
-//   POST /session                                           -> { signed_in, x_id?, handle?, expires? }
+//   POST /session                                           -> { signed_in, x_id?, handle?, expires?, sender_only? }
 //   POST /session/attest { network, salts: [hex], app_pk }  -> { x_id, expiry, attestations: [{ identity, attestation }] }
+//                                                              (a full session only; a sender session gets 401)
 //   POST /session/end                                       -> { signed_in: false }  (clears the cookie)
 //   POST /session/sender { card_hash }                      -> { x_id, handle, iat, signature }  (BACKLOG A2, src/sender.js:
 //                                                              "this card was made by a browser signed in as @handle")
-//   POST /session/mock { x_access_token: "mock:<id>", handle } -> { signed_in, x_id, handle, expires }  MOCK MODE ONLY
+//   POST /session/mock { x_access_token: "mock:<id>", handle } -> { signed_in, x_id, handle, expires, sender_only }  MOCK MODE ONLY
 // A sender signs in on the send page without a card: GET /oauth/start?return_to=&signin=1 -> X -> return_to#signed_in=1
-// (session only, no attestation). These answer only a request whose Origin is one of the pages' own origins (Sec-Fetch-Site, when sent, must be
+// (no attestation). That sign-in sets a SENDER session (src/session.js): 1 hour, sender proofs only, refused by
+// /session/attest, so it can never open a card (the sender's reclaim copies included) on the device it was made on. These answer only a request whose Origin is one of the pages' own origins (Sec-Fetch-Site, when sent, must be
 // same-origin) and send no CORS headers: an attestation for the victim's id under an attacker's app key would release
 // the victim's card key, so no other origin — not even a sibling subdomain, which is "same-site" — may obtain one.
 import { createServer } from 'node:http';
@@ -37,7 +39,7 @@ import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { RateLimiter } from './ratelimit.js';
 import { signSenderProof } from './sender.js';
-import { SESSION_TTL_SEC, SessionCutoffs, cleanHandle, mintSession, readSession, sessionKeyFrom } from './session.js';
+import { SENDER_SESSION_TTL_SEC, SESSION_TTL_SEC, SessionCutoffs, cleanHandle, mintSession, readSession, sessionKeyFrom } from './session.js';
 import { XAuthError, mockWhoAmI, realMe } from './x-identity.js';
 
 /** Cookie binding an OAuth `state` to the browser that started the sign-in (login-CSRF defence). `__Host-` (host-only,
@@ -96,6 +98,7 @@ export function createAttestor({
   allowedOrigins = ['*'],
   trustedProxies = [],
   sessionTtlSec = SESSION_TTL_SEC,
+  senderSessionTtlSec = SENDER_SESSION_TTL_SEC,
   sessionCutoffs = null,
   log = () => {},
 }) {
@@ -116,8 +119,10 @@ export function createAttestor({
   const sessionAttrs = `Path=/; HttpOnly; SameSite=Strict${sessionSecure ? '; Secure' : ''}`;
   const sessionKey = sessionKeyFrom(signingKey);
   const cutoffs = sessionCutoffs ?? new SessionCutoffs({ ttlSec: sessionTtlSec, now });
-  const sessionCookie = (xId, handle) =>
-    `${SESSION_COOKIE}=${mintSession(sessionKey, { xId, handle, nowMs: now(), ttlSec: sessionTtlSec })}; Max-Age=${sessionTtlSec}; ${sessionAttrs}`;
+  const sessionCookie = (xId, handle, { senderOnly = false } = {}) => {
+    const ttlSec = senderOnly ? senderSessionTtlSec : sessionTtlSec;
+    return `${SESSION_COOKIE}=${mintSession(sessionKey, { xId, handle, nowMs: now(), ttlSec, senderOnly })}; Max-Age=${ttlSec}; ${sessionAttrs}`;
+  };
   const clearSessionCookie = `${SESSION_COOKIE}=; Max-Age=0; ${sessionAttrs}`;
   const xidLimiter = new RateLimiter({ ...perXId, now });
   const ipLimiter = new RateLimiter({ ...perIp, now });
@@ -213,7 +218,9 @@ export function createAttestor({
       return { body: { signed_in: false }, cookie: clearSessionCookie };
     }
     if (path === '/session') {
-      return { body: s ? { signed_in: true, x_id: s.xId, handle: s.handle, expires: Math.floor(s.exp / 1000) } : { signed_in: false } };
+      if (!s) return { body: { signed_in: false } };
+      const body = { signed_in: true, x_id: s.xId, handle: s.handle, expires: Math.floor(s.exp / 1000) };
+      return { body: s.senderOnly ? { ...body, sender_only: true } : body };
     }
     if (path === '/session/mock') {
       // Mock mode's stand-in for the send page's X sign-in (the claim page's mock sign-in is POST /attest).
@@ -227,7 +234,10 @@ export function createAttestor({
       }
       const handle = cleanHandle(b.handle);
       if (b.handle !== undefined && b.handle !== '' && !handle) throw new HttpError(400, 'bad_handle');
-      return { body: { signed_in: true, x_id: xId, handle, expires: Math.floor(now() / 1000) + sessionTtlSec }, cookie: sessionCookie(xId, handle) };
+      return {
+        body: { signed_in: true, x_id: xId, handle, expires: Math.floor(now() / 1000) + senderSessionTtlSec, sender_only: true },
+        cookie: sessionCookie(xId, handle, { senderOnly: true }),
+      };
     }
     if (path === '/session/sender') {
       // BACKLOG A2: sign "a browser signed in as (x_id, handle) since iat made the card with this hash". The hash is
@@ -242,6 +252,8 @@ export function createAttestor({
     }
     // /session/attest
     if (!s) throw new HttpError(401, 'no_session');
+    // The send page's sign-in signs sender proofs only: it must never open a card (BACKLOG A2 review).
+    if (s.senderOnly) throw new HttpError(401, 'sender_only_session');
     const network = parseNetwork(b.network);
     if (!Array.isArray(b.salts) || b.salts.length < 1 || b.salts.length > 2) throw new HttpError(400, 'bad_salts');
     const salts = b.salts.map((x) => hexField(x, 16, 'salt'));
@@ -341,8 +353,9 @@ export function createAttestor({
     try {
       const me = await realMe({ fetch, base: xApiBase })(token);
       const xId = me.id;
-      // X proved the id: remember this browser (B2) even if attesting below fails (e.g. rate limited).
-      cookies.push(sessionCookie(xId, me.username));
+      // X proved the id: remember this browser (B2) even if attesting below fails (e.g. rate limited). The send page's
+      // sign-in (signin=1) gets a sender session only: 1 hour, no attestations.
+      cookies.push(sessionCookie(xId, me.username, { senderOnly: !!p.signinOnly }));
       res.setHeader('set-cookie', cookies);
       if (p.signinOnly) {
         log({ event: 'oauth_signin', x_id: xId });

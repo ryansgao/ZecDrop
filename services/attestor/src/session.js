@@ -8,8 +8,13 @@
 // stateless otherwise. Rotating the attestor key ends every session of everyone.
 //
 // Cookie value: base64url(payload) "." base64url(HMAC-SHA256(key, "zecdrop-session-v1\0" || payload)), payload =
-// JSON { v: 1, x: "<numeric id>", u: "<handle or empty>", iat, exp } (unix milliseconds). The HMAC key is derived from
-// the attestor's signing seed, so there is no second secret to keep. Integrity only: nothing in it is secret.
+// JSON { v: 1, x: "<numeric id>", u: "<handle or empty>", iat, exp [, sc: "sender"] } (unix milliseconds). The HMAC key
+// is derived from the attestor's signing seed, so there is no second secret to keep. Integrity only: nothing in it is
+// secret.
+// Two kinds. A full session (the claim page's X sign-in; no `sc`) lasts 30 days and gets attestations, so it opens any
+// card sealed to that id on this browser, the sender's reclaim copies included. A sender session (`sc: "sender"`, the
+// send page's sign-in, BACKLOG A2) lasts SENDER_SESSION_TTL_SEC and only signs sender proofs: /session/attest refuses
+// it, so signing in to send on a shared or borrowed device leaves nothing there that can open a card.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { hmac } from '@noble/hashes/hmac.js';
@@ -18,6 +23,7 @@ import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { isXId } from './identity.js';
 
 export const SESSION_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
+export const SENDER_SESSION_TTL_SEC = 60 * 60; // 1 hour: long enough to make a few cards, short on a shared device
 const TAG = utf8ToBytes('zecdrop-session-v1\0');
 const MAX_COOKIE = 512;
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
@@ -27,14 +33,15 @@ export const cleanHandle = (h) => (typeof h === 'string' && HANDLE_RE.test(h) ? 
 
 const mac = (key, payloadB64) => Buffer.from(hmac(sha256, key, concatBytes(TAG, utf8ToBytes(payloadB64)))).toString('base64url');
 
-export function mintSession(key, { xId, handle = '', nowMs, ttlSec = SESSION_TTL_SEC }) {
+export function mintSession(key, { xId, handle = '', nowMs, ttlSec = SESSION_TTL_SEC, senderOnly = false }) {
   if (!isXId(xId)) throw new Error('bad x id');
-  const payload = Buffer.from(JSON.stringify({ v: 1, x: xId, u: cleanHandle(handle), iat: nowMs, exp: nowMs + ttlSec * 1000 })).toString('base64url');
+  const p = { v: 1, x: xId, u: cleanHandle(handle), iat: nowMs, exp: nowMs + ttlSec * 1000, ...(senderOnly ? { sc: 'sender' } : {}) };
+  const payload = Buffer.from(JSON.stringify(p)).toString('base64url');
   return `${payload}.${mac(key, payload)}`;
 }
 
-/** The session in a cookie value, or null if it is missing, malformed, forged, expired, or issued at or before
- *  `cutoffMs(xId)` (the id's last sign-out). */
+/** The session in a cookie value ({ xId, handle, iat, exp, senderOnly }), or null if it is missing, malformed, forged,
+ *  expired, of an unknown kind, or issued at or before `cutoffMs(xId)` (the id's last sign-out). */
 export function readSession(key, value, nowMs, cutoffMs = () => 0) {
   if (typeof value !== 'string' || value.length > MAX_COOKIE) return null;
   const dot = value.indexOf('.');
@@ -50,8 +57,9 @@ export function readSession(key, value, nowMs, cutoffMs = () => 0) {
     return null;
   }
   if (s?.v !== 1 || !isXId(s.x) || !Number.isSafeInteger(s.exp) || !Number.isSafeInteger(s.iat)) return null;
+  if (s.sc !== undefined && s.sc !== 'sender') return null;
   if (s.exp <= nowMs || s.iat > nowMs + 60_000 || s.iat <= cutoffMs(s.x)) return null;
-  return { xId: s.x, handle: cleanHandle(s.u), iat: s.iat, exp: s.exp };
+  return { xId: s.x, handle: cleanHandle(s.u), iat: s.iat, exp: s.exp, senderOnly: s.sc === 'sender' };
 }
 
 /**

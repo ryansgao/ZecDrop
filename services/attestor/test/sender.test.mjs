@@ -8,7 +8,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { createAttestor } from '../src/server.js';
 import { senderProofMessage, signSenderProof } from '../src/sender.js';
-import { mintSession, sessionKeyFrom } from '../src/session.js';
+import { SENDER_SESSION_TTL_SEC, mintSession, sessionKeyFrom } from '../src/session.js';
 
 const T0 = Date.UTC(2026, 11, 11, 12, 0, 0);
 const PAGE = 'https://zec.example';
@@ -45,7 +45,7 @@ async function signInOnly(s) {
   const cb = await fetch(`${s.base}/oauth/callback?code=the-code&state=${state}`, { redirect: 'manual', headers: { cookie: st.headers.get('set-cookie').split(';')[0] } });
   assert.equal(cb.status, 302);
   const line = cb.headers.getSetCookie().find((c) => /zecdrop_session=/.test(c));
-  return { cookie: line?.split(';')[0], location: cb.headers.get('location') };
+  return { cookie: line?.split(';')[0], line, location: cb.headers.get('location') };
 }
 
 const post = (s, path, body, headers = {}) =>
@@ -65,12 +65,13 @@ test('send-page sign-in (signin=1): X proves the id, a session is set, nothing i
   const calls = [];
   const s = await start({ mode: 'real', fetch: fakeX('1234', 'alice', calls), oauth: OAUTH });
   t.after(s.close);
-  const { cookie, location } = await signInOnly(s);
+  const { cookie, line, location } = await signInOnly(s);
   assert.equal(location, `${PAGE}/s#signed_in=1`);
   assert.match(cookie, /^__Host-zecdrop_session=/);
+  assert.ok(line.split(';').map((x) => x.trim()).includes(`Max-Age=${SENDER_SESSION_TTL_SEC}`), 'the cookie lasts an hour, not 30 days');
   assert.ok(calls.includes('/2/oauth2/revoke'));
   const st = await post(s, '/session', {}, { cookie });
-  assert.deepEqual(await st.json(), { signed_in: true, x_id: '1234', handle: 'alice', expires: T0 / 1000 + 30 * 86400 });
+  assert.deepEqual(await st.json(), { signed_in: true, x_id: '1234', handle: 'alice', expires: T0 / 1000 + 3600, sender_only: true });
   // card parameters with signin=1 are refused, and return_to must still be one of ours
   for (const extra of [{ app_pk: '00' }, { salts: '00' }, { network: 't' }]) {
     const r = await fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: `${PAGE}/s`, signin: '1', ...extra }), { redirect: 'manual' });
@@ -82,11 +83,45 @@ test('send-page sign-in (signin=1): X proves the id, a session is set, nothing i
   assert.equal(evil.status, 400);
 });
 
+test('the send page\'s sign-in can never open a card: /session/attest refuses it; it ends after an hour', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX('1234', 'alice'), oauth: OAUTH });
+  t.after(s.close);
+  const { cookie } = await signInOnly(s);
+  const attest = await post(s, '/session/attest', { network: 't', salts: ['00'.repeat(16), '11'.repeat(16)], app_pk: '00' }, { cookie });
+  assert.equal(attest.status, 401);
+  assert.equal((await attest.json()).error, 'sender_only_session');
+  assert.equal((await post(s, '/session/sender', { card_hash: HASH }, { cookie })).status, 200);
+  // the kind is inside the MAC: dropping "sc" to turn it into a full session breaks the cookie
+  const [payload, mac] = cookie.split('=')[1].split('.');
+  const full = JSON.parse(Buffer.from(payload, 'base64url'));
+  assert.equal(full.sc, 'sender');
+  delete full.sc;
+  const stripped = `__Host-zecdrop_session=${Buffer.from(JSON.stringify(full)).toString('base64url')}.${mac}`;
+  assert.deepEqual(await (await post(s, '/session', {}, { cookie: stripped })).json(), { signed_in: false });
+  assert.equal((await post(s, '/session/attest', { network: 't', salts: ['00'.repeat(16)], app_pk: '00' }, { cookie: stripped })).status, 401);
+  // an unknown kind is refused, not read as a full session
+  const odd = `__Host-zecdrop_session=${Buffer.from(JSON.stringify({ ...full, sc: 'admin' })).toString('base64url')}.${mac}`;
+  assert.deepEqual(await (await post(s, '/session', {}, { cookie: odd })).json(), { signed_in: false });
+  s.clock.t = T0 + SENDER_SESSION_TTL_SEC * 1000;
+  assert.deepEqual(await (await post(s, '/session', {}, { cookie })).json(), { signed_in: false });
+  assert.equal((await post(s, '/session/sender', { card_hash: HASH }, { cookie })).status, 401, 'an hour later');
+});
+
+test('a full session (the claim page\'s sign-in) still signs sender proofs on the send page', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX('1234', 'alice'), oauth: OAUTH });
+  t.after(s.close);
+  const full = `__Host-zecdrop_session=${mintSession(sessionKeyFrom(s.sk), { xId: '1234', handle: 'alice', nowMs: T0 })}`;
+  assert.deepEqual(await (await post(s, '/session', {}, { cookie: full })).json(), { signed_in: true, x_id: '1234', handle: 'alice', expires: T0 / 1000 + 30 * 86400 });
+  const r = await post(s, '/session/sender', { card_hash: HASH }, { cookie: full });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).handle, 'alice');
+});
+
 test('/session/sender signs the session id, handle and sign-in time over the page hash; no CORS', async (t) => {
   const s = await start({ mode: 'real', fetch: fakeX('1234', 'alice'), oauth: OAUTH });
   t.after(s.close);
   const { cookie } = await signInOnly(s);
-  s.clock.t = T0 + 5 * 86400e3; // the proof carries when X checked the handle, not when the card was made
+  s.clock.t = T0 + 30 * 60e3; // the proof carries when X checked the handle, not when the card was made
   // id and handle in the body are ignored: only the session's are signed
   const r = await post(s, '/session/sender', { card_hash: HASH, x_id: '9999', handle: 'mallory' }, { cookie, 'sec-fetch-site': 'same-origin' });
   assert.equal(r.status, 200);
@@ -168,8 +203,9 @@ test('mock mode: /session/mock signs in a sender with a handle (loopback pages o
   const LOCAL = 'http://127.0.0.1:18790';
   const r = await post(s, '/session/mock', { x_access_token: 'mock:5678', handle: 'bob' }, { origin: LOCAL });
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { signed_in: true, x_id: '5678', handle: 'bob', expires: T0 / 1000 + 30 * 86400 });
+  assert.deepEqual(await r.json(), { signed_in: true, x_id: '5678', handle: 'bob', expires: T0 / 1000 + 3600, sender_only: true });
   const cookie = r.headers.get('set-cookie').split(';')[0];
+  assert.equal((await post(s, '/session/attest', { network: 'r', salts: ['00'.repeat(16)], app_pk: '00'.repeat(32) }, { origin: LOCAL, cookie })).status, 401, 'mock sender session opens nothing either');
   assert.match(cookie, /^zecdrop_session=/);
   const p = await (await post(s, '/session/sender', { card_hash: HASH }, { origin: LOCAL, cookie })).json();
   const pub = hexToBytes(s.att.pubkey);
