@@ -1,6 +1,13 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2) and the v=2 link (rev 3, 2026-12-11)
 
 The one contract every part of this repo shares. Change it only by bumping `v`.
+
+Rev 3 (2026-12-11) adds sealed link **`v=2`**: the same keys and envelope layout, but the envelopes are version `0x02`
+and their AEAD also binds the link's `v`, `n`, `h`, `a` and `from`, so editing any of them in a posted link makes the
+card refuse to open (a tester raised the amount to 10,000,000 ZEC by editing `a=`). Identity strings, the NEAR mapping,
+the attestor and the relayer are unchanged. The send page emits `v=2` from this revision on; `v=1` links still open,
+with their fields shown as unchecked. Whatever the version, the claim page shows the card's **on-chain balance** as its
+amount once it opens and never presents a link field as fact before that (section 2).
 
 Rev 2 (2026-12-04) changes no bytes on the wire. It writes down what the code already does where rev 1 was silent or
 wrong (section 2 birthday line; `serialize(K)`; the release blob; `expiry` and the attestation tag), pins the NEAR CKD
@@ -31,13 +38,26 @@ https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<en
 - `n`: network (mainnet / testnet / regtest). `h`: birthday height of the card (section 1 `height`). It lives in the
   link only: the envelope seals exactly the 32 card-secret bytes (section 3) and nothing else.
 - `r`, `s`: base64url (no padding) envelopes (section 3). `s` is optional (absent = no reclaim via X).
-- **`h`, `a` and `from` are unauthenticated advisory fields.** They sit outside the envelope's AEAD (its aad is
+- **`v=1`: `h`, `a` and `from` are unauthenticated advisory fields.** They sit outside the envelope's AEAD (its aad is
   `version || salt || U`), so anyone who re-posts the link can change them and nothing detects it.
+- **`v=2` (rev 3): they are bound.** Both envelopes are version `0x02` and their aad is
+  `0x02 || salt || U || SHA-256(utf8("zcard v2 meta") || 0x00 || utf8(meta))`, where
+  `meta = "v=2&n=<n>&h=<h>[&a=<a>][&from=<from>]"`: the link's own encoding of those keys, in link order, absent keys
+  left out (`packages/seal` `linkMeta`). Editing, adding or removing any of them makes the AEAD fail, which the claim
+  page reports as "sealed to a different account, or the link was changed after it was made" (one bit: the two cannot
+  be told apart). `s` itself is not bound: dropping the sender envelope only drops the reclaim copy. A `v=2` link must
+  carry only `0x02` envelopes and a `v=1` link only `0x01` ones; the parser refuses a mix.
+  What binding proves: the fields are what the card's maker wrote. It does not prove the maker is the X account named
+  in `from` (that needs the sender to sign in; backlog A2), nor that the card holds `a` (only the chain says that).
+- **Display rule (both versions).** Before the card opens, the claim page shows `a` and `from` only as "the link says
+  …". After it opens, it scans the card and shows the on-chain balance as the amount, with a warning if it holds less
+  than `a` or nothing. Where it cannot read the chain (mainnet, or no light-wallet server) it says what the amount rests
+  on (the `v=2` binding, or nothing for `v=1`) and that the wallet shows the real amount.
   - `h` is used only as the wallet's scan start. A wrong `h` can make a wallet miss or slowly find the funding note
     (rescan from an earlier height fixes it); it can never move or lose money, because the key decides the address.
   - `a` and `from` are display only. The claim page shows the on-chain amount after unsealing and must not copy `a`,
     `from` or any other link field into the unsealed card link (section 1) it hands to the wallet.
-  - Making any of them authenticated needs a `v` bump (put them in the aad or the sealed bytes).
+  - ~~Making any of them authenticated needs a `v` bump (put them in the aad or the sealed bytes).~~ Done as `v=2`.
 - Only base64url and decimal characters, plus `&`, `=`, and `.` in `a`. Fragments pass through X's link shortener, which
   can read them; the seal, not the `#`, protects the card.
 - Parser (packages/seal `parseSealedLink`) is strict: unknown or duplicate keys, a query string, a path other than `/c`,
@@ -47,7 +67,7 @@ https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<en
 ## 3. Envelope (identity-based encryption, Boneh–Franklin style over BLS12-381)
 
 ```
-envelope = 0x01 (version) || salt[16] || U[96] (G2, compressed) || nonce[24] || ciphertext[32 + 16 tag]
+envelope = version (0x01, or 0x02 for v=2 links) || salt[16] || U[96] (G2, compressed) || nonce[24] || ciphertext[32 + 16 tag]
 ```
 Total 1 + 16 + 96 + 24 + 48 = 185 bytes → 247 base64url characters.
 
@@ -62,7 +82,8 @@ Total 1 + 16 + 96 + 24 + 48 = 185 bytes → 247 base64url characters.
 - **Encrypt** (sender's browser): `r` random scalar in [1, q−1] (48 random bytes reduced mod q); `U = r·G2`;
   `K = e(Q, MPK)^r`, computed as `e(r·Q, MPK)` (same GT element by bilinearity), where `MPK = msk·G2` is the key
   service's master public key (96-byte compressed G2); `k = HKDF-SHA256(ikm = serialize(K), salt = salt,
-  info = "zcard v1 key", L = 32)`; ciphertext = XChaCha20-Poly1305(k, nonce, card_secret_32, aad = version||salt||U).
+  info = "zcard v1 key", L = 32)`; ciphertext = XChaCha20-Poly1305(k, nonce, card_secret_32, aad = version||salt||U), plus `|| SHA-256(tag || meta)` for
+  version `0x02` (section 2).
 - **`serialize(K)`** = `bls12_381.fields.Fp12.toBytes(K)` from @noble/curves 2.4.0: 576 bytes, twelve 48-byte
   big-endian Fp limbs in tower order `c0.c0.c0, c0.c0.c1, c0.c1.c0, c0.c1.c1, c0.c2.c0, c0.c2.c1, c1.c0.c0, c1.c0.c1,
   c1.c1.c0, c1.c1.c1, c1.c2.c0, c1.c2.c1` (Fp12 = Fp6[w], Fp6 = Fp2[v], Fp2 = Fp[u]; `cX` = coefficient of the

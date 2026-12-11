@@ -1,9 +1,9 @@
-// Regenerate test/vectors/envelope-v1.json. Run: node scripts/make-vectors.ts
+// Regenerate test/vectors/envelope-v1.json and envelope-v2.json. Run: node scripts/make-vectors.ts
 // Only rerun on purpose: the vectors pin the wire format; a diff means the format changed.
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { hex } from '@scure/base';
 import { detRandom } from '../test/helpers.ts';
-import { mockMasterKey, sealCard, identityString, envelopeSalt, mockExtract, identityPoint, sealToAppKey, appKeypair, buildSealedLink } from '../src/index.ts';
+import { mockMasterKey, sealCard, identityString, envelopeSalt, mockExtract, identityPoint, sealToAppKey, appKeypair, buildSealedLink, linkMeta } from '../src/index.ts';
 
 const mk = mockMasterKey(detRandom('zcard vector msk'));
 const cases = [
@@ -47,3 +47,22 @@ writeFileSync(
   JSON.stringify({ format: 'FORMAT-v1 section 3/2/4', dst: 'ZCARD-V1-BLS12381G1_XMD:SHA-256_SSWU_RO_', mskHex: mk.mskHex, mpkHex: mk.mpkHex, envelopes, release, link }, null, 2) + '\n',
 );
 console.log('wrote test/vectors/envelope-v1.json');
+
+// v=2 (FORMAT rev 3): a link whose two envelopes bind its fields.
+const v2Fields = { network: 't' as const, height: 3_600_000, amount: '0.25', from: 'alice_99' };
+const meta = linkMeta(v2Fields);
+const v2Secret = detRandom('zcard v2 vector secret')(32);
+const v2Env = [['1234', 'r'], ['5678', 's']].map(([xId, role]) => {
+  const env = sealCard(v2Secret, xId, 't', mk.mpkHex, { meta, randomBytes: detRandom(`zcard v2 vector env ${role}`) });
+  const identity = identityString(xId, envelopeSalt(env.bytes), 't');
+  return { role, xId, identity, dHex: mockExtract(mk.msk, identity), envelopeHex: hex.encode(env.bytes) };
+});
+const v2Link = buildSealedLink({
+  origin: 'https://zcard.example', ...v2Fields, recipient: hex.decode(v2Env[0].envelopeHex), sender: hex.decode(v2Env[1].envelopeHex),
+});
+writeFileSync(
+  new URL('../test/vectors/envelope-v2.json', import.meta.url),
+  JSON.stringify({ format: 'FORMAT rev 3: v=2 link, envelope version 0x02 binds linkMeta', mskHex: mk.mskHex, mpkHex: mk.mpkHex,
+    meta, cardSecretHex: hex.encode(v2Secret), envelopes: v2Env, link: v2Link }, null, 2) + '\n',
+);
+console.log('wrote test/vectors/envelope-v2.json');

@@ -106,6 +106,40 @@ export function fromClaimText(from) {
 }
 
 /**
+ * The Amount row before a sealed card opens. The link's `a` is never shown as fact: on a v=2 link the envelope binds
+ * it (an edited link refuses to open), on any link the real amount is read from the chain once the card opens.
+ */
+export function amountBeforeOpenText(amount) {
+  return amount ? `the link says ${amount} ZEC; the real amount shows once the card opens` : 'shows once the card opens';
+}
+
+/**
+ * The Amount row once the card is open and scanned: the chain's balance is the amount. Returns { text, warn }, with
+ * warn set when the card holds less than the link stated (or nothing). `stated` is the link's decimal ZEC string.
+ */
+export function amountOnChainText({ stated, balanceZats, spendableZats }) {
+  const bal = BigInt(balanceZats);
+  if (bal === 0n) {
+    return {
+      text: 'the card is empty on the Zcash network',
+      warn: `${stated ? `The link says ${stated} ZEC, but the` : 'The'} card is empty: it was already claimed, or it has not been funded yet.`,
+    };
+  }
+  const pending = BigInt(spendableZats) < bal ? ' (some of it is not confirmed yet)' : '';
+  const out = { text: `${zatsToZec(bal)} ZEC on the Zcash network${pending}`, warn: '' };
+  if (stated && bal < zecToZats(stated)) out.warn = `The link says ${stated} ZEC, but the card holds only ${zatsToZec(bal)} ZEC.`;
+  return out;
+}
+
+/** The Amount row once the card is open but this page cannot read the chain (mainnet, or no light-wallet server). */
+export function amountUncheckedText({ stated, version }) {
+  if (!stated) return 'your wallet shows it after you redeem';
+  return version === 2
+    ? `${stated} ZEC, as the sender wrote it (the link was not changed since); your wallet shows the real amount`
+    : `the link says ${stated} ZEC (an older link: not checked); your wallet shows the real amount`;
+}
+
+/**
  * Sign-in return fragments the attestor writes over the card's fragment (FORMAT-v1 §5, services/attestor oauth):
  * success "#x_id=&expiry=&i0=&a0=[&i1=&a1=]" or failure "#error=<code>". Returns { kind: 'success' | 'error', error }
  * or null for anything else (a sealed card link never carries these keys).

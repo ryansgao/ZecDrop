@@ -2,6 +2,7 @@ export { SealError, type SealErrorCode } from './errors.ts';
 export { networkCode, canonicalXId, type Network, type NetworkCode, type NetworkName } from './network.ts';
 export {
   ENVELOPE_VERSION,
+  ENVELOPE_VERSION_META,
   ENVELOPE_LEN,
   ENVELOPE_B64_LEN,
   SALT_LEN,
@@ -24,7 +25,7 @@ export {
   type ParsedEnvelope,
   type MockMasterKey,
 } from './envelope.ts';
-export { buildSealedLink, parseSealedLink, type SealedLink, type SealedLinkInput } from './link.ts';
+export { buildSealedLink, parseSealedLink, linkMeta, type SealedLink, type SealedLinkInput } from './link.ts';
 export { APP_BLOB_VERSION, appKeypair, sealToAppKey, openWithAppKey, type AppKeypair } from './appkey.ts';
 export {
   NEAR_CKD_DST,

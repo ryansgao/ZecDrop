@@ -65,7 +65,7 @@ async function main() {
     const sealedTo = (await page.locator('#sealed-to').textContent().catch(() => '')).trim();
     const address = (await page.locator('#address').textContent().catch(() => '')).trim();
     report('send page seals a testnet card offline with the pinned NEAR constants (no key-service call)',
-      new RegExp(`^https://[^/]+/c#v=1&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}${from ? '&s=[A-Za-z0-9_-]{247}' : ''}`).test(sealed) && !api.some((p) => p.startsWith('/api/keyservice')),
+      new RegExp(`^https://[^/]+/c#v=2&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}${from ? '&s=[A-Za-z0-9_-]{247}' : ''}`).test(sealed) && !api.some((p) => p.startsWith('/api/keyservice')),
       { sealedTo, linkLength: sealed.length, birthday: Number(sealed.split('&h=')[1]?.split('&')[0]), api: [...new Set(api)] });
 
     const claim = await context.newPage();

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { bech32m } from '@scure/base';
 import {
-  accountName, bearerShareText, composeIntent, fromClaimText, fundingAmount, inXViewer, isGiftLink, isNewAccount,
+  accountName, amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerShareText, composeIntent, fromClaimText, fundingAmount, inXViewer, isGiftLink, isNewAccount,
   normAmount, normHandle, normXId, oauthErrorText, oauthReturn, parseFragment, parseSendFragment, reclaimNeedsConfirm,
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
   bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText,
@@ -402,4 +402,26 @@ test('latestBlockHeight reads the height from a gRPC-web GetLatestBlock answer',
   assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, 9, 0x08])), null, 'truncated');
   assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, 0])), null, 'empty message');
   assert.equal(latestBlockHeight(new Uint8Array([0x00, 0, 0, 0, 1, 0x08])), null, 'unterminated varint');
+});
+
+test('amount rows: the link\'s amount is never shown as fact; the chain balance is (FORMAT-v2 section 2)', () => {
+  assert.equal(amountBeforeOpenText('0.05'), 'the link says 0.05 ZEC; the real amount shows once the card opens');
+  assert.equal(amountBeforeOpenText(undefined), 'shows once the card opens');
+  // on-chain: balance is the amount; less than stated or empty warns; unconfirmed part is said
+  assert.deepEqual(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 5_010_000 }),
+    { text: '0.0501 ZEC on the Zcash network', warn: '' });
+  assert.deepEqual(amountOnChainText({ stated: '10000000', balanceZats: 5_010_000, spendableZats: 5_010_000 }),
+    { text: '0.0501 ZEC on the Zcash network', warn: 'The link says 10000000 ZEC, but the card holds only 0.0501 ZEC.' });
+  assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 0 }).text,
+    '0.0501 ZEC on the Zcash network (some of it is not confirmed yet)');
+  assert.deepEqual(amountOnChainText({ stated: '0.05', balanceZats: 0, spendableZats: 0 }), {
+    text: 'the card is empty on the Zcash network',
+    warn: 'The link says 0.05 ZEC, but the card is empty: it was already claimed, or it has not been funded yet.',
+  });
+  assert.equal(amountOnChainText({ balanceZats: 0, spendableZats: 0 }).warn,
+    'The card is empty: it was already claimed, or it has not been funded yet.');
+  // no chain access: say what it rests on
+  assert.match(amountUncheckedText({ stated: '0.05', version: 2 }), /^0\.05 ZEC, as the sender wrote it \(the link was not changed since\)/);
+  assert.match(amountUncheckedText({ stated: '0.05', version: 1 }), /older link: not checked/);
+  assert.equal(amountUncheckedText({ version: 2 }), 'your wallet shows it after you redeem');
 });

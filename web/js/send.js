@@ -5,7 +5,7 @@
 //    the sealed link to post, the card address to fund, and an optional backup. Testnet (t) seals to the NEAR key
 //    network with the pinned GATE and MPK (js/near-constants.js, FORMAT-v1 §3.1); regtest (r) to the mock key service's MPK.
 // Design: docs/design.html sections 2 and 2b. Format: docs/FORMAT-v1.md sections 1-3 and 6.
-import { buildSealedLink, sealCard } from '/lib/seal.browser.js';
+import { buildSealedLink, linkMeta, sealCard } from '/lib/seal.browser.js';
 import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, setText, show } from './common.js';
 import {
   accountName, aboveDust, safeBirthdayHeight, latestBlockHeight, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
@@ -257,18 +257,17 @@ async function makeSealed() {
   // t: NEAR CKD, sealed offline with the pinned GATE + MPK (no request). r: the mock key service's MPK.
   const kn = keyNetwork(network, config);
   const mpk = kn.kind === 'near' ? kn.mpk : (await getJSON('/api/keyservice/mpk')).mpk;
-  const opts = kn.kind === 'near' ? { hashToG1: kn.hashToG1 } : {};
+  const fromDisplay = senderId ? normHandle(state.reclaim.handle) || senderId : null;
+  const fields = { network, height, amount, ...(fromDisplay ? { from: fromDisplay } : {}) };
+  // v=2: both envelopes bind the link's fields, so an edited amount or sender makes the card refuse to open.
+  const opts = { meta: linkMeta(fields), ...(kn.kind === 'near' ? { hashToG1: kn.hashToG1 } : {}) };
   const card = await newCard(f);
   const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
   const r = sealCard(secret, rec.id, network, mpk, opts);
   const s = senderId ? sealCard(secret, senderId, network, mpk, opts) : null;
   secret.fill(0);
 
-  const fromDisplay = senderId ? normHandle(state.reclaim.handle) || senderId : null;
-  const sealed = buildSealedLink({
-    origin: location.origin, network, height, recipient: r.bytes,
-    ...(s ? { sender: s.bytes } : {}), amount, ...(fromDisplay ? { from: fromDisplay } : {}),
-  });
+  const sealed = buildSealedLink({ origin: location.origin, ...fields, recipient: r.bytes, ...(s ? { sender: s.bytes } : {}) });
   state.card = card;
   state.sealed = sealed;
 

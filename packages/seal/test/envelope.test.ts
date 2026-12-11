@@ -123,8 +123,12 @@ test('tampering with any field fails', () => {
   }
   // version byte
   const v = env.bytes.slice();
-  v[0] = 2;
+  v[0] = 3;
   assert.throws(() => openEnvelope(v, d, '1234', 't'), isCode('bad-version'));
+  // 1 -> 2 changes the aad: refused without link fields, fails to open with them
+  v[0] = 2;
+  assert.throws(() => openEnvelope(v, d, '1234', 't'), isCode('bad-input'));
+  assert.throws(() => openEnvelope(v, d, '1234', 't', { meta: 'v=2&n=t&h=1' }), isCode('decrypt-failed'));
   // length
   assert.throws(() => openEnvelope(env.bytes.subarray(0, 184), d, '1234', 't'), isCode('bad-length'));
   assert.throws(() => openEnvelope(env.b64 + 'A', d, '1234', 't'), (e: unknown) => e instanceof SealError);

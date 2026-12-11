@@ -5431,6 +5431,8 @@ function asBytes(x, len, what) {
 
 // src/envelope.ts
 var ENVELOPE_VERSION = 1;
+var ENVELOPE_VERSION_META = 2;
+var META_TAG = utf8ToBytes("zcard v2 meta\0");
 var SALT_LEN = 16;
 var U_LEN = 96;
 var NONCE_LEN = 24;
@@ -5487,6 +5489,12 @@ function randomScalar(rand) {
 function kdf(K, salt) {
   return hkdf(sha256, Fp122.toBytes(K), salt, KDF_INFO, 32);
 }
+function envelopeAad(version, salt, U, meta) {
+  const head = concatBytes(Uint8Array.of(version), salt, U);
+  if (version === ENVELOPE_VERSION) return head;
+  if (typeof meta !== "string") throw new SealError("bad-input", "a version 2 envelope needs the link fields (meta)");
+  return concatBytes(head, sha256(concatBytes(META_TAG, utf8ToBytes(meta))));
+}
 function sealCard(cardSecret32, xId, network, mpkG2Hex, opts = {}) {
   const rand = opts.randomBytes ?? randomBytes;
   const secret = asBytes(cardSecret32, SECRET_LEN, "card secret");
@@ -5498,8 +5506,10 @@ function sealCard(cardSecret32, xId, network, mpkG2Hex, opts = {}) {
   const K = bls12_381.pairing(Q.multiply(r), mpk);
   const k = kdf(K, salt);
   const nonce = rand(NONCE_LEN);
-  const header = concatBytes(Uint8Array.of(ENVELOPE_VERSION), salt, U.toBytes(true));
-  const ct = xchacha20poly1305(k, nonce, header).encrypt(secret);
+  const version = opts.meta === void 0 ? ENVELOPE_VERSION : ENVELOPE_VERSION_META;
+  const Ub = U.toBytes(true);
+  const header = concatBytes(Uint8Array.of(version), salt, Ub);
+  const ct = xchacha20poly1305(k, nonce, envelopeAad(version, salt, Ub, opts.meta)).encrypt(secret);
   const bytes = concatBytes(header, nonce, ct);
   if (bytes.length !== ENVELOPE_LEN) throw new Error("internal: envelope length");
   return { bytes, b64: b64uEncode(bytes) };
@@ -5507,7 +5517,8 @@ function sealCard(cardSecret32, xId, network, mpkG2Hex, opts = {}) {
 function parseEnvelope(envelope) {
   const b = typeof envelope === "string" ? b64uDecode(envelope, "envelope") : envelope;
   if (b.length !== ENVELOPE_LEN) throw new SealError("bad-length", `envelope must be ${ENVELOPE_LEN} bytes, got ${b.length}`);
-  if (b[0] !== ENVELOPE_VERSION) throw new SealError("bad-version", `envelope version ${b[0]} is not supported`);
+  if (b[0] !== ENVELOPE_VERSION && b[0] !== ENVELOPE_VERSION_META)
+    throw new SealError("bad-version", `envelope version ${b[0]} is not supported`);
   let o = 1;
   const take = (n) => b.subarray(o, o += n);
   return { version: b[0], salt: take(SALT_LEN), U: take(U_LEN), nonce: take(NONCE_LEN), ciphertext: take(SECRET_LEN + TAG_LEN) };
@@ -5529,12 +5540,12 @@ function openEnvelope(envelope, dG1Hex, xId, network, opts = {}) {
     if (!Fp122.eql(bls12_381.pairing(d, G2.BASE), bls12_381.pairing(Q, mpk)))
       throw new SealError("key-mismatch", `d is not the key for ${identity}`);
   }
+  const aad = envelopeAad(e.version, e.salt, e.U, opts.meta);
   const k = kdf(bls12_381.pairing(d, U), e.salt);
-  const header = concatBytes(Uint8Array.of(e.version), e.salt, e.U);
   try {
-    return xchacha20poly1305(k, e.nonce, header).decrypt(e.ciphertext);
+    return xchacha20poly1305(k, e.nonce, aad).decrypt(e.ciphertext);
   } catch {
-    throw new SealError("decrypt-failed", "envelope does not open with this key (wrong X id, wrong network, or tampered)");
+    throw new SealError("decrypt-failed", e.version === ENVELOPE_VERSION_META ? "envelope does not open with this key (wrong X id, wrong network, or the link was changed after it was made)" : "envelope does not open with this key (wrong X id, wrong network, or tampered)");
   }
 }
 function mockMasterKey(randomBytes4 = randomBytes) {
@@ -5557,6 +5568,20 @@ function envBytes(e, what) {
   if (b.length !== ENVELOPE_LEN) throw new SealError("bad-link", `${what} envelope must be ${ENVELOPE_LEN} bytes`);
   parseEnvelope(b);
   return b;
+}
+var ENV_VERSION_FOR_LINK = { 1: ENVELOPE_VERSION, 2: ENVELOPE_VERSION_META };
+function linkMeta(x) {
+  checkFields(x);
+  let n;
+  try {
+    n = networkCode(x.network);
+  } catch (e) {
+    throw new SealError("bad-link", e.message);
+  }
+  const parts = ["v=2", `n=${n}`, `h=${x.height}`];
+  if (x.amount !== void 0) parts.push(`a=${x.amount}`);
+  if (x.from !== void 0) parts.push(`from=${x.from}`);
+  return parts.join("&");
 }
 function checkOrigin(origin) {
   let u;
@@ -5584,8 +5609,12 @@ function buildSealedLink(x) {
   } catch (e) {
     throw new SealError("bad-link", e.message);
   }
-  const parts = [`v=1`, `n=${n}`, `h=${x.height}`, `r=${b64uEncode(envBytes(x.recipient, "recipient"))}`];
-  if (x.sender !== void 0) parts.push(`s=${b64uEncode(envBytes(x.sender, "sender"))}`);
+  const r = envBytes(x.recipient, "recipient");
+  const sb = x.sender !== void 0 ? envBytes(x.sender, "sender") : void 0;
+  const v = r[0] === ENVELOPE_VERSION_META ? 2 : 1;
+  if (sb && sb[0] !== r[0]) throw new SealError("bad-link", "recipient and sender envelopes have different versions");
+  const parts = [`v=${v}`, `n=${n}`, `h=${x.height}`, `r=${b64uEncode(r)}`];
+  if (sb) parts.push(`s=${b64uEncode(sb)}`);
   if (x.amount !== void 0) parts.push(`a=${x.amount}`);
   if (x.from !== void 0) parts.push(`from=${x.from}`);
   return `${origin}/c#${parts.join("&")}`;
@@ -5617,19 +5646,26 @@ function parseSealedLink(link) {
     if (m.has(k)) throw new SealError("bad-link", `duplicate parameter ${k}`);
     m.set(k, v);
   }
-  if (m.get("v") !== "1") throw new SealError("bad-version", `sealed link version ${JSON.stringify(m.get("v"))} is not supported`);
+  const vs = m.get("v");
+  if (vs !== "1" && vs !== "2") throw new SealError("bad-version", `sealed link version ${JSON.stringify(vs)} is not supported`);
+  const version = vs === "2" ? 2 : 1;
   const n = m.get("n");
   if (n !== "m" && n !== "t" && n !== "r") throw new SealError("bad-link", "n must be m, t or r");
   const h = m.get("h");
   if (h === void 0 || !HEIGHT_RE.test(h)) throw new SealError("bad-link", "h must be a decimal height");
   const r = m.get("r");
   if (r === void 0) throw new SealError("bad-link", "missing r");
-  const out = { origin, network: n, height: Number(h), recipient: envBytes(r, "recipient") };
+  const out = { version, origin, network: n, height: Number(h), recipient: envBytes(r, "recipient") };
   const s = m.get("s");
   if (s !== void 0) out.sender = envBytes(s, "sender");
   if (m.has("a")) out.amount = m.get("a");
   if (m.has("from")) out.from = m.get("from");
   checkFields(out);
+  for (const env of [out.recipient, out.sender]) {
+    if (env && env[0] !== ENV_VERSION_FOR_LINK[version])
+      throw new SealError("bad-link", `a v=${version} link must carry version ${ENV_VERSION_FOR_LINK[version]} envelopes`);
+  }
+  if (version === 2) out.meta = linkMeta(out);
   return out;
 }
 
@@ -6591,6 +6627,7 @@ export {
   ENVELOPE_B64_LEN,
   ENVELOPE_LEN,
   ENVELOPE_VERSION,
+  ENVELOPE_VERSION_META,
   MOCK_H2C_DST,
   NEAR_APP_ID_PREFIX,
   NEAR_CKD,
@@ -6609,6 +6646,7 @@ export {
   envelopeSalt,
   identityPoint,
   identityString,
+  linkMeta,
   mockExtract,
   mockHashToG1,
   mockMasterKey,

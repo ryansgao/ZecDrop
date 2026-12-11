@@ -31,7 +31,7 @@
       <dt>Amount</dt><dd id="amount-note">not given</dd>
       <dt>Network</dt><dd id="network"></dd>
     </dl>
-    <p class="small">From and amount are written in the link by whoever made it and are not checked: anyone can put any name there. Only the X account the card is sealed to can open it, and Zodl shows the real balance after you redeem.</p>
+    <p class="small" id="fields-note">Anyone can make a link that names any sender or amount, so this page never shows them as fact. Once the card opens, the amount above is read from the Zcash network. A link changed after it was made does not open. Only the X account the card is sealed to can open it.</p>
 
     <div id="signin">
       <button id="signin-btn" class="primary" type="button">Sign in with X</button>
@@ -47,6 +47,8 @@
 
   <section id="opened" hidden>
     <p class="ok" id="opened-as"></p>
+    <p id="opened-amount" hidden></p>
+    <p id="amount-warn" class="banner warn" role="alert" hidden></p>
     <p id="bearer-note" class="banner hint" hidden>This link is the money: anyone who has it can take it. Claim it soon, and don't share this page's link.</p>
     <h2>Put it in Zodl</h2>
     <ol>

@@ -106,7 +106,7 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   await expect(page.locator('#cli-banner')).toBeHidden();
   await expect(page.locator('#fund-amount')).toHaveText('0.0501');
   expect(card.address).toMatch(/^utest1[0-9a-z]+$/);
-  expect(card.sealed).toMatch(new RegExp(`^${baseURL}/c#v=1&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}&s=[A-Za-z0-9_-]{247}&a=0\\.05&from=bob$`));
+  expect(card.sealed).toMatch(new RegExp(`^${baseURL}/c#v=2&n=t&h=\\d+&r=[A-Za-z0-9_-]{247}&s=[A-Za-z0-9_-]{247}&a=0\\.05&from=bob$`));
   const post = new URL(await page.locator('#post').getAttribute('href'));
   expect(post.origin + post.pathname).toBe('https://x.com/intent/tweet');
   expect(post.searchParams.get('text')).toBe(`@alice I sent you some ZEC (private Zcash). Only your X account can claim it: ${card.sealed}`);
@@ -122,10 +122,13 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   await expect(claim.locator('#card')).toBeVisible();
   await expect(claim.locator('#inapp')).toBeHidden();
   await expect(claim.locator('#from')).toHaveText('the link says it is from @bob');
-  await expect(claim.locator('#amount-note')).toHaveText('0.05 ZEC');
+  // The link's amount is never shown as fact before the card opens (FORMAT-v2 §2).
+  await expect(claim.locator('#amount-note')).toHaveText('the link says 0.05 ZEC; the real amount shows once the card opens');
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  // No light-wallet server in this run, so the page says what the amount rests on: the v=2 binding, then the wallet.
+  await expect(claim.locator('#amount-note')).toHaveText('0.05 ZEC, as the sender wrote it (the link was not changed since); your wallet shows the real amount');
   await expect(claim.locator('#card-address')).toHaveText(card.address);
   await claim.locator('#copy-gift').click();
   const gift = await clipboard(claim);
@@ -140,11 +143,36 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   expect(claimProblems).toEqual([]);
 });
 
+test('an edited amount (the 11 Dec report: &a=10000000) is shown only as the link\'s claim, and the card then refuses to open', async ({ page, baseURL }) => {
+  // No reclaim copy, so each try is one relayer claim (the mock relayer allows 10 per minute per address).
+  const card = await makeCard(page, { from: '' });
+  const edited = card.sealed.replace('&a=0.05', '&a=10000000');
+  expect(edited).not.toBe(card.sealed);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(edited);
+  await expect(claim.locator('#amount-note')).toHaveText('the link says 10000000 ZEC; the real amount shows once the card opens');
+  await signIn(claim, '1234');
+  await expect(claim.locator('#claim-error')).toContainText('the link was changed after it was made', { timeout: 30_000 });
+  await expect(claim.locator('#opened')).toBeHidden();
+  // Removing the amount is an edit too (other fields: packages/seal link tests).
+  await claim.goto('about:blank');
+  await claim.goto(card.sealed.replace('&a=0.05', ''));
+  await signIn(claim, '1234');
+  await expect(claim.locator('#claim-error')).toContainText('the link was changed after it was made', { timeout: 30_000 });
+  // The unedited link still opens.
+  await claim.goto('about:blank');
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  expect(problems).toEqual([]);
+});
+
 test('regtest card: sealed with the key service MPK, opened through /api/keyservice/release, never the relayer', async ({ page, baseURL }) => {
   const problems = guard(page, baseURL);
   const card = await makeCard(page, { network: 'r' });
   await expect(page.locator('#sealed-to')).toHaveText('Sealed with the regtest key service (dev only).');
-  expect(card.sealed).toContain('#v=1&n=r&');
+  expect(card.sealed).toContain('#v=2&n=r&');
   const claim = await page.context().newPage();
   const claimProblems = guard(claim, baseURL);
   const calls = apiCalls(claim);
@@ -165,7 +193,7 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   await claim.goto(card.sealed);
   const calls = apiCalls(claim);
   await signIn(claim, '9999');
-  await expect(claim.locator('#claim-error')).toHaveText("X account #9999 can't open this card: it was sealed to a different account.", { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toContainText("X account #9999 can't open this card. Either it was sealed to a different account, or the link was changed", { timeout: 30_000 });
   // Both envelopes were tried through the NEAR path: d is released for 9999's own identities, which open neither.
   expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/attest', '/api/near/claim', '/api/attestor/attest', '/api/near/claim']);
   await expect(claim.locator('#opened')).toBeHidden();
@@ -226,7 +254,7 @@ test('typing a @handle (mock resolver) with no bot link and no reclaim copy', as
   await page.locator('#make').click();
   await waitMade(page);
   const sealed = await page.locator('#sealed').inputValue();
-  expect(sealed).toMatch(/#v=1&n=t&h=\d+&r=[A-Za-z0-9_-]{247}&a=0\.1$/);
+  expect(sealed).toMatch(/#v=2&n=t&h=\d+&r=[A-Za-z0-9_-]{247}&a=0\.1$/);
   await expect(page.locator('#post')).toHaveText('Post to @alice');
   // Bad input is refused on the page, not "repaired".
   await page.locator('#amount').fill('0.123456789');
@@ -339,7 +367,7 @@ test('claim page: from= is labelled as what the link says, even a forged one', a
   const claim = await page.context().newPage();
   await claim.goto(card.sealed.replace('&from=bob', '&from=elonmusk'));
   await expect(claim.locator('#from')).toHaveText('the link says it is from @elonmusk');
-  await expect(claim.locator('#card')).toContainText('not checked');
+  await expect(claim.locator('#card')).toContainText('never shows them as fact');
   await claim.goto(`${baseURL}/s`);
   await claim.goto(card.sealed.replace('&from=bob', '&from=5678'));
   await expect(claim.locator('#from')).toHaveText('the link says it is from X account #5678');
@@ -668,6 +696,8 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   await expect(page.locator('#here-actions')).toBeVisible();
   await expect(page.locator('#pass-start')).toBeEnabled();
   // A bad address is refused by the engine before anything touches the network.
+  // The amount check right after opening reads the chain (this run's claimed server answers 502); wait for it first.
+  await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network');
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill('tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd');
   const grpc = [];

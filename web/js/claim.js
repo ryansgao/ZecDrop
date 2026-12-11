@@ -15,7 +15,7 @@ import {
 import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, setText, show } from './common.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
-  bearerLinkFromFragment, bearerShareText, claimHereLink, errorLine, fromClaimText, inXViewer, isIOS, normXId,
+  amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, claimHereLink, errorLine, fromClaimText, inXViewer, isIOS, normXId,
   oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, relayerErrorText, safariLink, toHex, zatsToZec,
 } from './util.js';
 
@@ -88,9 +88,10 @@ if (bearerGift) {
 
 if (state.link) {
   const l = state.link;
-  // from= and a= sit outside the envelope: anyone can write them, so they are shown as what the link claims.
+  // Nothing from the link is shown as fact (FORMAT-v2 §2). v=2 binds from= and a= into the envelope, so an edited link
+  // refuses to open; either way the amount shown after opening is the card's balance on the chain.
   setText('from', fromClaimText(l.from));
-  if (l.amount) setText('amount-note', `${l.amount} ZEC`);
+  setText('amount-note', amountBeforeOpenText(l.amount));
   setText('network', NETWORK_NAME[l.network]);
   show('card', true);
   if (oauthError) showClaimError(oauthError);
@@ -181,7 +182,9 @@ async function openOne(env, xId, att, app, kn) {
   if (att.identity !== envelopeIdentity(env, xId, n)) throw new Error('the sign-in checker attested a different identity');
   const d = await getKey(att, app, kn);
   try {
-    return openEnvelope(env, d, xId, n, { mpkG2Hex: kn.mpk, ...(kn.hashToG1 ? { hashToG1: kn.hashToG1 } : {}) });
+    return openEnvelope(env, d, xId, n, {
+      mpkG2Hex: kn.mpk, ...(kn.hashToG1 ? { hashToG1: kn.hashToG1 } : {}), ...(state.link.meta ? { meta: state.link.meta } : {}),
+    });
   } catch (e) {
     if (e.code === 'decrypt-failed') return null;
     throw e; // key-mismatch: the key network returned a key for another identity
@@ -211,6 +214,7 @@ async function unsealed(secret, xId, role) {
   $('opened').dataset.ready = '1';
   state.net = state.link.network;
   setupHere();
+  checkAmount(state.link.amount, state.link.version);
 }
 
 /** A plain card link (bearer, FORMAT-v1 §7): no seal, no sign-in. The card module checks the key and the address. */
@@ -221,19 +225,70 @@ async function openBearer(giftLink) {
   state.gift = card.link;
   state.net = card.n;
   setText('opened-as', card.amount
-    ? `Someone sent you a ZEC card by link. The link says ${card.amount} ZEC; the network has the real amount.`
+    ? `Someone sent you a ZEC card by link. The link says ${card.amount} ZEC; the real amount is checked below.`
     : 'Someone sent you a ZEC card by link.');
   setText('card-address', card.address);
   show('bearer-note', true);
   show('opened', true);
   $('opened').dataset.ready = '1';
   setupHere();
+  checkAmount(card.amount, 1, 'opened-amount');
 }
 
 // ---- claim right here: packages/engine in a Web Worker ----
 
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
-const here = { engine: null, busy: false, done: false, newCard: null };
+const here = { engine: null, busy: false, done: false, newCard: null, scan: null };
+
+const canReadChain = () => state.net !== 'm' && config.lightwalletd !== false;
+
+/**
+ * Scan the card once (the engine keeps the scanned wallet for the sweep). Shared by the amount check right after
+ * opening and the claim buttons: a click during the first scan waits for it; a failed or not-yet-spendable scan is
+ * redone on the next call.
+ */
+function scanOnce(onProgress) {
+  if (here.scan) {
+    const prev = here.scan;
+    here.scan = prev.then((sum) => (sum.spendableZats > 0 ? sum : freshScan(onProgress)), () => freshScan(onProgress));
+    return here.scan;
+  }
+  return (here.scan = freshScan(onProgress));
+}
+
+function freshScan(onProgress) {
+  here.engine ??= createEngine();
+  here.progress = onProgress;
+  return here.engine.call('scan', { link: state.gift, endpoint: location.origin + LIGHTWALLETD_PATH }, (p) => here.progress?.(p));
+}
+
+/**
+ * The amount, from the chain (FORMAT-v2 §2): right after a card opens, scan it and put its balance in the Amount row,
+ * with a warning when it holds less than the link stated. Where this page cannot read the chain, say what the amount
+ * rests on instead. `row` is the element that shows it.
+ */
+async function checkAmount(stated, version, row = 'amount-note') {
+  if (!canReadChain()) {
+    setText(row, amountUncheckedText({ stated, version }));
+    show(row, true);
+    return;
+  }
+  setText(row, `${stated ? `the link says ${stated} ZEC; ` : ''}checking the Zcash network…`);
+  show(row, true);
+  try {
+    const sum = await scanOnce((p) => {
+      const line = progressLine(p);
+      if (line && !here.busy) setText(row, `${stated ? `the link says ${stated} ZEC; ` : ''}${line}`);
+    });
+    const { text, warn } = amountOnChainText({ stated, balanceZats: sum.balanceZats, spendableZats: sum.spendableZats });
+    setText(row, text);
+    $(row).dataset.zats = String(sum.balanceZats);
+    setText('amount-warn', warn);
+    show('amount-warn', !!warn);
+  } catch (e) {
+    setText(row, `${stated ? `the link says ${stated} ZEC; ` : ''}could not read the Zcash network just now (${engineMessage(e)})`);
+  }
+}
 
 function setupHere() {
   show('here', true);
@@ -285,7 +340,9 @@ async function claimHere(kind, to) {
     // A bad address is refused before anything touches the network.
     if (kind === 'send') await here.engine.call('checkAddress', { network: state.net, address: to });
     step('scan', 'active');
-    const sum = await here.engine.call('scan', { link: state.gift, endpoint }, onEngineProgress);
+    // Usually already done by the amount check right after opening; otherwise this scans (or waits for that scan).
+    here.progress = onEngineProgress;
+    const sum = await scanOnce(onEngineProgress);
     step('scan', 'done');
     if (sum.unsupportedOrchardZats > 0) {
       setText('here-balance', `This card also holds ${zatsToZec(BigInt(sum.unsupportedOrchardZats))} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`);
@@ -391,7 +448,7 @@ async function mockClaim(xId) {
   } finally {
     app.wipe();
   }
-  showClaimError(`X account #${xId} can't open this card: it was sealed to a different account.`);
+  showClaimError(cannotOpenText(xId));
 }
 
 // ---- real sign-in: X OAuth 2.0 through the attestor (never tested against live X; see README) ----
@@ -427,7 +484,15 @@ async function finishOAuth({ stash, params }) {
   } finally {
     app.wipe();
   }
-  showClaimError(`X account #${xId} can't open this card: it was sealed to a different account.`);
+  showClaimError(cannotOpenText(xId));
+}
+
+/** Neither envelope opened with a correct key: another account's card, or (v=2) a link edited after it was made. */
+function cannotOpenText(xId) {
+  return state.link.version === 2
+    ? `X account #${xId} can't open this card. Either it was sealed to a different account, or the link was changed ` +
+      'after it was made (for example, its amount or sender was edited). Ask the sender for the original link.'
+    : `X account #${xId} can't open this card: it was sealed to a different account.`;
 }
 
 // ---- buttons ----

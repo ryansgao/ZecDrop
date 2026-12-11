@@ -1,14 +1,19 @@
 /**
  * FORMAT-v1 section 2: the sealed link posted on X.
  *
- *   https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope>&s=<envelope>[&a=<ZEC>][&from=<sender display>]
+ *   https://<our host>/c#v=<1|2>&n=<m|t|r>&h=<birthday>&r=<envelope>&s=<envelope>[&a=<ZEC>][&from=<sender display>]
+ *
+ * v=1: n, h, a and from are unauthenticated (anyone can edit them). v=2 (FORMAT-v2): the envelopes are version 2
+ * and their AEAD binds `linkMeta(...)`, so an edited field makes the card refuse to open. Same keys, same order.
  */
 import { SealError } from './errors.ts';
 import { networkCode, type Network, type NetworkCode } from './network.ts';
 import { b64uDecode, b64uEncode } from './bytes.ts';
-import { ENVELOPE_LEN, parseEnvelope } from './envelope.ts';
+import { ENVELOPE_LEN, ENVELOPE_VERSION, ENVELOPE_VERSION_META, parseEnvelope } from './envelope.ts';
 
 export interface SealedLink {
+  /** Link version: 1 (fields unauthenticated) or 2 (fields bound into the envelopes). */
+  version?: 1 | 2;
   /** Origin of our claim site, e.g. "https://zcard.example". No path, no trailing slash. */
   origin: string;
   network: NetworkCode;
@@ -18,13 +23,15 @@ export interface SealedLink {
   recipient: Uint8Array;
   /** Envelope sealed to the sender's X id; absent = no reclaim via X. */
   sender?: Uint8Array;
-  /** Advisory ZEC amount, decimal string (e.g. "0.5"). Display only. */
+  /** ZEC amount stated by the sender, decimal string (e.g. "0.5"). v=1: unchecked. v=2: checked when an envelope opens. */
   amount?: string;
-  /** Advisory sender display (X handle characters / base64url alphabet only). Display only. */
+  /** Sender display (X handle characters / base64url alphabet only). Same rule as `amount`. */
   from?: string;
+  /** v=2 only: the canonical field string the envelopes bind; pass it to openEnvelope as `meta`. */
+  meta?: string;
 }
 
-export interface SealedLinkInput extends Omit<SealedLink, 'network' | 'recipient' | 'sender'> {
+export interface SealedLinkInput extends Omit<SealedLink, 'network' | 'recipient' | 'sender' | 'version' | 'meta'> {
   network: Network;
   recipient: Uint8Array | string;
   sender?: Uint8Array | string;
@@ -40,6 +47,27 @@ function envBytes(e: Uint8Array | string, what: string): Uint8Array {
   if (b.length !== ENVELOPE_LEN) throw new SealError('bad-link', `${what} envelope must be ${ENVELOPE_LEN} bytes`);
   parseEnvelope(b);
   return b;
+}
+
+const ENV_VERSION_FOR_LINK = { 1: ENVELOPE_VERSION, 2: ENVELOPE_VERSION_META } as const;
+
+/**
+ * The canonical field string a v=2 link's envelopes bind (FORMAT-v2 section 2):
+ * `v=2&n=<n>&h=<h>[&a=<a>][&from=<from>]`, the link's own encoding of those keys in link order, absent keys left out.
+ * Seal with it (`sealCard(..., { meta })`) before building the link, and open with it.
+ */
+export function linkMeta(x: { network: Network; height: number; amount?: string; from?: string }): string {
+  checkFields(x);
+  let n: NetworkCode;
+  try {
+    n = networkCode(x.network);
+  } catch (e) {
+    throw new SealError('bad-link', (e as Error).message);
+  }
+  const parts = ['v=2', `n=${n}`, `h=${x.height}`];
+  if (x.amount !== undefined) parts.push(`a=${x.amount}`);
+  if (x.from !== undefined) parts.push(`from=${x.from}`);
+  return parts.join('&');
 }
 
 function checkOrigin(origin: string): string {
@@ -61,7 +89,10 @@ function checkFields(x: { height: number; amount?: string; from?: string }) {
   if (x.from !== undefined && !FROM_RE.test(x.from)) throw new SealError('bad-link', 'from must use only [A-Za-z0-9_-]');
 }
 
-/** Build the sealed link. Parameter order is fixed: v, n, h, r, s, a, from. */
+/**
+ * Build the sealed link. Parameter order is fixed: v, n, h, r, s, a, from. For v=2, seal the envelopes with
+ * `linkMeta` of the same network, height, amount and from; a mismatch only shows when the card is opened.
+ */
 export function buildSealedLink(x: SealedLinkInput): string {
   const origin = checkOrigin(x.origin);
   checkFields(x);
@@ -71,8 +102,13 @@ export function buildSealedLink(x: SealedLinkInput): string {
   } catch (e) {
     throw new SealError('bad-link', (e as Error).message);
   }
-  const parts = [`v=1`, `n=${n}`, `h=${x.height}`, `r=${b64uEncode(envBytes(x.recipient, 'recipient'))}`];
-  if (x.sender !== undefined) parts.push(`s=${b64uEncode(envBytes(x.sender, 'sender'))}`);
+  const r = envBytes(x.recipient, 'recipient');
+  const sb = x.sender !== undefined ? envBytes(x.sender, 'sender') : undefined;
+  // The link version follows the envelopes: version 2 envelopes (sealed with linkMeta) make a v=2 link.
+  const v = r[0] === ENVELOPE_VERSION_META ? 2 : 1;
+  if (sb && sb[0] !== r[0]) throw new SealError('bad-link', 'recipient and sender envelopes have different versions');
+  const parts = [`v=${v}`, `n=${n}`, `h=${x.height}`, `r=${b64uEncode(r)}`];
+  if (sb) parts.push(`s=${b64uEncode(sb)}`);
   if (x.amount !== undefined) parts.push(`a=${x.amount}`);
   if (x.from !== undefined) parts.push(`from=${x.from}`);
   return `${origin}/c#${parts.join('&')}`;
@@ -110,18 +146,25 @@ export function parseSealedLink(link: string): SealedLink {
     if (m.has(k)) throw new SealError('bad-link', `duplicate parameter ${k}`);
     m.set(k, v);
   }
-  if (m.get('v') !== '1') throw new SealError('bad-version', `sealed link version ${JSON.stringify(m.get('v'))} is not supported`);
+  const vs = m.get('v');
+  if (vs !== '1' && vs !== '2') throw new SealError('bad-version', `sealed link version ${JSON.stringify(vs)} is not supported`);
+  const version = vs === '2' ? 2 : 1;
   const n = m.get('n');
   if (n !== 'm' && n !== 't' && n !== 'r') throw new SealError('bad-link', 'n must be m, t or r');
   const h = m.get('h');
   if (h === undefined || !HEIGHT_RE.test(h)) throw new SealError('bad-link', 'h must be a decimal height');
   const r = m.get('r');
   if (r === undefined) throw new SealError('bad-link', 'missing r');
-  const out: SealedLink = { origin, network: n, height: Number(h), recipient: envBytes(r, 'recipient') };
+  const out: SealedLink = { version, origin, network: n, height: Number(h), recipient: envBytes(r, 'recipient') };
   const s = m.get('s');
   if (s !== undefined) out.sender = envBytes(s, 'sender');
   if (m.has('a')) out.amount = m.get('a');
   if (m.has('from')) out.from = m.get('from');
   checkFields(out);
+  for (const env of [out.recipient, out.sender]) {
+    if (env && env[0] !== ENV_VERSION_FOR_LINK[version])
+      throw new SealError('bad-link', `a v=${version} link must carry version ${ENV_VERSION_FOR_LINK[version]} envelopes`);
+  }
+  if (version === 2) out.meta = linkMeta(out);
   return out;
 }

@@ -1,7 +1,11 @@
 /**
  * FORMAT-v1 section 3: Boneh–Franklin style identity-based envelope over BLS12-381.
  *
- *   envelope = 0x01 || salt[16] || U[96] (G2 compressed) || nonce[24] || ct[32 + 16]
+ *   envelope = version || salt[16] || U[96] (G2 compressed) || nonce[24] || ct[32 + 16]
+ *
+ * Version 0x01: aad = 0x01 || salt || U. Version 0x02 (FORMAT-v2): aad = 0x02 || salt || U || SHA-256(meta), where
+ * meta is the sealed link's canonical field string (link.ts `linkMeta`), so editing n, h, a or from in a posted link
+ * makes the envelope refuse to open. Key derivation, identity strings and the NEAR path are the same for both.
  *
  * All curve, pairing, hash and AEAD code is @noble/* (audited); this file only composes it.
  */
@@ -15,6 +19,9 @@ import { canonicalXId, networkCode, type Network } from './network.ts';
 import { asBytes, b64uDecode, b64uEncode, toHex } from './bytes.ts';
 
 export const ENVELOPE_VERSION = 0x01;
+/** Envelope whose AEAD also binds the sealed link's fields (FORMAT-v2). */
+export const ENVELOPE_VERSION_META = 0x02;
+const META_TAG = utf8ToBytes('zcard v2 meta\0');
 export const SALT_LEN = 16;
 export const U_LEN = 96;
 export const NONCE_LEN = 24;
@@ -99,8 +106,21 @@ function kdf(K: ReturnType<typeof bls12_381.pairing>, salt: Uint8Array): Uint8Ar
   return hkdf(sha256, Fp12.toBytes(K), salt, KDF_INFO, 32);
 }
 
+/** aad for an envelope: version || salt || U, plus SHA-256(tag || meta) for version 2. */
+function envelopeAad(version: number, salt: Uint8Array, U: Uint8Array, meta: string | undefined): Uint8Array {
+  const head = concatBytes(Uint8Array.of(version), salt, U);
+  if (version === ENVELOPE_VERSION) return head;
+  if (typeof meta !== 'string') throw new SealError('bad-input', 'a version 2 envelope needs the link fields (meta)');
+  return concatBytes(head, sha256(concatBytes(META_TAG, utf8ToBytes(meta))));
+}
+
 export interface SealOptions {
   hashToG1?: HashToG1;
+  /**
+   * The sealed link's canonical field string (link.ts `linkMeta`). Given: a version 2 envelope that binds it.
+   * Absent: a version 1 envelope (fields unauthenticated).
+   */
+  meta?: string;
   /** Override randomness. Only for deterministic test vectors; never set this in production. */
   randomBytes?: RandomBytes;
 }
@@ -129,8 +149,10 @@ export function sealCard(
   const K = bls12_381.pairing(Q.multiply(r), mpk);
   const k = kdf(K, salt);
   const nonce = rand(NONCE_LEN);
-  const header = concatBytes(Uint8Array.of(ENVELOPE_VERSION), salt, U.toBytes(true));
-  const ct = xchacha20poly1305(k, nonce, header).encrypt(secret);
+  const version = opts.meta === undefined ? ENVELOPE_VERSION : ENVELOPE_VERSION_META;
+  const Ub = U.toBytes(true);
+  const header = concatBytes(Uint8Array.of(version), salt, Ub);
+  const ct = xchacha20poly1305(k, nonce, envelopeAad(version, salt, Ub, opts.meta)).encrypt(secret);
   const bytes = concatBytes(header, nonce, ct);
   if (bytes.length !== ENVELOPE_LEN) throw new Error('internal: envelope length');
   return { bytes, b64: b64uEncode(bytes) };
@@ -148,7 +170,8 @@ export interface ParsedEnvelope {
 export function parseEnvelope(envelope: Uint8Array | string): ParsedEnvelope {
   const b = typeof envelope === 'string' ? b64uDecode(envelope, 'envelope') : envelope;
   if (b.length !== ENVELOPE_LEN) throw new SealError('bad-length', `envelope must be ${ENVELOPE_LEN} bytes, got ${b.length}`);
-  if (b[0] !== ENVELOPE_VERSION) throw new SealError('bad-version', `envelope version ${b[0]} is not supported`);
+  if (b[0] !== ENVELOPE_VERSION && b[0] !== ENVELOPE_VERSION_META)
+    throw new SealError('bad-version', `envelope version ${b[0]} is not supported`);
   let o = 1;
   const take = (n: number) => b.subarray(o, (o += n));
   return { version: b[0], salt: take(SALT_LEN), U: take(U_LEN), nonce: take(NONCE_LEN), ciphertext: take(SECRET_LEN + TAG_LEN) };
@@ -171,6 +194,8 @@ export interface OpenOptions {
    * 'key-mismatch' instead of a bare 'decrypt-failed'. Decryption is sound without it.
    */
   mpkG2Hex?: string;
+  /** The link's canonical field string; required for a version 2 envelope, ignored for version 1. */
+  meta?: string;
 }
 
 /** Open an envelope with the identity key d = msk·Q (48-byte compressed G1, hex). */
@@ -191,12 +216,14 @@ export function openEnvelope(
     if (!Fp12.eql(bls12_381.pairing(d, G2.BASE), bls12_381.pairing(Q, mpk)))
       throw new SealError('key-mismatch', `d is not the key for ${identity}`);
   }
+  const aad = envelopeAad(e.version, e.salt, e.U, opts.meta);
   const k = kdf(bls12_381.pairing(d, U), e.salt);
-  const header = concatBytes(Uint8Array.of(e.version), e.salt, e.U);
   try {
-    return xchacha20poly1305(k, e.nonce, header).decrypt(e.ciphertext);
+    return xchacha20poly1305(k, e.nonce, aad).decrypt(e.ciphertext);
   } catch {
-    throw new SealError('decrypt-failed', 'envelope does not open with this key (wrong X id, wrong network, or tampered)');
+    throw new SealError('decrypt-failed', e.version === ENVELOPE_VERSION_META
+      ? 'envelope does not open with this key (wrong X id, wrong network, or the link was changed after it was made)'
+      : 'envelope does not open with this key (wrong X id, wrong network, or tampered)');
   }
 }
 
