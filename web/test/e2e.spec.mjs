@@ -774,7 +774,7 @@ test('signed-in sender: the reclaim account defaults to them, not to the link\'s
   await expect(page.locator('#from-confirm-row')).toBeVisible();
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toContainText('@mallory (X account #9999)');
-  await expect(page.locator('#result')).toBeHidden();
+  await expect(page.locator('#result')).toBeVisible(); // a form error leaves the card on the page (H1 review 3)
   expect(problems).toEqual([]);
 });
 

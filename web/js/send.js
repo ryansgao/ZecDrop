@@ -377,6 +377,7 @@ function setSender(s) {
 }
 
 let senderLoad = null;
+let senderAnswered = false; // a session read here has answered (formChecks: the reclaim tick depends on who is signed in)
 /**
  * Asks the attestor who is signed in (once; again after a failure or once reset). Resolves true when it answered
  * (setSender has run, with the sender or null), false when it did not, or answered with an error: then nothing on the
@@ -386,6 +387,7 @@ function loadSender() {
   senderLoad ??= postJSON('/api/attestor/session', {}, { timeoutMs: MAKE_REQUEST_WAIT_MS }).then(
     (s) => {
       setSender(s.signed_in && normXId(s.x_id) ? s : null);
+      senderAnswered = true;
       return true;
     },
     () => {
@@ -464,6 +466,40 @@ function fail(msg) {
   show('form-error', true);
 }
 
+/**
+ * Every check of the form that needs no network, for the current mode, in the order a make says them: shows the first
+ * error and returns undefined, else the commonFields values. Make card runs it before "Replace this card?" (review 3), so
+ * a form error never costs the card on the page; the makes run it again once their lookups have answered. What waits for
+ * an answer passes until it has one: an account not looked up yet (`toLooked`, `fromLooked`), and the reclaim tick, which
+ * depends on who is signed in (`senderRead`; before it, only once a session read here has answered).
+ */
+function formChecks({ toLooked = false, fromLooked = false, senderRead = false }) {
+  const insecure = insecurePageText(location);
+  if (insecure) return fail(insecure);
+  const post = mode() === 'x';
+  const rec = state.recipient;
+  if (post && !rec && (toLooked || !$('to').value.trim())) {
+    return fail(state.recipientLookupDown && $('to').value.trim() ? LOOKUP_DOWN : `Enter who gets it: a numeric X id${config.lookup || config.devResolver ? ' or @handle' : ''}.`);
+  }
+  if (post && rec && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
+    toConfirmRow();
+    return fail(`Who gets it: the link you opened chose ${accountName(rec)}, and anyone can write such a link. ` +
+      `Tap "See ${accountName(rec)} on X" to check who it is, then tick "This is the person I mean". Otherwise change it.`);
+  }
+  const f = commonFields();
+  if (!f || !post) return f;
+  const fromRaw = $('from').value.trim();
+  const senderId = fromRaw ? state.reclaim?.id ?? null : null;
+  if (fromRaw && !senderId && fromLooked) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your X @handle or numeric X id, or leave it empty.'}`);
+  if (senderId && rec && senderId === rec.id) return fail(RECLAIM_IS_RECIPIENT_TEXT);
+  if (senderId && (senderRead || senderAnswered) && reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
+    show('from-confirm-row', true);
+    return fail(`Reclaim copy: the link you opened chose ${accountName(state.reclaim)} to be able to take the money back. ` +
+      'Tick "This is my own X account" only if it is yours. Otherwise change it or clear it.');
+  }
+  return f;
+}
+
 /** Amount, network and height, shared by both modes. Returns null after showing the error. */
 function commonFields() {
   const amount = normAmount($('amount').value);
@@ -501,9 +537,7 @@ async function newCard({ network, height, amount }) {
 
 /** "Send by message": the card itself is the message. No X, no key service, no sign-in. `live` as for makeSealed. */
 async function makeBearer(live) {
-  const insecure = insecurePageText(location);
-  if (insecure) return fail(insecure);
-  const f = commonFields();
+  const f = formChecks({});
   if (!f) return;
   const card = live(await newCard(f));
   if (!isGiftLink(card.link)) throw new Error('card module gave no gift.zodl.com link');
@@ -605,32 +639,16 @@ async function shortLink(sealed) {
  * follows every wait, so a make that was stopped says and shows nothing when its late answers come in.
  */
 async function makeSealed(live) {
-  const insecure = insecurePageText(location);
-  if (insecure) return fail(insecure);
   if (!state.recipient) live(await lookup());
-  const rec = state.recipient;
-  if (!rec) return fail(state.recipientLookupDown ? LOOKUP_DOWN : `Enter who gets it: a numeric X id${config.lookup || config.devResolver ? ' or @handle' : ''}.`);
-  if (recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
-    toConfirmRow();
-    return fail(`Who gets it: the link you opened chose ${accountName(rec)}, and anyone can write such a link. ` +
-      `Tap "See ${accountName(rec)} on X" to check who it is, then tick "This is the person I mean". Otherwise change it.`);
-  }
-  const f = commonFields();
-  if (!f) return;
-  const { amount, network, height } = f;
+  if (!formChecks({ toLooked: true })) return;
   // A signed-in sender's link carries the proof: never race the session check, and never guess it when it did not answer.
   if (!live(await loadSender()) && (sender || signInSeen())) return fail(SENDER_CHECK_FAILED_TEXT);
-
-  const fromRaw = $('from').value.trim();
-  if (fromRaw && !state.reclaim) live(await lookupFrom());
-  const senderId = fromRaw ? state.reclaim?.id ?? null : null;
-  if (fromRaw && !senderId) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your X @handle or numeric X id, or leave it empty.'}`);
-  if (senderId && senderId === rec.id) return fail(RECLAIM_IS_RECIPIENT_TEXT);
-  if (reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
-    show('from-confirm-row', true);
-    return fail(`Reclaim copy: the link you opened chose ${accountName(state.reclaim)} to be able to take the money back. ` +
-      'Tick "This is my own X account" only if it is yours. Otherwise change it or clear it.');
-  }
+  if ($('from').value.trim() && !state.reclaim) live(await lookupFrom());
+  const f = formChecks({ toLooked: true, fromLooked: true, senderRead: true });
+  if (!f) return;
+  const { amount, network, height } = f;
+  const rec = state.recipient;
+  const senderId = state.reclaim && $('from').value.trim() ? state.reclaim.id : null;
 
   $('make').textContent = 'Making card…';
   // t: NEAR CKD, sealed offline with the pinned GATE + MPK (no request). r: the mock key service's MPK.
@@ -675,7 +693,7 @@ async function makeSealed(live) {
   setText('address', card.address);
   // Step 3: the unsealed card, shown, with how to use it. Without a reclaim copy it is the sender's only way back.
   setText('backup-head', s ? '3. Optional: save a reclaim backup' : '3. Save your take-back link (your only way back)');
-  setText('copy-backup', s ? 'Copy reclaim backup' : 'Copy take-back link');
+  setText('copy-backup', s ? 'Copy reclaim backup' : 'Copy take-back link for Zodl');
   // The unsealed card is copied, never shown (G2: an unsealed link does not stay on screen; a sender screenshots this
   // result to post it). Without a reclaim copy, how to take the money back, and its claim-page link to copy (review 1).
   show('backup-how', !s);
@@ -703,7 +721,7 @@ $('make').addEventListener('click', async () => {
   if (onPage.shown) {
     // A form error is said first, with the card left on the page; only a make that can go ahead asks (review 3).
     show('form-error', false);
-    if (!commonFields()) return;
+    if (!formChecks({})) return;
     if (!mayReplaceCard()) return;
   }
   stopFunding();

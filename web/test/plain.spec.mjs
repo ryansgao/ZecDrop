@@ -150,7 +150,10 @@ test('a card with no reclaim copy: step 3 says the take-back link is the only wa
   await page.locator('#make').click();
   await waitMade(page, '#result');
   await expect(page.locator('#backup-head')).toHaveText('3. Save your take-back link (your only way back)');
-  await expect(page.locator('#backup-how')).toHaveText('To take the money back, copy this link, open it on this site and use Send to my Zcash address.');
+  await expect(page.locator('#backup-how')).toHaveText('To take the money back, tap Copy take-back link for this site, open the copied link in your browser and use Send to my Zcash address.');
+  // Two take-back buttons, told apart by where the link opens (review round 2, finding 2).
+  await expect(page.locator('#copy-backup')).toHaveText('Copy take-back link for Zodl');
+  await expect(page.locator('#copy-backup-here')).toHaveText('Copy take-back link for this site');
   // The key is copied, never shown (G2: an unsealed link does not stay on screen; a screenshot of the result is safe).
   expect(await page.locator('#result').evaluate((el) => el.innerText)).not.toMatch(/key=zgift/);
   await page.locator('#copy-backup-here').click();
@@ -187,6 +190,50 @@ test('Make card with a form error does not ask to replace the card on the page, 
   await expect(page.locator('#form-error')).toHaveText('Enter an amount in ZEC, at most 8 decimals.');
   expect(asked).toEqual([]);
   await expect(page.locator('#bearer-result')).toBeVisible();
+});
+
+/** A Post card on the page whose link was not copied: Make card would ask before replacing it. */
+async function postCardNotCopied(page) {
+  await page.goto('/s#to=1234&a=0.05&from=5678');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#to-confirm').check();
+  await page.locator('#from-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page, '#result');
+  const asked = [];
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.dismiss();
+  });
+  return asked;
+}
+
+test('Post mode: an empty recipient is said before "Replace this card?", and the card stays (review round 2, finding 1)', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  await page.locator('#to').fill('');
+  // Leave the field first: its change event hides the account line, and the button moving under a press loses the click.
+  await page.locator('#to').blur();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Enter who gets it');
+  expect(asked).toEqual([]);
+  await expect(page.locator('#result')).toBeVisible();
+});
+
+test('Post mode: an unticked confirm (recipient or reclaim copy) is said before "Replace this card?", and the card stays (review round 2, finding 1)', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  await page.locator('#to-confirm').uncheck();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('tick "This is the person I mean"');
+  await page.locator('#to-confirm').check();
+  await page.locator('#from-confirm').uncheck();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Tick "This is my own X account" only if it is yours');
+  expect(asked).toEqual([]);
+  await expect(page.locator('#result')).toBeVisible();
+  // All ticked: the make can go ahead, so now it asks.
+  await page.locator('#from-confirm').check();
+  await page.locator('#make').click();
+  await expect.poll(() => asked.length).toBe(1);
 });
 
 test('the "seen signed in" mark is kept by every page that reads the session: the claim and kept pages set it, signing out there clears it (review 2)', async ({ page, baseURL }) => {
@@ -492,6 +539,9 @@ test('Pass it on and Send to my address are never open together; the move button
   await page.locator('#pass-start').click();
   await expect(page.locator('#new-card')).toBeVisible();
   await expect(page.locator('#send-form')).toBeHidden();
+  // A testnet card's new card: "paste it into Zodl" carries the testnet note (review round 2, finding 3).
+  await expect(page.locator('#new-zodl-testnet')).toBeVisible();
+  await expect(page.locator('#new-card')).toContainText('They paste the link into Zodl (Redeem Gift Card), which needs a testnet build of Zodl for this card (the App Store and Play Store app opens main-network cards only), or open it on this site');
   const field = page.locator('#new-link');
   expect(await field.evaluate((el) => el.tagName)).toBe('TEXTAREA');
   expect(parseFloat(await field.evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
