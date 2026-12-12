@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { bls12_381 } from '@noble/curves/bls12-381.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { randomBytes } from '@noble/hashes/utils.js';
-import { KeepStore, canonicalKeep, keepId, loadOrCreateKeepKey, ownerTag } from '../src/keeps.js';
+import { KEEP_MAX_LEN, KeepStore, canonicalKeep, keepId, loadOrCreateKeepKey, ownerTag } from '../src/keeps.js';
 import { createAttestor } from '../src/server.js';
 
 const T0 = Date.UTC(2026, 11, 12, 12, 0, 0);
@@ -81,6 +81,14 @@ test('canonical form: exactly v=2, n (t|r), h, r in any order; a secret, a recla
     'v=2&n=t&h=1', '', `${l}${'&'.repeat(40)}`, null, 42,
   ];
   for (const b of bad) assert.throws(() => canonicalKeep(b), /bad_keep/, String(b).slice(0, 60));
+  // The same refusals well under the length cap, so only the four-key rule can be what refuses them.
+  const short = `v=2&n=t&h=1&r=${envelope()}`;
+  assert.equal(canonicalKeep(short), short);
+  for (const extra of ['key=x', 's=x', 'a=1', 'from=b', 'p=1', 'x=1', 'height=1']) {
+    const b = short.replace('&r=', `&${extra}&r=`);
+    assert.ok(b.length < KEEP_MAX_LEN, b.length);
+    assert.throws(() => canonicalKeep(b), /bad_keep/, extra);
+  }
 });
 
 test('keep and list: only a full session of that id; another id sees nothing of it; no session, a sender session or another origin is refused', async (t) => {
@@ -143,6 +151,8 @@ test('no secret is ever accepted: any body field besides link, or a link carryin
     { link: `${kept()}&key=${giftKey}` },
     { link: `https://gift.zodl.com/#v=1&key=${giftKey}&height=4735000` },
     { link: `${kept()}&s=${envelope()}` },
+    { link: `v=2&n=t&h=1&key=${'a'.repeat(8)}&r=${envelope()}` }, // under the length cap: the key rule refuses it
+    { link: `v=2&n=t&h=1&s=AAAA&r=${envelope()}` },
     { secretHex },
     {},
   ];
@@ -223,6 +233,49 @@ test('the file: append-only, survives a restart, holds no X id; a changed line i
   assert.deepEqual((await list(s, cookie)).body.keeps.map((e) => e.link), [l2]);
   // A key that is not this store's lists nothing (the key file matters, so it lives in the same volume).
   assert.deepEqual(new KeepStore({ path, key: randomBytes(32) }).list('1234567890123'), []);
+});
+
+test('the file: a torn last line (a crash during an append) is skipped alone; the next card goes on its own line and survives a restart', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keeps-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'keeps.jsonl');
+  const key = randomBytes(32);
+  const l1 = kept();
+  new KeepStore({ path, key, now: () => T0 }).put('1234', l1);
+  const whole = readFileSync(path, 'utf8');
+  const torn = whole + whole.slice(0, 120); // half of a second line, no newline
+  writeFileSync(path, torn);
+  const logs = [];
+  const store = new KeepStore({ path, key, now: () => T0 + 1, log: (e) => logs.push(e) });
+  assert.deepEqual(logs, [{ event: 'keeps_skipped_on_load', n: 1 }]);
+  const l2 = kept();
+  assert.deepEqual(store.put('1234', l2), { id: keepId(l2), created: true });
+  assert.ok(readFileSync(path, 'utf8').startsWith(torn), 'appended only, nothing rewritten');
+  const after = [];
+  const restarted = new KeepStore({ path, key, log: (e) => after.push(e) });
+  assert.deepEqual(restarted.list('1234').map((e) => e.link), [l2, l1]);
+  assert.deepEqual(after, [{ event: 'keeps_skipped_on_load', n: 1 }], 'only the torn line is lost');
+  // A file that ends cleanly gets no blank line.
+  const l3 = kept();
+  restarted.put('1234', l3);
+  assert.ok(!readFileSync(path, 'utf8').includes('\n\n'));
+});
+
+test('high-water mark: the store logs once when a write reaches 80% of its cap, and on load when it is past it', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keeps-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'keeps.jsonl');
+  const key = randomBytes(32);
+  const logs = [];
+  const store = new KeepStore({ path, key, maxEntries: 5, log: (e) => logs.push(e) });
+  for (let i = 0; i < 5; i++) store.put('1234', kept());
+  assert.deepEqual(logs, [{ event: 'keeps_high_water', n: 4, max: 5 }]);
+  const onLoad = [];
+  new KeepStore({ path, key, maxEntries: 5, log: (e) => onLoad.push(e) });
+  assert.deepEqual(onLoad, [{ event: 'keeps_high_water', n: 5, max: 5 }]);
+  const roomy = [];
+  new KeepStore({ path, key, maxEntries: 100, log: (e) => roomy.push(e) });
+  assert.deepEqual(roomy, []);
 });
 
 test('store settings are positive whole numbers: the constructor refuses others, and the server will not start on them', () => {

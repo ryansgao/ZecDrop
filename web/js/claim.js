@@ -673,8 +673,10 @@ async function claimHere(kind, to) {
     if (kind === 'keep') {
       // The kept card first: sealed to this account only, saved in this browser and on the site. Only once the site
       // holds it does the money move, so it never sits in a card nobody can find again. A failure here moved nothing.
+      // Run on every try, even for a card shown as kept: only the site's checked answer (on this try or an earlier one
+      // in this browser) counts as kept, never a copy in this browser alone. The site's write is idempotent.
       try {
-        here.keepCard ??= await makeKeptCard();
+        here.keepCard = await makeKeptCard();
       } catch (e) {
         if (e.keep) refusal = e.message; // the site's or the sign-in's answer; an engine error keeps its own words
         throw e;
@@ -688,12 +690,14 @@ async function claimHere(kind, to) {
       if (p.stage === 'broadcasting' && p.txid) {
         attempt = { txid: p.txid, targetHeight: p.targetHeight, expiryHeight: p.expiryHeight, valueZats: p.valueZats, kind };
         here.sent.push(attempt);
+        if (kind === 'keep') listKept(here.keepCard);
       }
       onEngineProgress(p);
     });
     step('send', 'done');
     attempt ??= { txid: sweep.txid, targetHeight: sweep.targetHeight, expiryHeight: sweep.expiryHeight, valueZats: sweep.valueZats, kind };
     if (!here.sent.includes(attempt)) here.sent.push(attempt);
+    if (kind === 'keep') listKept(here.keepCard);
     showSent(attempt, false);
     $('tx').dataset.wasmMb = String(sweep.wasmMemoryMb ?? '');
     show('new-saved-row', false);
@@ -1459,21 +1463,36 @@ function takeOpenKept() {
   return !!m && m.f === state.frag && age >= 0 && age < 120_000;
 }
 
+/**
+ * The kept card made for this card, saved under the old card's address so a retry or a reload reuses it. `stored` is
+ * set only once the site's answer to the write was checked (makeKeptCard).
+ */
 function rememberKept(kept) {
   try {
     localStorage.setItem(KEEP_FOR(), JSON.stringify(kept));
-    const list = (readJsonStore(localStorage, KEPT_LIST) ?? []).filter((e) => e?.f !== kept.frag);
-    list.push({ x: kept.xId, f: kept.frag, t: Date.now() });
-    localStorage.setItem(KEPT_LIST, JSON.stringify(list.slice(-200)));
   } catch {
     // storage full or blocked: the site's copy is the store, and the keep link can still be copied
   }
 }
 
-/** On opening a card this browser already started to keep (as the same account): show that kept card again. */
+/** Adds a kept card to this browser's backup list (/k), once money may be moving into it: never an empty, refused one. */
+function listKept(kept) {
+  try {
+    const list = (readJsonStore(localStorage, KEPT_LIST) ?? []).filter((e) => e?.f !== kept.frag);
+    list.push({ x: kept.xId, f: kept.frag, t: Date.now() });
+    localStorage.setItem(KEPT_LIST, JSON.stringify(list.slice(-200)));
+  } catch {
+    // as above
+  }
+}
+
+/**
+ * On opening a card this browser already kept (as the same account, and the site's answer to that write was checked):
+ * show that kept card again. One the site never confirmed is not shown; the next Keep tap reuses it and asks the site.
+ */
 function restoreKept() {
   const k = readJsonStore(localStorage, KEEP_FOR());
-  if (!k || k.xId !== state.xId || typeof k.frag !== 'string' || typeof k.address !== 'string') return;
+  if (!k || k.stored !== true || k.xId !== state.xId || typeof k.frag !== 'string' || typeof k.address !== 'string') return;
   try {
     if (!isKeptCard(parseSealedLink(`#${k.frag}`))) return;
   } catch {
@@ -1490,7 +1509,11 @@ function showKept(k) {
   show('kept', true);
 }
 
-/** Makes (or finds again) the kept card for this card, saves it here and on the site, and returns { frag, address, xId }. */
+/**
+ * Makes (or finds again) the kept card for this card, saves it here and on the site, and returns
+ * { frag, address, xId, stored: true }. A card found again is sent to the site again unless this browser already holds
+ * the site's checked answer for it (`stored`): a copy here alone is never taken as kept.
+ */
 async function makeKeptCard() {
   const xId = state.xId;
   const fail = (code) => Object.assign(new Error(keepErrorText(code)), { keep: true });
@@ -1515,9 +1538,10 @@ async function makeKeptCard() {
       secret.fill(0);
     }
     const frag = new URL(buildSealedLink({ origin: location.origin, ...fields, recipient: env.bytes })).hash.slice(1);
-    kept = { frag, address: card.address, xId };
+    kept = { frag, address: card.address, xId, stored: false };
+    rememberKept(kept); // before the site's write: a retry or a reload reuses this card, never a second one
   }
-  rememberKept(kept);
+  if (kept.stored === true) return kept;
   let j;
   try {
     j = await postJSON('/api/attestor/keeps', { link: kept.frag });
@@ -1525,6 +1549,8 @@ async function makeKeptCard() {
     throw fail(e.body?.error || (e.status ? e.message : 'unreachable'));
   }
   if (normXId(j.x_id) !== xId || j.id !== (await keepId(kept.frag))) throw fail('mismatch');
+  kept = { frag: kept.frag, address: kept.address, xId, stored: true };
+  rememberKept(kept);
   return kept;
 }
 

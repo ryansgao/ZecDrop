@@ -2670,18 +2670,96 @@ test('keep (D4): the site refusing or a signed-out browser moves nothing; a retr
   await expect(claim.locator('#here-error')).toContainText('your sign-in on this browser has ended');
   expect(chain.sweeps).toEqual([]);
 
-  // Signed in again and reloaded: the kept card made above (kept on the site under 1234) is the one reused.
+  // Signed in again and reloaded: the kept card made above is the one reused. This browser never got a checked answer
+  // for it (the one above was refused as a mismatch), so it is not shown as kept until the site answers again.
+  const made = JSON.parse(await claim.evaluate(() => Object.entries(localStorage).find(([k]) => k.startsWith('zecdrop-keep:'))?.[1]));
   await claim.reload();
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
-  await expect(claim.locator('#kept')).toBeVisible(); // restored from this browser
-  const restored = await claim.locator('#kept').getAttribute('data-link');
+  await expect(claim.locator('#kept')).toBeHidden();
+  const restored = `${baseURL}/c#${made.frag}`;
   await claim.locator('#keep-start').click();
+  await expect(claim.locator('#kept')).toHaveAttribute('data-link', restored);
   await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
   expect(chain.sweeps).toHaveLength(1);
   const listed = await claim.evaluate(async () => (await (await fetch('/api/attestor/keeps/list', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json()).keeps);
   expect(listed.map((e) => `${baseURL}/c#${e.link}`)).toContain(restored);
   expect(problems).toEqual([]);
+});
+
+test('keep (D4): a kept card the site never stored is not shown as kept after a reload, and no money moves into it until the site has it', async ({ context, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page, { to: '7777' }); // own account: the dev site's store is shared by the whole run
+  await chain.use(context);
+  chain.balances.set(card.address, 5_010_000);
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  const keeps = () => calls.filter((p) => p === '/api/attestor/keeps').length;
+  const stored = () => claim.evaluate(() => Object.entries(localStorage).find(([k]) => k.startsWith('zecdrop-keep:'))?.[1]);
+  const localList = () => claim.evaluate(() => JSON.parse(localStorage.getItem('zecdrop-kept') || '[]'));
+  await claim.goto(card.sealed);
+  await signIn(claim, '7777');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  // The store is full, and the request never reached the site: nothing moved, and nothing on /k for this browser.
+  await claim.route('**/api/attestor/keeps', (r) => r.fulfill({ status: 507, json: { error: 'store_full' } }));
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#here-error')).toContainText("the site's store of kept cards is full. Nothing moved");
+  expect(chain.sweeps).toEqual([]);
+  const made = JSON.parse(await stored()); // the card made for this keep, saved here for reuse
+  expect(await localList()).toEqual([]);
+  await claim.unroute('**/api/attestor/keeps');
+
+  // Reloaded and opened again with the session already on this browser: the site does not hold that card, so the page
+  // does not say it is kept.
+  await claim.reload();
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#keep-start')).toBeVisible();
+  await expect(claim.locator('#kept')).toBeHidden();
+
+  // Keep again while the site cannot be reached: the page asks the site first, and moves nothing when it fails.
+  const before = keeps();
+  await claim.route('**/api/attestor/keeps', (r) => r.abort());
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#here-error')).toContainText('Nothing moved');
+  expect(keeps()).toBe(before + 1);
+  expect(chain.sweeps).toEqual([]);
+  await expect(claim.locator('#kept')).toBeHidden();
+  await claim.unroute('**/api/attestor/keeps');
+
+  // The site answers: the same kept card is stored, then the money moves into it, and it is listed on /k here.
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
+  expect(keeps()).toBe(before + 2);
+  expect(chain.sweeps).toHaveLength(1);
+  expect(chain.sweeps[0].to).toBe(made.address);
+  await expect(claim.locator('#kept')).toHaveAttribute('data-link', `${baseURL}/c#${made.frag}`);
+  const listed = await claim.evaluate(async () => (await (await fetch('/api/attestor/keeps/list', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json()).keeps);
+  expect(listed.map((e) => e.link)).toEqual([made.frag]);
+  expect((await localList()).map((e) => e.f)).toEqual([made.frag]);
+  expect(problems).toEqual([]);
+});
+
+test('keep (D4): a keep the site refused leaves no empty kept card on /k for this browser', async ({ context, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page, { to: '7778' }); // own account, as above
+  await chain.use(context);
+  chain.balances.set(card.address, 5_010_000);
+  const claim = await context.newPage();
+  await claim.goto(card.sealed);
+  await signIn(claim, '7778');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await claim.route('**/api/attestor/keeps', (r) => r.fulfill({ status: 429, json: { error: 'keep_account_daily_limit' } }));
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#here-error')).toContainText('Nothing moved');
+  expect(chain.sweeps).toEqual([]);
+  const list = await context.newPage();
+  await list.goto('/k');
+  await expect(list.locator('#session-name')).toHaveText('X account #7778');
+  await expect(list.locator('#empty')).toBeVisible();
+  await expect(list.locator('#list li')).toHaveCount(0);
 });
 
 test('kept cards page, real X sign-in (D4): a full sign-in with no card (signin=full) back to /k; the return fragment goes; errors in words', async ({ page, baseURL }) => {

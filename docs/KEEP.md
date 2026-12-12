@@ -13,10 +13,13 @@ to my Zcash address" and "Pass it on"). The page:
    with the card module that the address the money will go to is the address of that secret;
 3. seals the secret **only** to the signed-in X id (`sealCard` with `linkMeta({ network, height })`, the same v=2
    envelope as any card; no sender envelope `s`), and builds the link fields `v=2&n=<n>&h=<birthday>&r=<envelope>`;
-4. saves those fields in this browser (`localStorage`, a backup) and sends them to the site
-   (`POST /api/attestor/keeps { link }`), which keeps them for that account; the page checks the answer (`x_id` is the
-   account, `id` is its own hash of the fields);
+4. saves those fields in this browser under the old card's address (`localStorage`, so a retry or a reload reuses
+   them) and sends them to the site (`POST /api/attestor/keeps { link }`), which keeps them for that account; the page
+   checks the answer (`x_id` is the account, `id` is its own hash of the fields) and only then marks the saved copy
+   `stored`;
 5. only then sweeps the old card into the new card's address: one fully shielded transaction, as "Pass it on" does.
+   Once the transaction is handed to the network, the card joins this browser's backup list (shown on `/k` beside
+   the site's list), so a keep the site refused never leaves an empty card there.
 
 The old card is then empty, so the sender's reclaim copy opens a card with nothing on it ("It was already claimed, so
 there is nothing left to take back"). The new card has no reclaim copy, so nobody but that X account can ever open it.
@@ -36,6 +39,11 @@ full, a limit, a wrong answer) moves nothing and says so. A retry or a reload re
 browser under the old card's address), and the site's write is idempotent, so there is never a second kept card for one
 keep.
 
+The copy in this browser is not proof that the site holds the card. Every Keep tap sends it to the site again unless
+this browser already holds the site's checked answer for that exact card (`stored`), and a reload shows a card as kept
+only then. A card made on a try whose write failed (the store full, the site unreachable) is reused, unshown, on the
+next tap, which writes it first like a new one.
+
 ## What the site keeps, and who can read it
 
 `services/attestor/src/keeps.js`, file `keeps.jsonl` next to the attestor key (same persistent volume).
@@ -48,7 +56,7 @@ keep.
 | Who may write | A request from the pages' own origin (as for `/session*`), carrying a **full** sign-in session; it is filed under the session's id, never one from the request. A sender session (the send page's one-hour sign-in) is refused (401 `sender_only_session`) |
 | Who may list | `POST /keeps/list` with a full session of that id: it returns that id's cards only, newest first |
 | What a leak shows | The file alone: how many cards some unknown ids keep and when. File and key file: which ids keep cards. Never the money: each envelope opens only through the key network for its X id (FORMAT-v1 §3) |
-| Lifetime | No expiry: a kept card has no on-chain expiry and this is its store. Append-only, **never rewritten**: a line that does not parse or no longer matches its id is skipped on load (and logged as `keeps_skipped_on_load`), and stays in the file. Nothing deletes a kept card |
+| Lifetime | No expiry: a kept card has no on-chain expiry and this is its store. Append-only, **never rewritten**: a line that does not parse or no longer matches its id is skipped on load (and logged as `keeps_skipped_on_load`), and stays in the file. A file whose last line has no newline (a crash during an append) gets one before the next line, so that torn line is the only one lost. Nothing deletes a kept card |
 | Availability | If the store is lost, the recipient falls back to the copy in the browser that kept it (listed on `/k` as "this browser only") or a keep link they copied. Losing both loses the way to the card: the reason the page offers "Copy your keep link" |
 
 ## Bounds
@@ -64,7 +72,14 @@ keep.
 
 `KEEPS_MAX` and `KEEPS_PER_ACCOUNT` must be positive whole numbers or the attestor does not start. When a bound is hit
 the claim page says so and moves nothing; the card can still be sent to an address or passed on. Each write is logged as
-`keep_put` with an `ip_tag` (no X id, no fragment); a full store as `keep_store_full`.
+`keep_put` with an `ip_tag` (no X id, no fragment); a full store as `keep_store_full`. Since nothing expires, the store
+also logs `keeps_high_water` (count and cap) once when a write reaches 80% of `KEEPS_MAX`, and on every start while it
+is past that, so an operator can raise the cap before keeps are refused.
+
+Known limit (not built): the caps count every kept card, funded or not, and nothing can be hidden or deleted. About 250
+accounts at 200 cards each fill the store for good, and 40 accounts at 50 a day use the site's daily writes. Either
+refuses keeps safely (nothing moves). Counting only funded cards needs a chain read in the store, and a hide record
+needs its own design; both are left for after the first live run.
 
 Unlike the short-link store, a write needs a full X sign-in session, so filling the store takes signed-in X accounts:
 50 a day each, 200 at most each.

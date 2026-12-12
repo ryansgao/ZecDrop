@@ -37,6 +37,8 @@ export const KEEP_DEFAULTS = Object.freeze({
   perOwnerDay: { limit: 50, windowMs: 24 * 60 * 60 * 1000 },
   perDay: { limit: 2_000, windowMs: 24 * 60 * 60 * 1000 },
 });
+/** Share of maxEntries at which the store logs `keeps_high_water` (on load, and once when a write reaches it). */
+export const KEEP_HIGH_WATER = 0.8;
 
 const KEYS = ['v', 'n', 'h', 'r'];
 const NETWORKS = ['t', 'r']; // as for drops: mainnet sealed cards are refused everywhere (no gate yet)
@@ -115,10 +117,15 @@ export class KeepStore {
     if (!(key instanceof Uint8Array) || key.length !== 32) throw new Error('KeepStore needs a 32-byte key');
     positiveInt('maxEntries', maxEntries);
     positiveInt('perOwner', perOwner);
-    Object.assign(this, { path, key, maxEntries, perOwner, now, log, map: new Map(), owners: new Map() });
+    Object.assign(this, { path, key, maxEntries, perOwner, now, log, map: new Map(), owners: new Map(), torn: false });
+    this.highWater = Math.ceil(maxEntries * KEEP_HIGH_WATER);
     if (path && existsSync(path)) {
       let skipped = 0;
-      for (const line of readFileSync(path, 'utf8').split('\n')) {
+      const text = readFileSync(path, 'utf8');
+      // A crash during an append can leave a last line with no newline: the next write starts a new line, so the torn
+      // line is skipped alone and never takes a new, acknowledged card with it.
+      this.torn = text.length > 0 && !text.endsWith('\n');
+      for (const line of text.split('\n')) {
         if (!line.trim()) continue;
         const e = KeepStore.#entry(line);
         if (e && !this.map.has(e.id)) this.#add(e.id, e);
@@ -126,6 +133,7 @@ export class KeepStore {
       }
       // Kept in the file as they are: an operator can look at them; nothing is rewritten away.
       if (skipped) log({ event: 'keeps_skipped_on_load', n: skipped });
+      if (this.size >= this.highWater) log({ event: 'keeps_high_water', n: this.size, max: maxEntries });
     }
   }
 
@@ -183,8 +191,13 @@ export class KeepStore {
     if (this.map.size >= this.maxEntries) throw new HttpError(507, 'store_full');
     const e = { owner, fragment, t: this.now() };
     // Written before it counts as kept: the page moves money into the card only after this answers.
-    if (this.path) appendFileSync(this.path, JSON.stringify({ id, o: owner, f: fragment, t: e.t }) + '\n', { mode: 0o600 });
+    if (this.path) {
+      appendFileSync(this.path, (this.torn ? '\n' : '') + JSON.stringify({ id, o: owner, f: fragment, t: e.t }) + '\n', { mode: 0o600 });
+      this.torn = false;
+    }
     this.#add(id, e);
+    // Nothing expires here (docs/KEEP.md Bounds): an operator hears well before the store refuses every keep.
+    if (this.size === this.highWater) this.log({ event: 'keeps_high_water', n: this.size, max: this.maxEntries });
     return { id, created: true };
   }
 }
