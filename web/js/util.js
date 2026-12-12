@@ -142,6 +142,13 @@ export function fromClaimText(from) {
   return /^[0-9]+$/.test(from) ? `the link says it is from X account #${from}` : `the link says it is from @${from}`;
 }
 
+/** Send page, sender not signed in: what the claim page's From row will show (fromClaimText of the link's from=). */
+export function unsignedSenderLine(from) {
+  return from
+    ? 'You are not signed in with X, so the claim page shows the sender only as "the link says".'
+    : 'You are not signed in with X and the card has no reclaim copy, so the claim page names no sender ("not given").';
+}
+
 // ---- sender checked with X (BACKLOG A2; FORMAT-v1 §2 key p) ----
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -5,7 +5,7 @@ import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { bech32m } from '@scure/base';
 import {
-  accountName, amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerShareText, composeIntent, fromClaimText, fundingAmount, inXViewer, isGiftLink, isNewAccount,
+  accountName, amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerShareText, composeIntent, fromClaimText, unsignedSenderLine, fundingAmount, inXViewer, isGiftLink, isNewAccount,
   normAmount, normHandle, normXId, oauthErrorText, oauthReturn, parseFragment, parseSendFragment, reclaimNeedsConfirm,
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
   bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText, sessionErrorText,
@@ -1426,5 +1426,18 @@ test('live testnet scripts that make a card on /s handle every checkbox the send
       const ticks = new RegExp(`locator\\(\\s*['"\`]#${id}['"\`]\\s*\\)\\s*\\.check\\(`);
       assert.match(src, ticks, `${name} never ticks the send page's checkbox #${id}: a live run would stall on it`);
     }
+  }
+});
+
+test('signed-out sender line says what the claim page will show: "the link says" only when the link names a sender', () => {
+  for (const from of ['bob', '5678']) {
+    const line = unsignedSenderLine(from);
+    assert.match(line, /^You are not signed in with X, so the claim page shows the sender only as "the link says"\.$/);
+    assert.ok(fromClaimText(from).startsWith('the link says'));
+  }
+  for (const from of [undefined, null, '']) {
+    assert.equal(fromClaimText(from), 'not given');
+    assert.equal(unsignedSenderLine(from),
+      'You are not signed in with X and the card has no reclaim copy, so the claim page names no sender ("not given").');
   }
 });

@@ -13,8 +13,8 @@ Site: **https://zecdrop.ships.sh** · Send: `/s` · Open: `/c` · Your kept card
 
 - An X account. X's screen asks for read access (it lists the posts and accounts you can view); ZecDrop reads only
   your numeric account id, then gives the access back. It cannot post, follow or send messages for you.
-- A phone or a computer. Safari, Chrome or Firefox. X's in-app viewer works too, but it asks you to sign in to X again
-  inside the viewer, and Google or Apple sign-in may not work there (tap **Open in Safari** if it gets stuck).
+- A phone or a computer: Safari, Chrome or Firefox. Opening a card inside the X app uses X's own viewer, which asks you
+  to sign in to X again there, and Google or Apple sign-in may not work in it: tap **Open in Safari** if it gets stuck.
 - A **test-money link**: ask the person who shared this guide with you. It holds about 0.02 test ZEC and starts with
   `https://zecdrop.ships.sh/c#`. Anyone who has the link can take its money, so keep it to yourself. (Got a
   `gift.zodl.com` link instead? Open `https://zecdrop.ships.sh/c#` followed by everything after its `#`.)
@@ -30,30 +30,35 @@ Site: **https://zecdrop.ships.sh** · Send: `/s` · Open: `/c` · Your kept card
    instead. **Sending to yourself?** Empty the field **Reclaim copy goes to: your X account** first: signing in fills it
    with your own account, and a card to yourself cannot also carry a reclaim copy for you.
 5. Amount: **0.01**. Tap **Make card**.
-6. The page now asks for money: 0.0101 ZEC (0.01 plus a 0.0001 reserve for the network fee). Tap **Copy card
-   address**. Keep this tab open.
+6. The card is made. Its funding request asks for 0.0101 ZEC (0.01 plus a 0.0001 reserve for the network fee). Keep
+   this tab open.
 
-## 2. Put the test money in it
+## 2. Send it
 
-1. In a new tab, open your test-money link. The page reads the network and shows its amount (about 0.0201 ZEC: 0.02
-   plus the fee reserve). This can take from a few seconds to a minute: the older a card, the more blocks it reads.
-2. Tap **Send to my Zcash address**, paste the card address you copied, and tap **Send the money there**.
-3. Back on the send page, the card goes from "waiting" to "seen in a block", then "funded" (it may say "more than
-   asked": the extra goes to your friend).
+The page numbers this part itself: **1. Post it, 2. Fund it**. Post first: for a year the short link also leads to your
+reclaim copy (when the card has one: signing in fills that field), so money you put in later cannot get stranded if you close the page.
 
-Test-network blocks can take several minutes to include a transaction right now (the test network is flooded with
-large test transactions since an upgrade on 11 Dec 2026). The main network is not affected.
+Tap **Post to @friend** (it says **Post on X** when you typed a numeric id; that post names nobody, so tell your friend
+yourself), or copy the link and send it in a DM. The post shows a short link with a preview. No reclaim copy (for
+example, you did not sign in)? Save the reclaim backup (step 3 on the page): without it you cannot take the money back.
 
-## 3. Send it
+## 3. Put the test money in it
 
-Tap **Post to @friend** to post it on X, or copy the link and send it in a DM. The post shows a short link with a
-preview.
+1. Back on the send page, tap **Copy card address**. Keep this tab open.
+2. In a new tab, open your test-money link. The page reads the network and shows its amount (about 0.0201 ZEC: 0.02
+   plus the fee reserve). This takes from a few seconds to a minute: the older a card, the more blocks it reads.
+3. Tap **Send to my Zcash address**, paste the card address, and tap **Send the money there**.
+4. On the send page, the card goes from "waiting" to "seen in a block" (often within a minute), then "funded" once it has 10
+   confirmations (about 4 minutes; it may say "more than asked": the extra goes to your friend).
+
+The test network is sometimes much slower: since an upgrade on 11 Dec 2026 it has been flooded with large test
+transactions, and a block can take several minutes to include ours. The main network is not affected.
 
 ## 4. Open a card someone sent you
 
 1. Tap the link (on X, or paste it into your browser).
-2. Before you sign in, the page shows what the link claims ("the link says 0.01 ZEC") and who it says it is from:
-   "— checked with X" when the sender signed in, "the link says" when not.
+2. Before you sign in, the page shows what the link claims ("the link says 0.01 ZEC") and who it is from: "— checked
+   with X" when the sender signed in; otherwise "the link says it is from …", or "not given" when the link names nobody.
 3. Tap **Sign in with X** and approve. The card opens and shows the real amount, read from the network.
 4. Choose what to do with the money:
    - **Keep it with my X account**: the money moves into a new card only your X account can open. Find it later on any

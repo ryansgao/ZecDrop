@@ -15,7 +15,7 @@ import {
   keepDaysOf, normHandle, normXId, parseSendFragment, postFirstText, reclaimNeedsConfirm, replyText, sendModeFor, shortLinkNote, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
   FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
-import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink } from './util.js'; // G2, own line: keeps merges small
+import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine } from './util.js'; // G2, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
@@ -445,7 +445,7 @@ async function showSenderLine(signer, sealed) {
   show('sender-line', false);
   $('sender-line').classList.remove('warn-text');
   if (!signer) {
-    setText('sender-line', 'You are not signed in with X, so the claim page shows the sender only as "the link says".');
+    setText('sender-line', unsignedSenderLine(parseSealedLink(sealed).from));
     return show('sender-line', true);
   }
   const who = await checkedSender(parseSealedLink(sealed), config);
