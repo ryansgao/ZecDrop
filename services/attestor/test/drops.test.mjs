@@ -339,6 +339,29 @@ test('F10: loading drops.jsonl never rewrites it: lines that fail today\'s check
   assert.deepEqual(after.filter((l) => l.startsWith('{"id"') && !l.includes('v=3')).map((l) => JSON.parse(l).id), [kept, last]);
 });
 
+test('a prune while the clock is still wrong keeps the lines that only looked expired at load (the file\'s own newest time shows them live); a line expired by that time goes (wave 2 review)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'drops-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'drops.jsonl');
+  const gone = new DropStore({ path, ttlDays: 5, now: () => T0 - 10 * DAY }).put(canonicalDrop(link())).id;
+  const a = new DropStore({ path, ttlDays: 5, now: () => T0 }).put(canonicalDrop(link())).id;
+  const b = new DropStore({ path, ttlDays: 5, now: () => T0 + 3 * DAY }).put(canonicalDrop(link())).id;
+  // A clock 400 days fast at start, still fast when the full store prunes (an entry it wrote itself expires).
+  const clock = { t: T0 + 400 * DAY };
+  const fast = new DropStore({ path, maxEntries: 1, ttlDays: 5, now: () => clock.t });
+  assert.equal(fast.size, 0);
+  const c = fast.put(canonicalDrop(link())).id;
+  clock.t += 6 * DAY;
+  const d = fast.put(canonicalDrop(link())).id; // the prune: c is gone, the file is rewritten
+  const ids = readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).id);
+  assert.ok(!ids.includes(c) && ids.includes(d));
+  assert.ok(ids.includes(a) && ids.includes(b), 'the drops that only looked expired are still in the file');
+  assert.ok(!ids.includes(gone), 'a drop past the ttl of the newest line the file held is gone');
+  // The clock put right: they are back.
+  const right = new DropStore({ path, ttlDays: 5, now: () => T0 + 4 * DAY });
+  assert.ok(right.get(a) && right.get(b));
+});
+
 test('store bounds are positive whole numbers: the constructor refuses others, and the server will not start on them', () => {
   for (const bad of [NaN, 0, -1, 1.5, Infinity, '20000']) {
     assert.throws(() => new DropStore({ maxEntries: bad }), /maxEntries/, String(bad));

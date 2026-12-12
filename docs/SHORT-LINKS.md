@@ -155,4 +155,6 @@ every `/d` read one 600-a-minute bucket. Checked so far only with a local Envoy;
 The store is `drops.jsonl` next to the attestor key, in the same persistent volume: append-only. Loading never writes
 it: a line that does not match its id, fails today's checks or looks expired is only left out of memory (logged as
 `drops_skipped_on_load`), so a code change or a clock that is wrong at start loses nothing. The file is rewritten
-only when a full store prunes entries that have expired; lines it could not read are carried over verbatim then.
+only when a full store prunes entries that have expired; lines it could not read are carried over verbatim then, and so
+are lines that only looked expired at load (within the ttl of the newest line the file held), so a clock still wrong at
+that prune loses nothing either.

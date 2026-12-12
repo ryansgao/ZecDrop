@@ -225,40 +225,48 @@ const positiveInt = (name, v) => {
  * Loading never writes the file: a line whose id does not match its content, that does not parse or pass today's
  * checks, or that looks expired, is only left out of memory (counted in the log), so a code change or a wrong clock at
  * start cannot destroy entries. The file is rewritten only by a prune (the store full, expired entries removed); lines
- * left out on load for any reason other than expiry are carried over verbatim then.
+ * left out on load for any reason other than expiry are carried over verbatim then, and so are lines that looked expired
+ * at load but are within the ttl of the newest line the file held (a clock that was wrong at start and is still wrong at
+ * the prune must not destroy them either; a line expired by the file's own newest time really is).
  */
 export class DropStore {
   constructor({ path = null, maxEntries = DROP_DEFAULTS.maxEntries, ttlDays = DROP_DEFAULTS.ttlDays, now = () => Date.now(), log = () => {} } = {}) {
     // A bad bound would be silent and harmful: NaN entries never fill (no cap), a too-small ttl drops every older line.
     positiveInt('maxEntries', maxEntries);
     positiveInt('ttlDays', ttlDays);
-    // unread: raw lines left out on load that a rewrite must keep (not those left out as expired).
-    Object.assign(this, { path, maxEntries, ttlDays, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map(), unread: [] });
+    // unread: raw lines left out on load that a rewrite must keep. hidden: lines left out as expired, with their time.
+    Object.assign(this, { path, maxEntries, ttlDays, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map(), unread: [], hidden: [] });
     if (path && existsSync(path)) {
       let skipped = 0;
-      let expired = 0;
+      let newest = -Infinity;
+      const t = this.now();
       for (const line of readFileSync(path, 'utf8').split('\n')) {
         if (!line.trim()) continue;
         const e = this.#entry(line);
-        if (e === 'expired') expired += 1;
-        else if (e) this.map.set(e.id, { fragment: e.fragment, t: e.t });
-        else {
+        if (!e) {
           skipped += 1;
           this.unread.push(line);
+          continue;
         }
+        newest = Math.max(newest, e.t);
+        if (t - e.t >= this.ttlMs) this.hidden.push({ line, t: e.t });
+        else this.map.set(e.id, { fragment: e.fragment, t: e.t });
       }
+      const expired = this.hidden.length;
       if (skipped || expired) log({ event: 'drops_skipped_on_load', n: skipped, expired });
+      // A prune carries over the hidden lines that the file's own newest time does not show as expired.
+      this.hidden = this.hidden.filter((h) => newest - h.t < this.ttlMs).map((h) => h.line);
     }
   }
 
-  /** A stored line, checked: parses, canonical, id = its content's hash; 'expired' when it is past its time. Else null. */
+  /** A stored line, checked: parses, canonical, id = its content's hash. Else null. */
   #entry(line) {
     try {
       const o = JSON.parse(line);
       if (!DROP_ID_RE.test(o?.id) || !Number.isSafeInteger(o.t)) return null;
       const c = canonicalDrop(o.f);
       if (c.fragment !== o.f || dropId(c.fragment) !== o.id) return null;
-      return this.now() - o.t >= this.ttlMs ? 'expired' : { id: o.id, fragment: c.fragment, t: o.t };
+      return { id: o.id, fragment: c.fragment, t: o.t };
     } catch {
       return null;
     }
@@ -267,7 +275,7 @@ export class DropStore {
   #rewrite() {
     if (!this.path) return;
     const tmp = `${this.path}.tmp`;
-    const kept = this.unread.map((line) => line + '\n').join('');
+    const kept = [...this.unread, ...this.hidden].map((line) => line + '\n').join('');
     const body = [...this.map].map(([id, e]) => JSON.stringify({ id, f: e.fragment, t: e.t }) + '\n').join('');
     writeFileSync(tmp, kept + body, { mode: 0o600 });
     renameSync(tmp, this.path);
