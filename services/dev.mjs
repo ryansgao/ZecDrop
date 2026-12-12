@@ -33,9 +33,12 @@ const listen = (srv, port) => new Promise((r) => srv.listen(port, host, () => r(
 
 // One browser on loopback signs in as the same few mock ids for the whole e2e run (and returning-visitor sessions add
 // attestations), so the per-id limit is raised here; the production default (20/hour) is tested in services/attestor.
+// The per-IP minute is raised too, as for the relayer below: a fast e2e run (session polls every 100 ms) passes the
+// production 240 a minute and later sign-ins get 429 rate_limited; the per-IP limit itself is tested in services/attestor.
 const attestor = createAttestor({
   mode: 'mock',
   perXId: { limit: 1000, windowMs: 60 * 60 * 1000 },
+  perIp: { limit: 1000, windowMs: 60_000 },
   // Short links in memory only (a dev run starts empty); every e2e card is written from one address, so its limit is raised.
   drops: new DropStore(),
   dropLimits: { perIp: { limit: 1000, windowMs: 60 * 60 * 1000 } },
