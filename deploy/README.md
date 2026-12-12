@@ -235,7 +235,10 @@ In this order, both halves from the same commit, close together:
 The site's address is one setting per system. The pages use whatever origin serves them, sealed links do not bind the
 host (only the NEAR gate account is bound, through the key derivation's app id), and on the API host only the attestor
 reads it (`PUBLIC_ORIGIN`, which compose turns into its allowed origins, the X callback and the return origin; the relayer
-reads no origin). A move from `zecdrop.ships.sh` to a new domain is a config change, in this order:
+reads no origin). Code never names the host. The move touches five settings, each in its own system so none can be read from another:
+the X app's callback (X's console), the pages Worker's route (the operator's release setting), `PUBLIC_ORIGIN` on the API
+host, a redirect Worker for the old host, and, once it runs, the bot's `SEND_HOST`; plus the host written as text in
+the docs. A move from `zecdrop.ships.sh` to a new domain is a config change, in this order:
 
 1. X developer console: add `https://<new host>/api/attestor/oauth/callback` as a second callback (keep the old one
    until step 5) and set the app's website to the new host.
@@ -250,8 +253,9 @@ reads no origin). A move from `zecdrop.ships.sh` to a new domain is a config cha
      that answers every request with `301` to the same path and query on the new host (the query keeps an X sign-in that
      is in flight). Browsers keep the `#…` part across the redirect, so cards already posted as
      `https://zecdrop.ships.sh/c#…` and short links `/d/<id>` still open (the short-link store is on the API host, so
-     every stored id answers on the new host). Keep this redirect for as long as old posts matter; HSTS on the old host
-     stays as it is.
+     every stored id answers on the new host). Keep this redirect for good: a card posted or handed out on the old host may
+     still hold money years later, and without the redirect it stops opening with no error anyone sees. Never let the old
+     domain lapse. HSTS on the old host stays as it is.
 5. Remove the old callback from the X app.
 6. Run one daily check against the new host, and update the host named in `README.md`, `STATUS.md`,
    `docs/FORMAT-v1.md`, `docs/SHORT-LINKS.md` and `docs/TRY.md`. Once the reply bot runs, set its `SEND_HOST`.

@@ -18,6 +18,10 @@ Site: **https://zecdrop.ships.sh** · Send: `/s` · Open: `/c` · Your kept card
 - A **test-money link**: ask the person who shared this guide with you. It holds about 0.02 test ZEC and starts with
   `https://zecdrop.ships.sh/c#`. Anyone who has the link can take its money, so keep it to yourself. (Got a
   `gift.zodl.com` link instead? Open `https://zecdrop.ships.sh/c#` followed by everything after its `#`.)
+  Test ZEC normally comes from a public faucet ([Fauzec](https://fauzec.com)), but since the test network's 11 Dec
+  2026 upgrade it pays on the old chain, so its coins never reach a card. Until it follows the upgrade, the only test
+  money is what the project hands out; without a link you can still make cards, post them and open them (they show
+  "nothing on the Zcash network yet").
 - A friend's X @handle to send to, or your own to try both sides (see step 1.4).
 
 ## 1. Make a card for your friend
