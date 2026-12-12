@@ -318,7 +318,8 @@ test('returning visitor signed in as another account: the card does not open, an
   await claim.reload();
   await expect(claim.locator('#session')).toContainText('X account #9999');
   await claim.locator('#session-open').click();
-  await expect(claim.locator('#claim-error')).toContainText('If you have another X account, sign in with that one below.', { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toContainText('Signed in with the wrong account? Sign out, then sign in with the X account this card was sent to.', { timeout: 30_000 });
+  await expect(claim.locator('#wrong-signout')).toBeVisible(); // H1 fix 19: Sign out beside the line
   await expect(claim.locator('#session-open')).toBeHidden();
   // The key arrived; it just is not this card's key: the key step is done and the last step failed, not the key network.
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'done');
@@ -351,7 +352,7 @@ test('returning visitor whose session ended elsewhere: the tap says so, clears t
   expect(problems).toEqual([]);
 });
 
-test("X's in-app viewer (iPhone UA) shows the Open in Safari hint, and the claim still works there", async ({ browser, page, baseURL }) => {
+test("X's in-app viewer (iPhone UA) shows the viewer hint with Copy this page's link (Open in Safari is held back, H1 fix 25), and the claim still works there", async ({ browser, page, baseURL }) => {
   const card = await makeCard(page);
   const ctx = await browser.newContext({ userAgent: IPHONE_X_APP_UA });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
@@ -359,9 +360,8 @@ test("X's in-app viewer (iPhone UA) shows the Open in Safari hint, and the claim
   await claim.goto(card.sealed);
   await expect(claim.locator('#inapp')).toBeVisible();
   await expect(claim.locator('#inapp')).toContainText("You're in X's built-in viewer");
-  await expect(claim.locator('#open-safari')).toBeVisible();
+  await expect(claim.locator('#open-safari')).toBeHidden();
   await expect(claim.locator('#signin-inapp')).toContainText('X asks you to sign in once in this window');
-  expect(await claim.locator('#open-safari').getAttribute('href')).toBe(`x-safari-${card.sealed}`);
   await claim.locator('#copy-page').click();
   expect(await claim.evaluate(() => navigator.clipboard.readText())).toBe(card.sealed);
   await signIn(claim, '1234');
@@ -427,7 +427,7 @@ test('pages ship the strict CSP header; a damaged link is refused', async ({ pag
     for (const a of html.match(/<a\s[^>]*href="https?:[^>]*>/g) || []) expect(a).toMatch(/rel="noopener noreferrer"/);
   }
   await page.goto('/c#v=1&n=t&h=5');
-  await expect(page.locator('#bad-link')).toContainText('damaged or incomplete');
+  await expect(page.locator('#bad-link')).toContainText('This link is cut off or was changed.'); // H1 fix 20
   await expect(page.locator('#card')).toBeHidden();
 });
 
@@ -1176,7 +1176,7 @@ test('relayer errors are shown in plain words, and the sign-in can be retried', 
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed'); // the stage that failed is marked
   fail = 'attestation_expired';
   await claim.locator('#mock-go').click();
-  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Start again from the button above.');
+  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: Your sign-in ran out before the key network answered (it lasts 5 minutes). Start again from the button above.');
   fail = 'near_timeout';
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#claim-error')).toContainText('taking longer than usual'); // and Try again is offered (wait.spec.mjs)
@@ -1266,7 +1266,7 @@ async function failNextClaim(page, status, code) {
 test('X sign-in return, then the key network fails: the retry is one tap on "Open the card as …", not another trip to X', async ({ page, context, baseURL }) => {
   const card = await makeCard(page);
   const frag = card.sealed.split('#')[1];
-  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [401, 'attestation_expired', 'proof expired'], [504, 'near_timeout', 'taking longer than usual to answer. The card stays sealed and safe.']]) {
+  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [401, 'attestation_expired', 'sign-in ran out'], [504, 'near_timeout', 'taking longer than usual to answer. The card stays sealed and safe.']]) {
     const claim = await context.newPage();
     const problems = guard(claim, baseURL);
     await claim.goto('/s');
@@ -1320,7 +1320,7 @@ test('returning visitor: a key network failure after "Open the card as …" says
     fail = null;
     await route.fulfill({ status, json: { error: code } });
   });
-  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [504, 'near_timeout', 'taking longer than usual to answer. The card stays sealed and safe.'], [401, 'attestation_expired', 'proof expired'], [503, 'ckd_failed', 'did not answer this time']]) {
+  for (const [status, code, says] of [[502, 'near_unavailable', 'Could not reach the key network'], [504, 'near_timeout', 'taking longer than usual to answer. The card stays sealed and safe.'], [401, 'attestation_expired', 'sign-in ran out'], [503, 'ckd_failed', 'did not answer this time']]) {
     fail = [status, code];
     await again.locator('#session-open').click();
     await expect(again.locator('#claim-error')).toContainText(says, { timeout: 30_000 });
@@ -1493,7 +1493,7 @@ test('regtest card: key service errors are shown in words, not as a raw code', a
   });
   await claim.goto(card.sealed);
   await signIn(claim, '1234');
-  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). Start again from the button above.', { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toHaveText('Could not open the card: Your sign-in ran out before the key network answered (it lasts 5 minutes). Start again from the button above.', { timeout: 30_000 });
   await claim.locator('#mock-go').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   expect(problems).toEqual([]);
@@ -1684,9 +1684,12 @@ test('plain card link on /c opens with no sign-in; claiming here is off without 
   await expect(page.locator('#here')).toBeVisible();
   await expect(page.locator('#here-off')).toContainText('no Zcash network connection');
   await expect(page.locator('#here-actions')).toBeHidden();
-  // D1/D3: where to get Zodl, and which wallets take the money (research 2026-12-11).
+  // D1/D3: where to get Zodl, and which wallets take the money (research 2026-12-11). The store links are for main-network
+  // cards only: the store Zodl refuses a testnet card ("Wrong Network", H1 fix 17).
   await expect(page.locator('#get-zodl a').first()).toHaveAttribute('href', 'https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439');
   await expect(page.locator('#get-zodl a').nth(1)).toHaveAttribute('href', 'https://play.google.com/store/apps/details?id=co.electriccoin.zcash');
+  await expect(page.locator('#get-zodl')).toBeHidden();
+  await expect(page.locator('#zodl-testnet')).toBeVisible();
   await page.locator('#wallets summary').click();
   await expect(page.locator('#wallets')).toContainText('Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge');
   await expect(page.locator('#wallets')).toContainText('Put it in Zodl first');
@@ -1794,7 +1797,7 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   const bad = bearerFragment('t').replace(/key=(z[a-z0-9]+)/, (_, k) => `key=${k.slice(0, -1)}${k.endsWith('q') ? 'p' : 'q'}`);
   await page.goto('/');
   await page.goto(`/c#${bad}`);
-  await expect(page.locator('#bad-link')).toContainText('damaged or incomplete');
+  await expect(page.locator('#bad-link')).toContainText('This link is cut off or was changed.'); // H1 fix 20
   await expect(page.locator('#opened')).toBeHidden();
 
   for (const p of ['/js/engine-worker.js', '/js/engine.js', '/lib/engine/zcard_engine.js', '/lib/engine/zcard_engine_bg.wasm']) {
@@ -2919,7 +2922,8 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await expect(claim.locator('#keep-why')).toContainText('the sender can no longer take it back');
   await claim.locator('#keep-start').click();
   await expect(claim.locator('#kept-line')).toHaveText(/^Kept with X account #1234\. Only that account can open it/);
-  await expect(claim.locator('#tx-line')).toHaveText('Moved 0.05 ZEC into the card kept with your X account. The old link is now empty, so the sender can no longer take it back.');
+  await expect(claim.locator('#tx-line')).toHaveText('Moved 0.05 ZEC into the card kept with your X account. Only that account can open it, and the old link is now empty, so the sender can no longer take it back. Find it again on any device under Your kept cards.');
+  await expect(claim.locator('#kept-line')).toBeHidden(); // one success line once the money is in a block (H1 fix 23)
   await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
   // The site got the kept card before the money moved, and the money went to that card's address.
   expect(calls.filter((p) => p.startsWith('/api/attestor/keeps'))).toEqual(['/api/attestor/keeps']);

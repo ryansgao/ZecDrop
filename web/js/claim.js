@@ -17,8 +17,8 @@ import {
 } from './common.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
-  amountBeforeOpenText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, cardChainState, claimHereLink, engineErrorKind, engineErrorText, errorLine, fromCheckedText, fromClaimText, inXViewer, isIOS, normXId,
-  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, safariLink, sessionErrorText, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
+  amountBeforeOpenText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, cardChainState, claimHereLink, engineErrorKind, engineErrorText, errorLine, fromCheckedText, fromClaimText, inXViewer, normXId,
+  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, sessionErrorText, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
   sweepRefusalText, toHex, watchLineText, zatsToZec,
 } from './util.js';
 import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
@@ -26,6 +26,8 @@ import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own 
 import { isKeptCard, keepErrorText, keepId, keptText } from './util.js'; // BACKLOG D4, own line for the same reason
 import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
 import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
+import { BAD_LINK_TEXT, engineErrorDetail } from './util.js'; // H1 fixes, own line for the same reason
+import { setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -53,10 +55,9 @@ const ua = navigator.userAgent;
 if (inXViewer(ua)) {
   show('inapp', true);
   show('signin-inapp', true);
-  if (isIOS(ua) && safariLink(location.href)) {
-    $('open-safari').href = safariLink(location.href);
-    show('open-safari', true);
-  }
+  // "Open in Safari" (util.js safariLink, x-safari-https:) stays hidden: whether Safari keeps the part after '#' (the whole
+  // card) is unchecked on a real iPhone, and without it the visitor lands on a damaged-link page (H1 fix 25). Copy this
+  // page's link is the way to Safari until a phone check shows the fragment survives.
 }
 $('copy-page').addEventListener('click', async () => {
   if (await copyText(location.href, 'clip-fallback')) show('copy-page-note', true);
@@ -136,18 +137,21 @@ if (!returned) dropStaleKeptCard();
 const noCard = returned && !oauthDone && !oauthError && !restored; // a sign-in return with no card: explained above
 const bearerGift = returned ? null : bearerLinkFromFragment(location.hash);
 if (bearerGift) {
-  openBearer(bearerGift).catch((e) => {
-    setText('bad-link', `This card link is damaged or incomplete (${errorLine(e)}). Ask the sender for it again.`);
-    show('bad-link', true);
-  });
+  openBearer(bearerGift).catch(showBadLink);
 } else if (!noCard) {
   try {
     state.frag = location.hash.replace(/^#/, '');
     state.link = parseSealedLink(location.hash);
   } catch (e) {
-    setText('bad-link', `This card link is damaged or incomplete (${errorLine(e)}). Ask the sender to post it again.`);
-    show('bad-link', true);
+    showBadLink(e);
   }
+}
+
+/** A link this page cannot read: a plain heading and sentence, the parser's words folded (H1 fix 20). */
+function showBadLink(e) {
+  setText('title', "This link can't be opened");
+  setTextWithDetails('bad-link', BAD_LINK_TEXT, errorLine(e));
+  show('bad-link', true);
 }
 
 if (state.link) {
@@ -250,6 +254,7 @@ function showRetry(on) {
 }
 
 function showClaimError(e) {
+  show('wrong-signout', false);
   progress('');
   openStagesEnd(false);
   setText('claim-error', typeof e === 'string' ? e : `Could not open the card: ${errorLine(e)}`);
@@ -423,10 +428,8 @@ async function unsealed(secret, xId, role) {
   if (!card.link || !card.link.startsWith('https://gift.zodl.com/#')) throw new Error('card module gave no gift.zodl.com link');
   state.gift = card.link;
   state.xId = xId;
-  setText('opened-as', role === 'recipient'
-    ? `Opened as X account #${xId}.`
-    : `Opened as X account #${xId}, the sender: this is your reclaim copy. Redeeming it takes the money back.`);
   state.role = role;
+  setText('opened-as', openedAsText(nameFor(xId)));
   // Whoever holds the other copy can claim too, and the first claim in a block wins (FORMAT-v1: minter and claimant race).
   const race = raceNoteText({ role, hasSenderCopy: !!state.link.sender });
   setText('race-note', race);
@@ -528,7 +531,8 @@ function showAmount(sum) {
   // has sent it or the card is empty for good.
   show('amount-recheck', !here.done && !here.sent.length && st.state !== 'ready' && st.state !== 'claimed');
   if (st.state === 'claimed' && !here.sent.length) {
-    for (const id of ['zodl-head', 'get-zodl', 'zodl-steps', 'copy-gift', 'redeem-note', 'here-actions', 'keep-why', 'send-form']) show(id, false);
+    showZodl(false);
+    for (const id of ['here-actions', 'keep-why', 'send-form']) show(id, false);
     if (state.role === 'sender') setText('opened-as', `${$('opened-as').textContent.replace(/ Redeeming it takes the money back\.$/, '')} It was already claimed, so there is nothing left to take back.`);
   }
 }
@@ -578,6 +582,10 @@ const UA_PREFIX = { m: 'u1', t: 'utest1', r: 'uregtest1' };
 
 function setupHere() {
   show('here', true);
+  // The store Zodl opens main-network cards only (it answered "Wrong Network" to a testnet card in the owner's final
+  // round, notes/raw/zodl-redeem-recording-2026-12-12.mov): no store links for any other network (H1 fix 17).
+  show('get-zodl', state.net === 'm');
+  show('zodl-testnet', state.net !== 'm');
   // Address hints follow the card's network (a testnet card needs a testnet address).
   const ua = UA_PREFIX[state.net] || 'u1';
   for (const el of document.querySelectorAll('.ua-prefix')) el.textContent = ua;
@@ -597,6 +605,8 @@ function setupHere() {
   show('keep-start', keepable);
   show('keep-why', keepable);
   here.keepable = keepable;
+  // Send and Pass it on both need a wallet: "no app" only where Keep is offered (H1 fix 16).
+  setText('here-head', keepable ? 'Or claim it right here, no app' : 'Or send it to a wallet you already have');
   show('inapp-keep', keepable && inXViewer(navigator.userAgent)); // the viewer banner names Keep only where it is offered
   restorePassOn();
   if (keepable) restoreKept();
@@ -768,7 +778,7 @@ async function claimHere(kind, to) {
       sentKinds: here.sent.map((c) => c.kind), movedEarlier: here.movedEarlier, cardGone, kept: !!here.keepCard,
     });
     if (hideNewCard) passOnStartOver();
-    setText('here-error', text);
+    setTextWithDetails('here-error', text, refusal ? '' : engineErrorDetail(message));
     show('here-error', true);
     show('here-progress', false);
     if (here.sent.length) watchSent(endpoint).catch(() => {});
@@ -801,6 +811,7 @@ function passOnShown(holds, moving, fee) {
 function passOnGate() {
   $('pass-start').textContent = 'Move the money into the new card';
   show('new-saved-row', true);
+  placePassButton(true);
   $('pass-start').disabled = !$('new-saved').checked;
 }
 
@@ -811,6 +822,7 @@ function passOnGate() {
 function passOnStartOver() {
   show('new-card', false);
   show('new-saved-row', false);
+  placePassButton(false);
   $('pass-start').textContent = 'Pass it on';
   $('new-saved').checked = false;
   here.moveStarted = false;
@@ -909,9 +921,25 @@ function minedSweep(sum) {
   return null;
 }
 
+/**
+ * The "Put it in Zodl" block: its heading, store links (main network only), steps, Copy link for Zodl and the redeem
+ * note. Hidden once the card's money is gone or on its way out from this page (H1 fix 23).
+ */
+function showZodl(on) {
+  for (const id of ['zodl-head', 'zodl-steps', 'copy-gift', 'redeem-note']) show(id, on);
+  show('get-zodl', on && state.net === 'm');
+}
+
 /** A sweep of this page is on the network (`confirmed`: in a block): the result replaces the buttons. */
 function showSent(c, confirmed) {
   here.done = true;
+  showZodl(false);
+  placePassButton(false);
+  // In a block: one success line, the result below, says where the money went (H1 fix 23).
+  if (confirmed) {
+    show('here-balance', false);
+    show('kept-line', false);
+  }
   $('txid').textContent = c.txid;
   $('tx').dataset.txid = c.txid;
   setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, confirmed }));
@@ -935,6 +963,7 @@ function showSent(c, confirmed) {
 function sendReplacesNewCard(mined) {
   if (!here.newCard) return;
   if (!mined && (here.sent.some((c) => c.kind === 'pass') || here.movedEarlier)) return;
+  placePassButton(false);
   forgetPassOn();
   here.newCard = null;
   here.moveStarted = false;
@@ -956,6 +985,7 @@ function showDropped() {
   show('tx', false);
   if (pass && !movedEarlier) show('new-card', false);
   for (const id of ['here-actions', 'send-form', 'here-progress', 'new-saved-row']) show(id, false);
+  placePassButton(false);
   setText('here-error', sweepDroppedText({ pass, keep, movedEarlier }));
   show('here-error', true);
   here.engine?.call('forget').catch(() => {});
@@ -965,6 +995,8 @@ function showDropped() {
 function showExpired() {
   here.sent = [];
   here.done = false;
+  showZodl(true);
+  show('kept-line', !!here.keepCard);
   here.passing = false;
   here.scan = null;
   step('confirm', 'failed');
@@ -974,6 +1006,7 @@ function showExpired() {
   show('here-actions', true);
   if (here.kind === 'send') show('send-form', true);
   if (!here.busy) hereButtons(true);
+  if (here.newCard && !$('new-card').hidden) passOnGate();
 }
 
 function showNewCard(card) {
@@ -1119,7 +1152,7 @@ async function mockClaim(xId, resume = null) {
     wipeUnlessKept(app);
   }
   if ($('ostep-key').dataset.state === 'active') openStage('open');
-  showClaimError(cannotOpenText(xId));
+  showWrongAccount(xId);
 }
 
 // ---- returning visitors: the attestor's own sign-in session (BACKLOG B2; services/attestor/src/session.js) ----
@@ -1136,6 +1169,15 @@ const isOpened = () => $('opened').dataset.ready === '1';
  * send one just by viewing the page; and a page elsewhere could otherwise make a signed-in browser spend its quota.
  */
 function showSession(s, { offerOpen }) {
+  state.session = s;
+  // Lines written before this page knew the session's @handle use it now (H1 fix 19).
+  if (s && state.wrongXId === s.x_id && !$('claim-error').hidden && !isOpened()) {
+    setText('claim-error', cannotOpenText(nameFor(s.x_id)));
+    show('wrong-signout', true);
+  }
+  if (s && isOpened() && state.xId === s.x_id && $('opened-as').textContent === openedAsText(`X account #${s.x_id}`)) {
+    setText('opened-as', openedAsText(nameFor(s.x_id)));
+  }
   if (s) {
     const name = s.handle ? `@${s.handle}` : `X account #${s.x_id}`;
     setText('session-name', s.handle ? `@${s.handle} (X account #${s.x_id})` : `X account #${s.x_id}`);
@@ -1148,6 +1190,7 @@ function showSession(s, { offerOpen }) {
 }
 
 function signedOut() {
+  state.session = null;
   show('session', false);
   if (!isOpened()) show('signin', true);
 }
@@ -1216,7 +1259,7 @@ async function openAttested(xId, expiry, atts, app, kn, fromSession = false, fro
   }
   // The key network did its part; this account's key just does not open this card. Fail the last step, not the key step.
   if ($('ostep-key').dataset.state === 'active') openStage('open');
-  showClaimError(cannotOpenText(xId) + (fromSession ? ' If you have another X account, sign in with that one below.' : ''));
+  showWrongAccount(xId);
   if (fromSession) {
     // As sessionClaim's ending does; needed here too when this was reached through "Try again", where that does not run.
     show('session-open', false);
@@ -1225,6 +1268,8 @@ async function openAttested(xId, expiry, atts, app, kn, fromSession = false, fro
 }
 
 $('session-open').addEventListener('click', () => sessionClaim().catch(showClaimError));
+
+$('wrong-signout').addEventListener('click', () => $('signout-btn').click());
 
 $('signout-btn').addEventListener('click', async () => {
   $('signout-btn').disabled = true;
@@ -1337,12 +1382,36 @@ async function finishOAuth({ stash, params }) {
   }
 }
 
-/** Neither envelope opened with a correct key: another account's card, or (v=2) a link edited after it was made. */
-function cannotOpenText(xId) {
+/**
+ * Neither envelope opened with a correct key: another account's card, or (v=2) a link edited after it was made. `name`
+ * is the account (nameFor). The likeliest fix, signing in with the other account, comes first (H1 fix 19).
+ */
+function cannotOpenText(name) {
+  const wrong = 'Signed in with the wrong account? Sign out, then sign in with the X account this card was sent to.';
   return state.link.version === 2
-    ? `X account #${xId} can't open this card. Either it was sealed to a different account, or the link was changed ` +
-      'after it was made (for example, its amount or sender was edited). Ask the sender for the original link.'
-    : `X account #${xId} can't open this card: it was sealed to a different account.`;
+    ? `${name} can't open this card. Either it was sealed to a different account, or the link was changed ` +
+      `after it was made (for example, its amount or sender was edited). ${wrong} Otherwise ask the sender for the original link.`
+    : `${name} can't open this card: it was sealed to a different account. ${wrong}`;
+}
+
+// The account named on the page: its @handle once this page has read a session for it (showSession), else its number.
+/** "@bob" when this browser's session is X account `xId` and has a handle, else "X account #N". */
+function nameFor(xId) {
+  const s = state.session;
+  return s && s.x_id === xId && s.handle ? `@${s.handle}` : `X account #${xId}`;
+}
+
+function openedAsText(name) {
+  return state.role === 'recipient'
+    ? `Opened as ${name}.`
+    : `Opened as ${name}, the sender: this is your reclaim copy. Redeeming it takes the money back.`;
+}
+
+/** The wrong-account line, with Sign out beside it when this browser's session is the account that tried. */
+function showWrongAccount(xId) {
+  showClaimError(cannotOpenText(nameFor(xId)));
+  state.wrongXId = xId;
+  show('wrong-signout', state.session?.x_id === xId);
 }
 
 // ---- buttons ----
@@ -1437,7 +1506,23 @@ async function recheckKeptSignIn() {
 document.addEventListener('visibilitychange', recheckKeptSignIn);
 addEventListener('focus', recheckKeptSignIn);
 
+/**
+ * Where Pass it on's button sits: with the other buttons, or (`underTick`, once the new card is shown) right under
+ * "I have saved this link", the tick that enables it as "Move the money into the new card" (H1 fix 24).
+ */
+function placePassButton(underTick) {
+  const b = $('pass-start');
+  if (underTick) $('new-saved-row').after(b);
+  else if (b.parentElement.id !== 'here-actions') $('send-start').after(b);
+}
+
 $('send-start').addEventListener('click', () => {
+  // One money-moving form at a time (H1 fix 24): a new card shown for Pass it on, with nothing moving into it, goes
+  // (it stays kept in this browser, and Pass it on shows it again); one money may be moving into stays.
+  if (here.newCard && !$('new-card').hidden && !here.moveStarted && !here.sent.length && !here.busy) {
+    passOnStartOver();
+    show('here-balance', false);
+  }
   show('send-form', true);
   $('send-to').focus();
 });
@@ -1451,7 +1536,10 @@ $('send-go').addEventListener('click', () => {
   claimHere('send', to);
 });
 
-$('pass-start').addEventListener('click', () => claimHere('pass'));
+$('pass-start').addEventListener('click', () => {
+  show('send-form', false); // one money-moving form at a time (H1 fix 24)
+  claimHere('pass');
+});
 $('keep-start').addEventListener('click', () => claimHere('keep'));
 
 /** The new card's link is saved (copied, shared, or ticked by hand): the money may now move into it. */

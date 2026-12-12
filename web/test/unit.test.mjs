@@ -18,7 +18,7 @@ import {
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from '../js/util.js';
-import { replaceCardQuestion, SENDER_CHECK_FAILED_TEXT, staleCardText } from '../js/util.js'; // H1 fixes
+import { BAD_LINK_TEXT, engineErrorDetail, replaceCardQuestion, SENDER_CHECK_FAILED_TEXT, staleCardText } from '../js/util.js'; // H1 fixes
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
   assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
@@ -417,9 +417,9 @@ test('relayer error codes become plain sentences; unknown codes are not echoed r
   // The retry advice fits every path (X sign-in, "Open the card as …", mock sign-in): never "sign in again".
   for (const c of [...codes, 'bad_app_pk']) assert.doesNotMatch(relayerErrorText(c), /sign in again/i, c);
   for (const c of ['near_timeout', 'ckd_failed']) assert.match(relayerErrorText(c), /stays sealed and safe; start again from the button above\.$/, c);
-  assert.equal(relayerErrorText('HTTP 404'), 'The key network request failed (HTTP 404). Wait a minute, then start again from the button above.');
-  assert.equal(relayerErrorText('<b>x</b>'), 'The key network request failed (unknown). Wait a minute, then start again from the button above.');
-  assert.equal(relayerErrorText('constructor'), 'The key network request failed (constructor). Wait a minute, then start again from the button above.');
+  assert.equal(relayerErrorText('HTTP 404'), 'The key network did not open the card this time (error code: HTTP 404). Wait a minute, then start again from the button above.');
+  assert.equal(relayerErrorText('<b>x</b>'), 'The key network did not open the card this time (error code: unknown). Wait a minute, then start again from the button above.');
+  assert.equal(relayerErrorText('constructor'), 'The key network did not open the card this time (error code: constructor). Wait a minute, then start again from the button above.');
   // No kept key comes with these lines, so the Try again button is not on screen: they never say "try again" (its
   // label), and the ones that send the person back name the button that is there (F9).
   const lines = [...codes, 'bad_app_pk', 'HTTP 404'].flatMap((c) => [0, 401, 429, 502, 504, undefined].map((status) => relayerErrorText(c, { status })));
@@ -456,7 +456,7 @@ test('relayer unreachable or edge-only answers: the claim service, not the key n
   assert.equal(relayerErrorText('relayer_unfunded', { status: 503 }), relayerErrorText('relayer_unfunded'));
   assert.equal(relayerErrorText('near_timeout', { status: 504 }), relayerErrorText('near_timeout'));
   // 4xx without a code is still shown as a sanitised code.
-  assert.equal(relayerErrorText('HTTP 404', { status: 404 }), 'The key network request failed (HTTP 404). Wait a minute, then start again from the button above.');
+  assert.equal(relayerErrorText('HTTP 404', { status: 404 }), 'The key network did not open the card this time (error code: HTTP 404). Wait a minute, then start again from the button above.');
 });
 
 test('a key that may still arrive: timeout and dropped connection are told apart from relayer errors, in plain words', () => {
@@ -737,7 +737,11 @@ test('broadcast refusals: only spend-conflict texts mean another claim; a bare -
   assert.equal(engineErrorKind('server: transaction rejected (-25): transaction did not pass consensus validation: bad proof'), 'refused');
   assert.equal(engineErrorText(ZEBRA_EXPIRED),
     'The Zcash network refused this transaction because it expired before reaching a block. Nothing moved: the money is still on this card. Try again in a minute.');
-  assert.match(engineErrorText('server: transaction rejected (-25): transaction is non-standard'), /refused this transaction \(it said: "transaction is non-standard"\)\. Nothing moved/);
+  // H1 fix 21: a reason with no written sentence is not quoted in the line; its words go under Technical details.
+  assert.equal(engineErrorText('server: transaction rejected (-25): transaction is non-standard'),
+    'The Zcash network refused this transaction. Nothing moved: the money is still on this card. Try again in a minute.');
+  assert.equal(engineErrorDetail('server: transaction rejected (-25): transaction is non-standard'), 'server: transaction rejected (-25): transaction is non-standard');
+  assert.equal(engineErrorDetail(ZEBRA_EXPIRED), '');
   // A conflict does not blame "someone else": it can be the person's own earlier visit, or the sender taking it back.
   const c = engineErrorText(ZEBRA_CONFLICT);
   assert.match(c, /already being moved by another transaction \(from an earlier visit to this page, the sender taking it back, or someone else with the link\)\. Nothing moved from this try\./);
@@ -1353,7 +1357,7 @@ test('kept cards: words for keeping, a failed keep (nothing moved), the list row
   assert.match(keepErrorText('HTTP 503'), /the site answered with an error \(HTTP 503\); try again in a minute\. Nothing moved/);
   assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 't' }), 'Kept 12 Dec 2026 · testnet');
   assert.equal(sentText({ kind: 'keep', zec: '0.25', confirmed: true }),
-    'Moved 0.25 ZEC into the card kept with your X account. The old link is now empty, so the sender can no longer take it back.');
+    'Moved 0.25 ZEC into the card kept with your X account. Only that account can open it, and the old link is now empty, so the sender can no longer take it back. Find it again on any device under Your kept cards.');
   assert.match(sentText({ kind: 'keep', zec: '0.25' }), /on its way into the card kept with your X account\. Keep the old link/);
   assert.match(watchLineText({ confirmations: 10, height: 5, kind: 'keep' }), /Done: your kept card can be opened and sent on now\.$/);
   assert.match(sweepDroppedText({ keep: true }), /nothing reached the card kept with your X account \(it stays listed, empty\)\.$/);
@@ -1608,4 +1612,30 @@ test('H1 fix 9: wait times on the test network say 10 minutes or more (mainnet k
   assert.equal(watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 4 * 60_000 }),
     'Waiting for the first block. On the test network this can take 10 minutes or more; this page updates by itself. Sent 4 minutes ago.');
   assert.equal(watchLineText({ kind: 'send', network: 'm' }), 'Waiting for the first block (about 25 seconds)…');
+});
+
+test('H1 fix 21: engine errors with no written line get a sentence with a next step; their words go under Technical details', () => {
+  const cases = [
+    ['build: anchor: TreeError(CheckpointPruned)', /^This page could not build the transaction\. Nothing moved: the money is still on this card\. Reload the page and try again\.$/],
+    ['link: bad bech32m checksum', /^This page could not read the card in this link\. Nothing moved\. Ask the sender to send the link again, and copy the whole link\.$/],
+    ["funds: the card's money is not confirmed yet (3 more blocks)", /^The money on this card is not confirmed yet, so nothing moved\. Try again in a few minutes\.$/],
+    ['funds: this card holds only Orchard-pool funds, which this page cannot move', /old Orchard pool.*Copy link for Zodl above\.$/],
+    ['funds: the card holds 0.00001 ZEC, too little to pay the 0.00002 ZEC network fee of a claim', /too little to pay the network fee of a claim/],
+    ['funds: this card is empty (already claimed, or not funded yet)', /already claimed, or the money has not arrived yet\. Nothing moved\. Tap Check again/],
+    ['the new card does not match its key', /^Something went wrong on this page\. Nothing moved: the money is still on this card\. Reload the page and try again\.$/],
+  ];
+  for (const [m, re] of cases) {
+    assert.match(engineErrorText(m), re, m);
+    assert.equal(engineErrorDetail(m), m, m);
+    assert.doesNotMatch(engineErrorText(m), /zats|bech32|TreeError|anchor/, m);
+  }
+  // The engine's recipient lines are written for the person: shown as they are, nothing folded.
+  assert.equal(engineErrorDetail('recipient: This is a transparent address.'), '');
+  // Lines with their own sentence fold nothing.
+  for (const m of ['server: GetLatestBlock: unavailable', 'chain: server is on mainnet']) assert.equal(engineErrorDetail(m), '', m);
+  assert.equal(BAD_LINK_TEXT, 'This link is cut off or was changed. Ask the sender to send it again, and copy the whole link.');
+  // Relayer lines say "your sign-in", never the one-time proof or key.
+  for (const c of ['attestation_expired', 'bad_attestation', 'bad_identity', 'bad_expiry', 'bad_app_public_key', 'bad_app_pk', 'invalid_json']) {
+    assert.doesNotMatch(relayerErrorText(c), /one-time|malformed|proof/, c);
+  }
 });

@@ -140,6 +140,28 @@ export async function loadCardModule(config, { timeoutMs = null } = {}) {
  * text is often a card's unsealed link, so the field never keeps it on screen: emptied and hidden at once after a
  * copy, or (the copy failed, so it stays up to be copied by hand) as soon as it loses focus (G2 review).
  */
+/**
+ * Puts `text` in element `id`, and when `detail` is given, the raw words under a folded "Technical details" (H1 fixes
+ * 20, 21): the sentence is for the person, the detail for whoever helps them.
+ */
+export function setTextWithDetails(id, text, detail = '') {
+  const el = $(id);
+  if (!detail) {
+    el.textContent = text;
+    return;
+  }
+  const p = document.createElement('p');
+  p.textContent = text;
+  const d = document.createElement('details');
+  const sum = document.createElement('summary');
+  sum.textContent = 'Technical details';
+  const code = document.createElement('code');
+  code.className = 'wrap';
+  code.textContent = detail;
+  d.append(sum, code);
+  el.replaceChildren(p, d);
+}
+
 export async function copyText(text, fieldId) {
   try {
     await navigator.clipboard.writeText(text);

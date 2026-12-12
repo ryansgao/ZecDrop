@@ -468,14 +468,52 @@ export function engineErrorKind(message) {
 const NEXT_ZODL = 'Try again in a minute, or use Copy link for Zodl above.';
 const AMOUNT_NEXT = 'Use Copy link for Zodl below, or tap Check again in a minute.';
 
-/** Why the network refused a transaction, in words: ' because …', or the server's own words without its code. */
+/**
+ * Why the network refused a transaction, in words: ' because …', or '' for a reason with no written sentence (the node's
+ * own words then go under "Technical details", engineErrorDetail; H1 fix 21).
+ */
 function refusalReason(m) {
   const said = m.replace(/^server: transaction rejected \(-?\d+\):\s*/, '').trim();
   if (/expir/i.test(said)) return ' because it expired before reaching a block';
   if (/mempool is disabled|behind|not synced|syncing/i.test(said)) return ' because its server is still catching up with the chain';
   if (/queue is full|mempool is full|full/i.test(said)) return ' because it is too busy just now';
-  return said ? ` (it said: "${said.slice(0, 160)}")` : '';
+  return '';
 }
+
+/**
+ * An engine error of kind 'user' in written words with one next step (H1 fix 21). 'recipient:' lines are written for the
+ * person by the engine (packages/engine ironwood_recipient) and shown as they are; funds, build and link lines, and
+ * anything with no kind (this page's own checks), get a sentence here, and their words go under "Technical details".
+ */
+function userErrorText(m) {
+  const kind = m.match(/^(link|recipient|funds|build): /)?.[1] ?? null;
+  const said = m.replace(/^(link|recipient|funds|build): /, '');
+  if (kind === 'recipient') return said;
+  if (kind === 'funds') {
+    if (/not confirmed yet/.test(said)) return 'The money on this card is not confirmed yet, so nothing moved. Try again in a few minutes.';
+    if (/Orchard/.test(said)) return 'This card holds only money in the old Orchard pool, which this page cannot move. Nothing moved. Use Copy link for Zodl above.';
+    if (/too little/.test(said)) return 'This card holds too little to pay the network fee of a claim, so nothing can be moved from it. Nothing moved.';
+    return 'Nothing on this card can be moved right now: it was already claimed, or the money has not arrived yet. Nothing moved. Tap Check again in a few minutes, or ask the sender.';
+  }
+  if (kind === 'build') return 'This page could not build the transaction. Nothing moved: the money is still on this card. Reload the page and try again.';
+  if (kind === 'link') return 'This page could not read the card in this link. Nothing moved. Ask the sender to send the link again, and copy the whole link.';
+  return 'Something went wrong on this page. Nothing moved: the money is still on this card. Reload the page and try again.';
+}
+
+/**
+ * The raw words behind an engine error whose line does not quote them (userErrorText, a refusal with no written reason),
+ * for a folded "Technical details"; '' when the line says it all.
+ */
+export function engineErrorDetail(message) {
+  const m = String(message ?? '');
+  const kind = engineErrorKind(m);
+  if (kind === 'refused') return refusalReason(m) ? '' : m;
+  if (kind === 'user') return /^recipient: /.test(m) ? '' : m;
+  return '';
+}
+
+/** The claim page's line for a link it cannot read (H1 fix 20); the parser's words go under "Technical details". */
+export const BAD_LINK_TEXT = 'This link is cut off or was changed. Ask the sender to send it again, and copy the whole link.';
 
 /**
  * One line for an engine error, with a next step, when nothing of this page's may have reached the network. The claim
@@ -505,7 +543,7 @@ export function engineErrorText(message, { amountRow = false } = {}) {
         ? `could not read the Zcash network just now. ${AMOUNT_NEXT}`
         : `Could not reach the Zcash network server just now. Nothing moved. ${NEXT_ZODL}`;
     default:
-      return m.replace(/^(link|server|chain|scan|recipient|funds|build): /, '');
+      return amountRow ? `could not read this card just now. ${AMOUNT_NEXT}` : userErrorText(m);
   }
 }
 
@@ -579,7 +617,10 @@ export function sentText({ kind, zec, confirmed = false, maybe = false }) {
   if (maybe) return `Checking whether this transaction reached the network (if it did, ${amount} is on its way ${where}):`;
   if (confirmed) {
     if (kind === 'pass') return `Moved ${amount} into the new card. The old link is now empty.`;
-    if (kind === 'keep') return `Moved ${amount} into the card kept with your X account. The old link is now empty, so the sender can no longer take it back.`;
+    if (kind === 'keep') {
+      return `Moved ${amount} into the card kept with your X account. Only that account can open it, and the old link is now empty, so ` +
+        'the sender can no longer take it back. Find it again on any device under Your kept cards.';
+    }
     return `Sent ${amount} to your address. This card is now empty.`;
   }
   return `Sent to the network: ${amount} on its way ${where}. Keep ${kind === 'pass' || kind === 'keep' ? 'the old link' : 'this link'} until the first confirmation below.`;
@@ -745,14 +786,14 @@ export function keyNetworkFor(network, { pinned, devNear = null, devServer = fal
 const AGAIN = 'start again from the button above';
 const START_AGAIN = 'Start again from the button above';
 const RELAYER_ERRORS = {
-  attestation_expired: `The one-time sign-in proof expired before the key network answered (it lasts 5 minutes). ${START_AGAIN}.`,
+  attestation_expired: `Your sign-in ran out before the key network answered (it lasts 5 minutes). ${START_AGAIN}.`,
   attestation_ttl_too_long: `The sign-in checker's clock is ahead of the key network's. Wait a minute, then ${AGAIN}.`,
-  bad_attestation: `The key network did not accept the sign-in proof. ${START_AGAIN}.`,
-  bad_identity: `The sign-in proof does not fit this card. ${START_AGAIN}.`,
-  bad_app_public_key: 'This browser sent a malformed one-time key. Reload the page and start again.',
-  bad_app_pk: 'This browser sent a malformed one-time key. Reload the page and start again.', // the regtest key service's name
-  bad_expiry: `The sign-in proof was malformed. ${START_AGAIN}.`,
-  invalid_json: 'This page sent a malformed request. Reload it and start again.',
+  bad_attestation: `The key network did not accept your sign-in. ${START_AGAIN}.`,
+  bad_identity: `Your sign-in does not fit this card. ${START_AGAIN}.`,
+  bad_app_public_key: 'This page sent the key network a request it could not read. Reload the page and start again.',
+  bad_app_pk: 'This page sent the key network a request it could not read. Reload the page and start again.', // the regtest key service's name
+  bad_expiry: `The key network could not read your sign-in. ${START_AGAIN}.`,
+  invalid_json: 'This page sent a request the key network could not read. Reload it and start again.',
   // Per IP, per minute: shared networks (campus wifi, a phone carrier) share it, so it blames no one.
   rate_limited: `Too many tries from this network just now. Wait a minute, then ${AGAIN}; the card stays sealed and safe.`,
   // Per card and X account, per hour (relayer perIdentity); with retry_after_s the page says how long (relayerErrorText).
@@ -787,7 +828,7 @@ export function relayerErrorText(code, { status, retryAfterS } = {}) {
   if (status === 504) return RELAYER_ERRORS.near_timeout;
   if (status >= 500) return RELAYER_ERRORS.upstream_unavailable;
   const safe = /^[A-Za-z0-9_ ]{1,40}$/.test(code || '') ? code : 'unknown';
-  return `The key network request failed (${safe}). Wait a minute, then ${AGAIN}.`;
+  return `The key network did not open the card this time (error code: ${safe}). Wait a minute, then ${AGAIN}.`;
 }
 
 /**

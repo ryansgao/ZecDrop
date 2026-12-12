@@ -2,6 +2,10 @@
 // on the pages, fixed without touching the look. Each test failed before its fix.
 import { bech32m } from '@scure/base';
 import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const cardWasm = await import('../../packages/card/pkg/zcard.js');
+await cardWasm.default({ module_or_path: readFileSync(new URL('../../packages/card/pkg/zcard_bg.wasm', import.meta.url)) });
 
 test.beforeEach(async ({ context, baseURL }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
@@ -250,4 +254,210 @@ test('the session read fails (502, 429, or no answer): a sender with no sign of 
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toHaveText('Could not check your X sign-in just now (this site did not answer or is busy), so the card was not made. Try again in a minute.');
   await expect(page.locator('#result')).toBeHidden();
+});
+
+// ---- claim page (items 7, 8, 16-21, 23-25) ----
+
+const HRP = { m: 'zgift', t: 'zgifttest', r: 'zgiftregtest' };
+function bearerFragment(network, byte = 7, amount = '0.25') {
+  const key = bech32m.encode(HRP[network], bech32m.toWords(new Uint8Array(32).fill(byte)), 1000);
+  return `v=1&key=${key}&height=3700000&amount=${amount}`;
+}
+const IPHONE_X_APP_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Twitter for iPhone/11.20';
+
+/** The claim engine's Web Worker replaced by a script per call kind (as e2e.spec.mjs stubEngine). */
+async function stubEngine(page, script) {
+  await page.addInitScript((script) => {
+    window.__engineCalls = [];
+    const counts = {};
+    window.Worker = class {
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(m) {
+        window.__engineCalls.push({ op: m.op, to: m.to });
+        const list = script[m.op] || [{ result: true }];
+        counts[m.op] = (counts[m.op] ?? 0) + 1;
+        const a = list[Math.min(counts[m.op], list.length) - 1];
+        const send = (data) => setTimeout(() => this.onmessage?.({ data: { id: m.id, ...data } }), 5);
+        for (const p of a.progress ?? []) send({ progress: p });
+        send(a.error ? { error: a.error } : { result: a.result });
+      }
+      terminate() {}
+    };
+  }, script);
+}
+async function claimConfig(page) {
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true, confirmPollMs: 30 } });
+  });
+}
+const TIP = 3_700_100;
+const summary = (o = {}) => ({
+  network: 'testnet', birthday: 3_700_000, tip: TIP, balanceZats: 25_010_000, spendableZats: 25_010_000, pendingZats: 0,
+  notes: 1, spendableNotes: 1, unsupportedOrchardZats: 0, spentZats: 0, lastSpentHeight: null, spentBy: [],
+  tipTime: Math.floor(Date.now() / 1000) - 30, minConfirmations: 10, blocksToWait: 0, feeZats: 10_000, sweepZats: 25_000_000,
+  passOnFaceZats: 24_990_000, ...o,
+});
+const TX_A = 'aa'.repeat(32);
+const sweepAnswer = (txid, end = {}) => ({
+  progress: [
+    { stage: 'proving', spends: 1 }, { stage: 'proved', txid },
+    { stage: 'broadcasting', txid, targetHeight: TIP + 1, expiryHeight: TIP + 41, valueZats: 25_000_000 },
+  ],
+  ...(end.error ? end : { result: { txid, feeZats: 10_000, valueZats: 25_000_000, spends: 1, targetHeight: TIP + 1, expiryHeight: TIP + 41 } }),
+});
+const MINED = { result: { height: TIP + 1, tip: TIP + 10, confirmations: 10 } };
+
+async function openBearerCard(page, byte) {
+  await page.goto(`/c#${bearerFragment('t', byte)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#opened-amount')).not.toContainText('checking');
+}
+
+/** A sealed testnet card for 1234 (reclaim copy for 5678) made on /s; returns the long link. */
+async function sealedCard(page) {
+  await page.goto('/s#to=1234&a=0.05&from=5678');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#to-confirm').check();
+  await page.locator('#from-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page, '#result');
+  await page.locator('#copy-sealed').click();
+  await expect(page.locator('#copy-sealed')).toHaveText('Copied'); // the link went out: leaving the page asks nothing
+  return page.locator('#sealed').inputValue();
+}
+
+async function fullSession(page, baseURL, id, handle) {
+  const r = await page.request.post(`${baseURL}/api/attestor/session/mock`, { headers: { origin: baseURL }, data: { x_access_token: `mock:${id}`, handle, full: true } });
+  expect(r.ok()).toBe(true);
+}
+
+test('a testnet card: Put it in Zodl offers no store app (it opens main-network cards only), and the heading promises no app only where Keep is offered (items 16, 17)', async ({ page, baseURL }) => {
+  await claimConfig(page);
+  await stubEngine(page, { scan: [{ result: summary() }] });
+  await openBearerCard(page, 31);
+  await expect(page.locator('#get-zodl')).toBeHidden();
+  await expect(page.locator('#zodl-testnet')).toBeVisible();
+  await expect(page.locator('#zodl-testnet')).toHaveText('Needs a testnet build of Zodl; the App Store and Play Store app opens main-network cards only.');
+  await expect(page.locator('#here-head')).toHaveText('Or send it to a wallet you already have');
+  // A sealed card its recipient opened offers Keep: no app needed there.
+  const link = await sealedCard(page);
+  const claim = await page.context().newPage();
+  await stubEngine(claim, { scan: [{ result: summary() }] });
+  await claim.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true, confirmPollMs: 30 } });
+  });
+  await claim.goto(link);
+  await claim.locator('#signin-btn').click();
+  await claim.locator('#mock-id').fill('1234');
+  await claim.locator('#mock-go').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#keep-start')).toBeVisible();
+  await expect(claim.locator('#here-head')).toHaveText('Or claim it right here, no app');
+  // The done tick of the key step sits on its text line, not under the bar (item 18).
+  const ticks = await claim.locator('#ostep-key').evaluate((li) => ({
+    li: getComputedStyle(li, '::after').content,
+    label: getComputedStyle(li.querySelector('.label'), '::after').content,
+  }));
+  expect(ticks).toEqual({ li: 'none', label: '" ✓"' });
+});
+
+test('wrong X account: the error names the @handle and offers Sign out beside it; the right account is "Opened as @handle" (item 19)', async ({ page, baseURL }) => {
+  const link = await sealedCard(page);
+  await fullSession(page, baseURL, '9999', 'mallory');
+  await page.goto(link);
+  await page.locator('#session-open').click();
+  const err = page.locator('#claim-error');
+  await expect(err).toHaveText("@mallory can't open this card. Either it was sealed to a different account, or the link was changed after it was made " +
+    '(for example, its amount or sender was edited). Signed in with the wrong account? Sign out, then sign in with the X account this card was sent to. ' +
+    'Otherwise ask the sender for the original link.', { timeout: 30_000 });
+  await expect(page.locator('#wrong-signout')).toBeVisible();
+  await page.locator('#wrong-signout').click();
+  await expect(page.locator('#session')).toBeHidden();
+  await expect(page.locator('#signin-btn')).toBeVisible();
+  await expect(err).toBeHidden();
+  await expect(page.locator('#wrong-signout')).toBeHidden();
+  await fullSession(page, baseURL, '1234', 'alice');
+  await page.reload(); // the same link: a goto would only move within the page
+  await page.locator('#session-open').click();
+  await expect(page.locator('#opened-as')).toHaveText('Opened as @alice.', { timeout: 30_000 });
+});
+
+test('a damaged link: a plain heading and sentence, the parser\'s words folded under Technical details (item 20)', async ({ page }) => {
+  await page.goto('/c#v=1&n=t&h=5');
+  await expect(page.locator('h1')).toHaveText("This link can't be opened");
+  await expect(page.locator('#bad-link > p')).toHaveText('This link is cut off or was changed. Ask the sender to send it again, and copy the whole link.');
+  await expect(page.locator('#bad-link details summary')).toHaveText('Technical details');
+  await expect(page.locator('#bad-link details')).not.toHaveAttribute('open', '');
+  expect(await page.locator('#bad-link details code').textContent()).toMatch(/\S/);
+});
+
+test('engine errors with no written sentence, and a refusal in the node\'s own words: a sentence with a next step, the raw text folded (item 21)', async ({ page }) => {
+  await claimConfig(page);
+  await stubEngine(page, {
+    scan: [{ result: summary() }],
+    sweep: [{ error: 'build: anchor: TreeError(CheckpointPruned)' }, sweepAnswer(TX_A, { error: 'server: transaction rejected (-25): bad-txns-sapling-binding-signature-invalid' })],
+  });
+  await openBearerCard(page, 32);
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  const err = page.locator('#here-error');
+  await expect(err.locator('p').first()).toHaveText('This page could not build the transaction. Nothing moved: the money is still on this card. Reload the page and try again.');
+  await expect(err.locator('details code')).toHaveText('build: anchor: TreeError(CheckpointPruned)');
+  await page.locator('#send-go').click();
+  await expect(err.locator('p').first()).toContainText('The Zcash network refused this transaction. Nothing moved: the money is still on this card. Try again in a minute.');
+  await expect(err.locator('p').first()).not.toContainText('bad-txns');
+  await expect(err.locator('details code')).toContainText('bad-txns-sapling-binding-signature-invalid');
+});
+
+test('after this page sends the money: no more Zodl steps, copy button or claim buttons, and one success line (item 23)', async ({ page }) => {
+  await claimConfig(page);
+  await stubEngine(page, { scan: [{ result: summary() }], sweep: [sweepAnswer(TX_A)], status: [MINED] });
+  await openBearerCard(page, 33);
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  await expect(page.locator('#tx-line')).toHaveText('Sent 0.25 ZEC to your address. This card is now empty.');
+  await expect(page.locator('#confirmations')).toContainText('Done');
+  for (const id of ['#zodl-head', '#zodl-steps', '#copy-gift', '#redeem-note', '#here-actions', '#here-balance']) await expect(page.locator(id)).toBeHidden();
+});
+
+test('Pass it on and Send to my address are never open together; the move button sits under the save tick; the new link wraps at 16 px (items 7, 8, 24)', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await claimConfig(page);
+  const newLink = `https://gift.zodl.com/#${bearerFragment('t', 3, '0.2499')}`;
+  const NEW = { link: newLink, address: cardWasm.parseLink(newLink).address, amount: '0.2499' };
+  await stubEngine(page, { scan: [{ result: summary() }], passOnCard: [{ result: NEW }] });
+  await openBearerCard(page, 34);
+  await page.locator('#send-start').click();
+  await expect(page.locator('#send-form')).toBeVisible();
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await expect(page.locator('#send-form')).toBeHidden();
+  const field = page.locator('#new-link');
+  expect(await field.evaluate((el) => el.tagName)).toBe('TEXTAREA');
+  expect(parseFloat(await field.evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+  expect(await page.locator('#pass-start').evaluate((b) => b.previousElementSibling?.id)).toBe('new-saved-row');
+  // Opening Send closes the new card's panel (nothing moved into it yet), and Pass it on starts over.
+  await page.locator('#send-start').click();
+  await expect(page.locator('#new-card')).toBeHidden();
+  await expect(page.locator('#pass-start')).toHaveText('Pass it on');
+  expect(await page.locator('#pass-start').evaluate((b) => b.parentElement.id)).toBe('here-actions');
+});
+
+test("X's in-app viewer on iPhone: no Open in Safari button until it is proven to keep the card; Copy this page's link stays (item 25)", async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ userAgent: IPHONE_X_APP_UA });
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  const page = await ctx.newPage();
+  await page.goto(`/c#${bearerFragment('t', 35)}`);
+  await expect(page.locator('#inapp')).toBeVisible();
+  await expect(page.locator('#open-safari')).toBeHidden();
+  await page.locator('#copy-page').click();
+  await expect(page.locator('#copy-page-note')).toBeVisible();
+  await ctx.close();
 });
