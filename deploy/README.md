@@ -324,6 +324,11 @@ one short-link write bucket (and one `/d` read bucket): key the limits on a head
 bound (100 per address) is per visitor or, if the forward collapses addresses, 100 for the whole site.
 Run 2026-12-12 12:54Z on the live site: two new short links from two networks logged `ip_tag` 4014fb07 and d9258703
 (both hosts resolved the site to Cloudflare), so the forward delivers each visitor's own address.
+Test residue from that run, left in the store until it expires (2027-12-12): `x06msbKB6GwgIZ8g` and `NIfkRUB19TdqfYfQ`
+(copies of the daily check's card with the amount edited, so they refuse to open) and `Bj0ZLUnjomReWVoJ` (a short link to
+the daily check's card itself). They hold only the public sealed fields a posted link shows. The daily check also adds
+one short link per run in the same way. There is no delete route; a hand edit of `drops.jsonl` on a live store is not worth
+the risk for public test data.
 
 ~~Envoy passes `cf-connecting-ip` and the `X-Forwarded-For` it sets to the public light-wallet server too, so that server
 can see visitors' addresses.~~ Fixed by G2: the light-wallet routes pass on only the headers gRPC needs (pseudo-headers,
