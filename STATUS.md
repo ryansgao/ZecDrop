@@ -1,4 +1,4 @@
-# Status (2026-12-12; deployed: `6627c0b`)
+# Status (2026-12-12; deployed: API `6627c0b`, pages `41c54bd`)
 
 ## Now
 
@@ -13,6 +13,10 @@ http answers 301 to https, HSTS on every response, favicon 200, `/probe/` 404, a
 none, no console error on /send, / and /kept. The daily check failed twice right after the deploy (its live scripts did not
 tick the new recipient check) and was green at 12:51Z once they did (`8ce7a98`); two runs after that hit the relayer's
 6-opens-an-hour limit for the check's identity, as designed.
+
+Pages redeployed 2026-12-12 13:35Z (main `41c54bd`, Worker `080486ee`, BACKLOG G5): the claim and send pages follow a
+new link pasted into the same tab, and the send page's recipient label offers @handle. The API host is unchanged since
+`6627c0b` (later commits touch only docs and tests there).
 
 Money moves on the test network can wait minutes for a block (8-11 minutes for some on 2026-12-12, ~27 blocks once on
 2026-12-11). Cause, checked 2026-12-12 from node source and decoded blocks: since NU8 the test network
