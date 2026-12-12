@@ -11,10 +11,12 @@ failure text) and is not deployed.
 the light-wallet route passes on only gRPC headers, so no cookie or visitor address reaches the public server; bounded
 block streams with resume; per-attestation X id limits with a 24 a day cap; bounded pending sign-ins; the X lookup cap
 reserved before each call; https only with HSTS; a send link's recipient needs a tick; `devCardCli` dev-only; the gate's
-`new` is `#[private]` in code only), the G3 docs and a favicon (BACKLOG G3). Deploying it ends every 30-day session
+`new` is `#[private]` in code only), the review of this branch's findings (BACKLOG G2-F (a)-(c), (j)-(n): per-address
+limits count an IPv6 /64 as one address, 100 pending X sign-ins per address with their own words when pushed out, the
+block-stream breaker 1,000, the send page's tip read without cookies), the G3 docs and a favicon (BACKLOG G3). Deploying it ends every 30-day session
 once (session key v2). How to deploy it: `deploy/README.md`, "Deploying the G2 fixes".
 
-Open: deploying this branch; the G2 follow-ups (BACKLOG G2-F, minor); the four before-mainnet items (BACKLOG, Deferred
+Open: deploying this branch; the rest of the G2 follow-ups (BACKLOG G2-F (d)-(i), minor); the four before-mainnet items (BACKLOG, Deferred
 by rule); C4 (optional); the owner's items (A5 domain, B1 consent screenshot, D5 Zodl app, E1 bot account, E3 phone
 probe, which now needs another origin) and the hand-over.
 
@@ -25,9 +27,10 @@ probe, which now needs another origin) and the hand-over.
 | Real "Sign in with X" | Once: the owner opened a sealed card with his own X account (2026-12-04, v=1 card). The deployed `/oauth/start` answers 302 to X daily | Since then nothing through a real X sign-in (the test X account is suspended): v=2 cards, the 30-day one-tap session (B2), the sender proof (A2), Keep it with my X account and `/k` (D4). The owner's final review covers them |
 | Reply bot `@zecdrop` | — | Never run against X (E1) |
 
-Tests on `integrate-g2` (2026-12-13, this tree): attestor 101, relayer 52, key service 28, seal 59, bot 17,
-live-smoke unit 9, Envoy config 4 (`tests/deploy/envoy.test.mjs`, envoyproxy/envoy:v1.40.2), card WASM 6, engine WASM
-10, engine 14 Rust, gate 28, web unit 63, Playwright 112 pass and 6 skipped (E2E_PORT 19431), regtest with `NU8=1`
+Tests on `integrate-g2` (2026-12-13, this tree): attestor 104, relayer 52, key service 28, seal 59, bot 17,
+live-smoke unit 9, Envoy config 6 (`tests/deploy/envoy.test.mjs`, envoyproxy/envoy:v1.40.2), web unit 63, Playwright
+113 pass and 6 skipped (E2E_PORT 19461), rerun after the G2-F fixes; card WASM 6, engine WASM 10, engine 14 Rust, gate
+28 and regtest (paths unchanged by G2-F, from the integration run: E2E_PORT 19431) with `NU8=1`
 all steps passed (76 checks, 0 fail, `out/run-20261212T122220Z.jsonl`). Card 42 Rust not rerun (unchanged since `integrate-r4`).
 
 Product name: **ZecDrop** (since 2026-12-04; earlier working names zcard and Passnote). Wire formats keep their

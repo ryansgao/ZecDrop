@@ -12,7 +12,7 @@
 // repeat (backend.outcome): the MPC may have answered since, and the page's "Try again" re-sends the same body.
 import { createServer } from 'node:http';
 import { isGateIdentity, parseAppKey, verifyAttestation } from './ckd.js';
-import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
+import { HttpError, clientKey, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
 import { RateLimiter } from './ratelimit.js';
 
 export const DEFAULTS = Object.freeze({
@@ -90,7 +90,7 @@ export function createRelayer({
   const health = { ok: true, backend: backend.kind, gate: cfg.gate, network: cfg.network };
 
   async function claim(req) {
-    if (!ipLimiter.hit(clientIp(req, proxies))) throw new HttpError(429, 'rate_limited');
+    if (!ipLimiter.hit(clientKey(req, proxies))) throw new HttpError(429, 'rate_limited');
     const body = await readJson(req);
     const { identity, expiry } = body;
     if (!isGateIdentity(identity, cfg.network)) throw new HttpError(400, 'bad_identity');

@@ -15,7 +15,7 @@ import {
   keepDaysOf, normHandle, normXId, parseSendFragment, postFirstText, reclaimNeedsConfirm, replyText, sendModeFor, shortLinkNote, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
   FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
-import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from './util.js'; // G2, own line: keeps merges small
+import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink } from './util.js'; // G2, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
@@ -139,11 +139,13 @@ if (config.devTip) {
 
 /** Chain tip from the site's light-wallet server (gRPC-web GetLatestBlock), or null. */
 async function latestTip() {
+  // No cookies: the X sign-in session must not go out on a chain read (the front strips them too; G2 review).
   const r = await fetch('/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock', {
     method: 'POST',
     headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' },
     body: new Uint8Array(5),
     cache: 'no-store',
+    credentials: 'omit',
   });
   if (!r.ok) return null;
   return latestBlockHeight(new Uint8Array(await r.arrayBuffer()));
@@ -488,7 +490,7 @@ async function makeSealed() {
   if (recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
     toConfirmRow();
     return fail(`Who gets it: the link you opened chose ${accountName(rec)}, and anyone can write such a link. ` +
-      'Tap "See … on X" to check who it is, then tick "This is the person I mean". Otherwise change it.');
+      `Tap "See ${accountName(rec)} on X" to check who it is, then tick "This is the person I mean". Otherwise change it.`);
   }
   const f = commonFields();
   if (!f) return;
@@ -544,6 +546,8 @@ async function makeSealed() {
   show('short-note', true);
   $('post').href = composeIntent(replyText(rec.handle, state.postLink));
   $('post').textContent = rec.handle ? `Post to @${rec.handle}` : 'Post on X';
+  setText('post-untagged', rec.handle ? '' : UNTAGGED_POST_TEXT);
+  show('post-untagged', !rec.handle);
   setText('address', card.address);
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(amount)));
   madeBy();

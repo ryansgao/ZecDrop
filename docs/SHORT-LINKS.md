@@ -149,7 +149,8 @@ address is not kept). Making writes harder (a sender session, or a proof `p`, be
 until the log shows this happening.
 
 **Per-address limits depend on the visitor's address reaching the attestor.** Envoy sets `x-forwarded-for` from
-`cf-connecting-ip`. Requests arrive through the pages host's own forward of `/api/*` and `/d/*`; if that forward
+`cf-connecting-ip`, and the attestor keys every per-address limit on it with an IPv6 address cut to its /64 (one IPv6
+host holds a whole /64). Requests arrive through the pages host's own forward of `/api/*` and `/d/*`; if that forward
 reaches the tunnel with one shared address instead of the visitor's, every writer shares one 60-an-hour bucket and
 every `/d` read one 600-a-minute bucket. Checked so far only with a local Envoy; the live check is in
 `deploy/README.md`.

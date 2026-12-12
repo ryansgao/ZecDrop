@@ -503,7 +503,7 @@ test('crafted /s#to=<id>: the recipient needs "this is the person I mean", with 
   // Without the tick: refused, nothing made, no card asked of anyone.
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toContainText('Who gets it: the link you opened chose @mallory (X account #9999), and anyone can write such a link.');
-  await expect(page.locator('#form-error')).toContainText('tick "This is the person I mean"');
+  await expect(page.locator('#form-error')).toContainText('Tap "See @mallory (X account #9999) on X" to check who it is, then tick "This is the person I mean"');
   await expect(page.locator('#result')).toBeHidden();
   expect(api.filter((p) => p.startsWith('/api/attestor/drops'))).toEqual([]);
 
@@ -513,6 +513,7 @@ test('crafted /s#to=<id>: the recipient needs "this is the person I mean", with 
   await waitMade(page);
   await expect(page.locator('#post')).toHaveText('Post to @mallory');
   expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toMatch(/^@mallory I sent you some ZEC/);
+  await expect(page.locator('#post-untagged')).toBeHidden();
 
   // Editing the field drops the tick; a @handle the sender typed is their own choice: no tick, and named in the post.
   await page.locator('#to').fill('@alice');
@@ -546,10 +547,15 @@ test('production lookup (no dev resolver): a send link\'s numeric id has no hand
   await expect(page.locator('#height')).not.toHaveValue('');
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toContainText('Who gets it: the link you opened chose X account #9999');
+  await expect(page.locator('#form-error')).toContainText('Tap "See X account #9999 on X" to check who it is');
   await page.locator('#to-confirm').check();
   await page.locator('#make').click();
   await waitMade(page);
   await expect(page.locator('#post')).toHaveText('Post on X');
+  // The post tags nobody, so the page says so and what to do (G2 review).
+  await expect(page.locator('#post-untagged')).toBeVisible();
+  await expect(page.locator('#post-untagged')).toHaveText(/^This page knows only the account number, not its @handle, so the post names nobody/);
+  expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toMatch(/^I sent you some ZEC/);
   expect(problems).toEqual([]);
 });
 

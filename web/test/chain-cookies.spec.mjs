@@ -36,3 +36,29 @@ test('with an X sign-in session set, the engine\'s chain reads carry no cookie (
   expect(own.length).toBeGreaterThan(0);
   expect((await own[0].allHeaders()).cookie ?? '').toContain('zecdrop_session=');
 });
+
+test('the send page\'s own tip read carries no cookie either, with an X sign-in session set', async ({ page, baseURL }) => {
+  await page.request.post(`${baseURL}/api/attestor/session/mock`, {
+    headers: { origin: baseURL }, data: { x_access_token: 'mock:1234', handle: 'alice', full: true },
+  });
+  expect((await page.context().cookies()).map((c) => c.name)).toContain('zecdrop_session');
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devTip: false, lightwalletd: true } });
+  });
+  const tip = [];
+  await page.route('**/api/lightwalletd/**/GetLatestBlock', async (route) => {
+    tip.push(await route.request().allHeaders());
+    await route.fulfill({ status: 502, body: '' });
+  });
+  const own = [];
+  page.context().on('request', (r) => {
+    if (r.url().endsWith('/api/config')) own.push(r); // the page's own start-up read
+  });
+  await page.goto('/s');
+  await expect.poll(() => tip.length).toBeGreaterThan(0);
+  for (const h of tip) expect(Object.keys(h)).not.toContain('cookie');
+  // Control: the page's own same-origin call carries the cookie, so a cookie on the tip read would be seen.
+  await expect.poll(() => own.length).toBeGreaterThan(0);
+  expect((await own[0].allHeaders()).cookie ?? '').toContain('zecdrop_session=');
+});

@@ -72,12 +72,13 @@ static_resources:
                               token_bucket: { max_tokens: 600, tokens_per_fill: 600, fill_interval: 60s }
                               filter_enabled: { default_value: { numerator: 100, denominator: HUNDRED } }
                               filter_enforced: { default_value: { numerator: 100, denominator: HUNDRED } }
-                              # And each visitor (cf-connecting-ip) its own 120 a minute, so a few busy pages cannot use
-                              # up the ceiling for everyone. One claim page uses a handful per scan and two per 25 s
-                              # while it watches a transaction. No header (a local run): only the ceiling applies.
+                              # And each visitor its own 120 a minute, so a few busy pages cannot use up the ceiling for
+                              # everyone. A visitor is x-client-key (the `client_key` filter below: cf-connecting-ip, an
+                              # IPv6 one cut to its /64). One claim page uses a handful per scan and two per 25 s while it
+                              # watches a transaction. No header (a local run): only the ceiling applies.
                               rate_limits:
                                 - actions:
-                                    - request_headers: { header_name: cf-connecting-ip, descriptor_key: client }
+                                    - request_headers: { header_name: x-client-key, descriptor_key: client }
                               descriptors:
                                 - entries: [{ key: client }]
                                   token_bucket: { max_tokens: 120, tokens_per_fill: 120, fill_interval: 60s }
@@ -102,8 +103,9 @@ static_resources:
                         # up where a stream stopped (packages/engine src/wasm.rs). Measured 2026-12-13 on the public
                         # testnet server: most 5,000-block stretches scan in 1-5 s, dense ones up to 117 s (their 33.5 MB
                         # arrive in 4 s; the rest is the scan). Their own cluster caps how many are open at once (circuit
-                        # breakers on lightwalletd_stream, 200), and each visitor may start 60 a minute (a fast stretch
-                        # needs about 18): one address holds at most 120, and the unary methods above stay free.
+                        # breakers on lightwalletd_stream, 1,000), and each visitor (x-client-key: an address, or an
+                        # IPv6 /64) may start 60 a minute (a fast stretch needs about 18): one visitor holds at most
+                        # 120, so keeping the breaker full takes 9 visitors, and the unary methods above stay free.
                         - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetBlockRange" }
                           route:
                             cluster: lightwalletd_stream
@@ -126,7 +128,7 @@ static_resources:
                               filter_enforced: { default_value: { numerator: 100, denominator: HUNDRED } }
                               rate_limits:
                                 - actions:
-                                    - request_headers: { header_name: cf-connecting-ip, descriptor_key: client }
+                                    - request_headers: { header_name: x-client-key, descriptor_key: client }
                               descriptors:
                                 - entries: [{ key: client }]
                                   token_bucket: { max_tokens: 60, tokens_per_fill: 60, fill_interval: 60s }
@@ -151,6 +153,51 @@ static_resources:
                           response_headers_to_add:
                             - header: { key: content-type, value: application/json }
                 http_filters:
+                  # Every request: x-client-key = the visitor the per-visitor buckets count, from cf-connecting-ip, with
+                  # an IPv6 address cut to its /64 (one IPv6 host holds a whole /64 and can use a new address for every
+                  # request; Envoy's rate-limit actions have no prefix option). A value the client sent is replaced or
+                  # removed. lwd_allow (below) keeps it from the light-wallet server; the attestor and relayer key on
+                  # x-forwarded-for themselves, the same way.
+                  - name: client_key
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                      clear_route_cache: false
+                      default_source_code:
+                        inline_string: |
+                          local function split(s, out)
+                            for g in s:gmatch("[^:]+") do out[#out + 1] = g end
+                            return out
+                          end
+                          local function key_of(ip)
+                            if ip == nil or ip == "" then return nil end
+                            if not ip:find(":", 1, true) then return ip end
+                            local s = ip:lower():gsub("%%.*$", "")
+                            local a, b, c, d = s:match("(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+                            if a then s = s:gsub("[%d%.]+$", "") .. string.format("%x:%x", a * 256 + b, c * 256 + d) end
+                            local groups
+                            local left, right = s:match("^(.-)::(.*)$")
+                            if left then
+                              local l, r = split(left, {}), split(right, {})
+                              groups = l
+                              for _ = 1, 8 - #l - #r do groups[#groups + 1] = "0" end
+                              for _, g in ipairs(r) do groups[#groups + 1] = g end
+                            else
+                              groups = split(s, {})
+                            end
+                            if #groups ~= 8 then return s end
+                            local out = {}
+                            for i = 1, 4 do
+                              local n = tonumber(groups[i], 16)
+                              if n == nil then return s end
+                              out[i] = string.format("%x", n)
+                            end
+                            return table.concat(out, ":") .. "::/64"
+                          end
+                          function envoy_on_request(request_handle)
+                            local headers = request_handle:headers()
+                            local key = key_of(headers:get("cf-connecting-ip"))
+                            if key then headers:replace("x-client-key", key) else headers:remove("x-client-key") end
+                          end
                   - name: envoy.filters.http.local_ratelimit
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
@@ -220,12 +267,13 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: testnet.zec.rocks, port_value: 443 }
-    # The same server for GetBlockRange only: at most 200 open block streams, so streams held open (each at most 120 s,
-    # route above) can fill only this cluster and never the one the unary calls use.
+    # The same server for GetBlockRange only: at most 1,000 open block streams, so streams held open (each at most 120 s,
+    # route above) can fill only this cluster and never the one the unary calls use. 1,000 (Envoy's default is 1,024,
+    # which the one shared cluster had before G2): one visitor holds at most 120, so filling it takes 9 visitors.
     - name: lightwalletd_stream
       type: LOGICAL_DNS
       circuit_breakers:
-        thresholds: [{ max_connections: 16, max_pending_requests: 50, max_requests: 200 }]
+        thresholds: [{ max_connections: 16, max_pending_requests: 50, max_requests: 1000 }]
       dns_lookup_family: V4_ONLY
       connect_timeout: 10s
       typed_extension_protocol_options:

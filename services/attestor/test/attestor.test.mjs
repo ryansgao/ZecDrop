@@ -7,7 +7,7 @@ import { bls12_381 } from '@noble/curves/bls12-381.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js';
 import { attestationMessage } from '../src/attestation.js';
-import { HttpError, clientIp, isLoopbackAddress } from '../src/http.js';
+import { HttpError, clientIp, clientKey, isLoopbackAddress, rateKey } from '../src/http.js';
 import { PendingStore } from '../src/oauth.js';
 import { computeIdentity, isXId } from '../src/identity.js';
 import { STATE_COOKIE, createAttestor } from '../src/server.js';
@@ -373,6 +373,71 @@ test('G2: five addresses flooding /oauth/start cannot block anyone else\'s sign-
   assert.equal(cb.headers.get('location'), 'https://zec.example/k#signed_in=1', 'the visitor\'s own sign-in finishes');
 });
 
+test('G2-F: a room behind one address: 30 sign-ins started within the same minute all finish', async (t) => {
+  // The attestor's per-address minute is sized for ~60 people behind one NAT; the pending bound was 10 (the 11th start
+  // pushed out the first, whose return from X then read as "took more than 10 minutes").
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, trustedProxies: ['127.0.0.1'] });
+  t.after(s.close);
+  const room = [];
+  for (let i = 0; i < 30; i++) {
+    const res = await globalThis.fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://zec.example/k', signin: 'full' }), { redirect: 'manual', headers: { 'x-forwarded-for': '198.51.100.20' } });
+    room.push({ state: new URL(res.headers.get('location')).searchParams.get('state'), cookie: res.headers.get('set-cookie').split(';')[0] });
+  }
+  for (const { state, cookie } of room) {
+    const cb = await callback(s, `code=the-code&state=${state}`, cookie);
+    assert.equal(cb.headers.get('location'), 'https://zec.example/k#signed_in=1');
+  }
+});
+
+test('G2-F: one IPv6 host rotating addresses in its /64 is one address: it cannot fill the pending store, and its pushed-out sign-in says so', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, trustedProxies: ['127.0.0.1'], perIp: { limit: 1_000_000, windowMs: 60_000 } });
+  t.after(s.close);
+  const startAs = (ip, return_to = 'https://zec.example/k') => globalThis.fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to, signin: 'full' }), { redirect: 'manual', headers: { 'x-forwarded-for': ip } });
+  const flooder = (i) => `2001:db8:77:1:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::1`;
+  // Its own first sign-in, from the same /64, returning to /s.
+  const own = await startAs('2001:db8:77:1::abcd', 'https://zec.example/s');
+  const ownState = new URL(own.headers.get('location')).searchParams.get('state');
+  // 10,000 starts from 10,000 addresses of that /64 (before: each address its own key, so these filled the 10,000).
+  for (let i = 0; i < 10_000; i += 100) await Promise.all(Array.from({ length: 100 }, (_, j) => startAs(flooder(i + j))));
+  const res = await startAs('2001:db8:99:2::7');
+  const auth = new URL(res.headers.get('location'));
+  assert.equal(auth.origin, 'https://x.com', 'another visitor is sent on to X, not back with #error=busy');
+  const cb = await callback(s, `code=the-code&state=${auth.searchParams.get('state')}`, res.headers.get('set-cookie').split(';')[0]);
+  assert.equal(cb.headers.get('location'), 'https://zec.example/k#signed_in=1');
+  // The /64's first sign-in was pushed out: back to its own page with its own words, once.
+  const pushed = await callback(s, `code=the-code&state=${ownState}`, own.headers.get('set-cookie').split(';')[0]);
+  assert.equal(pushed.headers.get('location'), 'https://zec.example/s#error=signin_crowded');
+  const again = await callback(s, `code=the-code&state=${ownState}`, own.headers.get('set-cookie').split(';')[0]);
+  assert.equal(again.headers.get('location'), 'https://zec.example/c#error=signin_expired');
+});
+
+test('PendingStore: 100 live per address by default; a pushed-out sign-in is remembered (bounded, with the TTL) so its return can say why', () => {
+  let t = T0;
+  const p = new PendingStore({ now: () => t });
+  assert.equal(p.perKey, 100);
+  const first = p.put({ returnTo: 'https://zec.example/s' }, 'a');
+  for (let i = 0; i < 99; i++) p.put({ returnTo: 'https://zec.example/c' }, 'a');
+  assert.equal(p.peek(first).returnTo, 'https://zec.example/s', 'the 100th still keeps the first');
+  p.put({ returnTo: 'https://zec.example/c' }, 'a');
+  assert.equal(p.take(first), null);
+  assert.deepEqual(p.evicted(first), { returnTo: 'https://zec.example/s', at: T0 });
+  assert.equal(p.evicted(first), null, 'said once');
+  assert.equal(p.evicted('never-issued'), null);
+  assert.equal(p.evicted(undefined), null);
+  // Remembered no longer than the sign-in would have lived, and never more than `max`.
+  const q = new PendingStore({ max: 3, perKey: 1, now: () => t });
+  const gone = [q.put({ returnTo: 'r0' }, 'b')];
+  for (let i = 1; i <= 5; i++) gone.push(q.put({ returnTo: `r${i}` }, 'b'));
+  assert.equal(q.pushedOut.size, 3);
+  assert.equal(q.evicted(gone[0]), null, 'the oldest remembered one went first');
+  assert.equal(q.evicted(gone[4]).returnTo, 'r4');
+  const late = gone[3];
+  t += 10 * 60 * 1000 + 1;
+  assert.equal(q.evicted(late), null, 'past the TTL');
+  q.put({}, 'c');
+  assert.equal(q.pushedOut.size, 0, 'expired ones dropped on the next put');
+});
+
 test('ATTESTOR_NETWORKS: a deployment signs only its own networks (the testnet box: t); others are 400 bad_network everywhere', async (t) => {
   assert.throws(() => createAttestor({ mode: 'mock', signingKey: ed25519.utils.randomSecretKey(), networks: [] }), /networks/);
   assert.throws(() => createAttestor({ mode: 'mock', signingKey: ed25519.utils.randomSecretKey(), networks: ['x'] }), /networks/);
@@ -463,6 +528,13 @@ test('trusted proxy: X-Forwarded-For is used only when the socket peer is the co
   assert.equal(clientIp(fakeReq('::ffff:10.0.0.5', '6.6.6.6, 1.2.3.4'), ['10.0.0.5']), '1.2.3.4', 'rightmost hop = what the proxy saw');
   assert.equal(clientIp(fakeReq('10.0.0.5', 'garbage'), ['10.0.0.5']), '10.0.0.5', 'malformed header: fall back to peer');
   assert.equal(clientIp(fakeReq('10.0.0.5'), ['10.0.0.5']), '10.0.0.5');
+  // Limits key on clientKey: IPv6 cut to its /64 (one host holds a whole /64), IPv4 as is (G2-F).
+  assert.equal(clientKey(fakeReq('10.0.0.5', '2001:db8:a:b:1:2:3:4'), ['10.0.0.5']), '2001:db8:a:b::/64');
+  assert.equal(clientKey(fakeReq('10.0.0.5', '2001:DB8:A:B::9'), ['10.0.0.5']), '2001:db8:a:b::/64');
+  assert.equal(clientKey(fakeReq('10.0.0.5', '1.2.3.4'), ['10.0.0.5']), '1.2.3.4');
+  assert.equal(clientKey(fakeReq('::ffff:1.2.3.4')), '1.2.3.4');
+  for (const [a, k] of [['2001:0db8:000a:000b::', '2001:db8:a:b::/64'], ['2001:db8::1', '2001:db8:0:0::/64'], ['2001:db8:a::b:c:d:e', '2001:db8:a:0::/64'],
+    ['2001:db8:1:2:3:4:1.2.3.4', '2001:db8:1:2::/64'], ['fe80::1%eth0', 'fe80:0:0:0::/64'], ['unknown', 'unknown']]) assert.equal(rateKey(a), k, a);
 
   const b = { x_access_token: 'mock:5', x_id: '5', salt, network: 'r', app_pk: appPk };
   const perIp = { limit: 2, windowMs: 60_000 };
@@ -478,5 +550,10 @@ test('trusted proxy: X-Forwarded-For is used only when the socket peer is the co
   for (const ip of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) assert.equal((await post(proxied.base, b, { 'x-forwarded-for': ip })).status, 200, ip);
   assert.equal((await post(proxied.base, b, { 'x-forwarded-for': '1.1.1.1' })).status, 200);
   assert.equal((await post(proxied.base, b, { 'x-forwarded-for': '1.1.1.1' })).status, 429);
+  // Two addresses of one IPv6 /64 share one bucket; another /64 has its own.
+  assert.equal((await post(proxied.base, b, { 'x-forwarded-for': '2001:db8:5:6::1' })).status, 200);
+  assert.equal((await post(proxied.base, b, { 'x-forwarded-for': '2001:db8:5:6::2' })).status, 200);
+  assert.equal((await post(proxied.base, b, { 'x-forwarded-for': '2001:db8:5:6:ffff::3' })).status, 429);
+  assert.equal((await post(proxied.base, b, { 'x-forwarded-for': '2001:db8:5:7::1' })).status, 200);
   assert.throws(() => createAttestor({ mode: 'mock', signingKey: ed25519.utils.randomSecretKey(), trustedProxies: ['proxy.local'] }));
 });

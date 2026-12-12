@@ -350,6 +350,10 @@ test('TRUSTED_PROXY: X-Forwarded-For is used only from the configured proxy', as
     assert.equal((await post({}, t.base, { 'x-forwarded-for': '203.0.113.1' })).status, 400);
     assert.equal((await post({}, t.base, { 'x-forwarded-for': '203.0.113.2' })).status, 400, 'another client, its own bucket');
     assert.equal((await post({}, t.base, { 'x-forwarded-for': '203.0.113.1' })).status, 429);
+    // One IPv6 host holds a /64: two of its addresses share one bucket (G2-F); another /64 has its own.
+    assert.equal((await post({}, t.base, { 'x-forwarded-for': '2001:db8:5:6::1' })).status, 400);
+    assert.equal((await post({}, t.base, { 'x-forwarded-for': '2001:db8:5:6:abcd::2' })).status, 429);
+    assert.equal((await post({}, t.base, { 'x-forwarded-for': '2001:db8:5:7::1' })).status, 400);
   } finally {
     t.srv.close();
   }

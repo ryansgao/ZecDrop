@@ -99,6 +99,9 @@ pages; their source is this repository. A trusted-hardware attestor (design: `do
 | Light-wallet calls | 120 a minute per visitor and 600 a minute for the whole site, each per call type; block downloads 60 a minute per visitor, each ending after 120 s (the page picks up where it stopped) |
 | `@handle` lookups on the send page | X bills them; capped at 2 USD a month for the site. Over the cap, type the numeric X id |
 
+"Per address" and "per visitor" mean one IPv4 address or one IPv6 /64 (all the addresses one IPv6 network hands out
+count as one), so a room behind one router shares them.
+
 Exact values, where each is enforced and why: `docs/SHORT-LINKS.md`, `docs/KEEP.md`, `services/attestor/README.md`,
 `services/relayer/README.md`, `deploy/README.md`.
 

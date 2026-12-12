@@ -34,12 +34,16 @@ export function buildAuthorizeUrl({ clientId, redirectUri, state, challenge, aut
  * One-time `state` -> pending sign-in, with TTL. In-memory (single process).
  * Bounded per address as well as in all: starting a sign-in costs nothing (no X call), so without the per-address
  * bound a few addresses could hold every slot and turn everyone else's sign-in into 503 busy. An address at its bound
- * loses its own oldest pending sign-in (a real one finishes within seconds), never someone else's. Expired entries are
- * dropped on every put, so only live sign-ins count.
+ * loses its own oldest pending sign-in, never someone else's. Expired entries are dropped on every put, so only live
+ * sign-ins count. The bound is 100: the attestor's per-address minute is sized for a room behind one NAT (~60 people
+ * signing in within a minute, server.js DEFAULTS.perIp), and an IPv6 /64 is one address here (http.js rateKey), so a
+ * whole room fits; filling the 10,000 still takes 100 addresses (5 before the per-address bound).
+ * A sign-in pushed out this way is remembered (state -> where it came from, at most `max`, same TTL), so its return
+ * from X says what happened (`evicted`) instead of "took more than 10 minutes".
  */
 export class PendingStore {
-  constructor({ ttlMs = 10 * 60 * 1000, max = 10_000, perKey = 10, now = () => Date.now() } = {}) {
-    Object.assign(this, { ttlMs, max, perKey, now, map: new Map(), byKey: new Map() });
+  constructor({ ttlMs = 10 * 60 * 1000, max = 10_000, perKey = 100, now = () => Date.now() } = {}) {
+    Object.assign(this, { ttlMs, max, perKey, now, map: new Map(), byKey: new Map(), pushedOut: new Map() });
   }
   #drop(state) {
     const v = this.map.get(state);
@@ -59,13 +63,30 @@ export class PendingStore {
       if (t - v.at <= this.ttlMs) break;
       this.#drop(k);
     }
+    for (const [k, v] of this.pushedOut) {
+      if (t - v.at <= this.ttlMs) break;
+      this.pushedOut.delete(k);
+    }
     const mine = this.byKey.get(key);
-    if (mine && mine.length >= this.perKey) this.#drop(mine[0]);
+    if (mine && mine.length >= this.perKey) {
+      const oldest = mine[0];
+      const { returnTo, at } = this.map.get(oldest);
+      this.#drop(oldest);
+      this.pushedOut.set(oldest, { returnTo, at });
+      if (this.pushedOut.size > this.max) this.pushedOut.delete(this.pushedOut.keys().next().value);
+    }
     if (this.map.size >= this.max) throw new HttpError(503, 'busy'); // too many sign-ins in flight
     const state = b64url(randomBytes(32));
     this.map.set(state, { ...value, at: t, key });
     this.byKey.set(key, [...(this.byKey.get(key) ?? []), state]);
     return state;
+  }
+  /** A live sign-in pushed out by newer ones from the same address: `{ returnTo }` once, else null. */
+  evicted(state) {
+    const v = typeof state === 'string' ? this.pushedOut.get(state) : undefined;
+    if (!v) return null;
+    this.pushedOut.delete(state);
+    return this.now() - v.at <= this.ttlMs ? v : null;
   }
   /** Read without consuming (used only to find where to send a browser back with an error). */
   peek(state) {

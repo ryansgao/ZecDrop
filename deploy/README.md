@@ -11,7 +11,7 @@ The pages call only their own origin (`connect-src 'self'`), so every API call g
 
 | Container | Image | Serves | State |
 |---|---|---|---|
-| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/health`, `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods; the request goes out with only the headers gRPC needs, never the visitor's cookies or address; block streams end after 120 s, at most 200 open), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged; these three get `X-Forwarded-For` = the visitor's address); anything else 404 | none |
+| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/health`, `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods; the request goes out with only the headers gRPC needs, never the visitor's cookies or address; block streams end after 120 s, at most 1,000 open; per-visitor buckets count an IPv6 /64 as one visitor), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged; these three get `X-Forwarded-For` = the visitor's address); anything else 404 | none |
 | `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestations, sign-in sessions, the short-link store (`docs/SHORT-LINKS.md`) and the kept-card store (`docs/KEEP.md`); real mode only. Signs testnet identities only (`ATTESTOR_NETWORKS: t` in `compose.yml`) | the `attestor-data` volume (below) |
 | `relayer` | `Dockerfile.service`, `SERVICE=relayer` | `POST /claim` → `gate.claim` on NEAR testnet (`zcard-gate-fd10ef.testnet`); pays the gas | none; its NEAR key is `secrets/relayer-key.json` |
 
@@ -200,7 +200,8 @@ In this order, both halves from the same commit, close together:
 5. **Check:** the HTTPS checks below; `curl -sI https://<site>/probe/` gives 404; the daily check x1-3 (leave the smoke
    card alone otherwise); one live scan of a card on `/c` whose `/api/lightwalletd/*` requests carry no `cookie` header
    and that reaches the end; `docker exec zecdrop-attestor-1 node bin/operator-attest.mjs` still signs for network `t`
-   and refuses `m` and `r`. Optional, on the server (needs Docker and the `envoyproxy/envoy:v1.40.2` image, skips
+   and refuses `m` and `r`; `curl -sI https://<site>/favicon.ico` answers 200 with `content-type: image/x-icon` (it was
+   404 before this deploy). Optional, on the server (needs Docker and the `envoyproxy/envoy:v1.40.2` image, skips
    without it): `node --test tests/deploy/envoy.test.mjs`.
 6. **Watch for a few days** whether honest scans hit 'busy': Envoy's `lwd_stream_rl` rate-limit stats and the
    `lightwalletd_stream` circuit-breaker overflow counters say so, but `envoy.yaml` has no admin listener and no access
@@ -283,27 +284,31 @@ money**.
 
 Limits in the attestor and relayer are in memory and reset on restart. Values: `services/attestor/README.md`,
 `services/relayer/README.md`, `docs/SHORT-LINKS.md`, `docs/KEEP.md`. The light-wallet routes have two buckets per
-method in `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a
-request without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their
+method in `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `x-client-key`, which
+Envoy's `client_key` filter writes from `cf-connecting-ip` with an IPv6 address cut to its /64, replacing any value the
+client sent; a request without `cf-connecting-ip` only counts against the 600). The attestor and relayer key their
+per-address limits the same way, from `X-Forwarded-For` (one IPv6 host holds a whole /64; G2-F). Checked on Envoy v1.40.2 with a local copy: two visitors each got their
 own bucket, and the site-wide ceiling still held. `GetBlockRange` has its own buckets (600 a minute site-wide, 60 per
 visitor; the engine reads at most 5,000 blocks a call, so a month-old card is about 20 calls), its own cluster with at
-most 200 open streams (so held streams can never block the tip, tree-state, send and transaction reads), and each
+most 1,000 open streams (so held streams can never block the tip, tree-state, send and transaction reads), and each
 stream ends after 120 s; the engine picks up where a cut stream stopped, so a slow phone on a dense stretch still
 finishes (G2 review; `tests/deploy/envoy.test.mjs` runs this config in the same Envoy image against
 local stand-ins: no cookie or client address reaches the light-wallet server, the stream limit and the separate
-breaker hold, and the attestor and relayer still get `X-Forwarded-For`). Residual (G2 review, ~~"one address can
-still fill the stream breaker for up to 120 s at a time"~~): one address can hold 60 a minute × 120 s = 120 streams
-against the breaker's 200, so two addresses (or one IPv6 host using several addresses of its /64) that re-open every
-120 s can keep it full for as long as they like. While it is full every scan on the site gets 'busy', which stops
-claims and funding checks; the other light-wallet calls keep working (BACKLOG G2-F). A visitor here is an IP, so a room behind one NAT (a demo room, venue
+breaker hold, every light-wallet route runs the header allow-list, an IPv6 /64 is one visitor, and the attestor and
+relayer still get `X-Forwarded-For`). Residual (G2 review, ~~"one address can still fill the stream breaker for up to
+120 s at a time"~~, ~~"two addresses, or one IPv6 host across its /64, can keep it full"~~): one visitor can hold
+60 a minute × 120 s = 120 streams against the breaker's 1,000, so keeping it full takes 9 visitors (IPv4 addresses or
+IPv6 /64s) re-opening every 120 s. While it is full every scan on the site gets 'busy', which stops claims and funding
+checks; the other light-wallet calls keep working. No per-visitor limit stops an attacker with many addresses; that is
+the edge's job (Cloudflare rate limiting), not this file's. A visitor here is an IP, so a room behind one NAT (a demo room, venue
 Wi-Fi) shares one 120: a page watching a claim it sent polls about once a block (25 s), roughly 2.4 calls a minute per
 method, so about 50 pages watching at once from one IP fill a method's bucket, sooner when scans come in bursts. Those
 pages then say the connection is busy and keep polling; nothing is lost. Before an event in one room, raise
 `max_tokens` / `tokens_per_fill` of the per-visitor bucket (the 600 site-wide ceiling still holds), and
 `RELAYER_DAILY_CAP` if more than 300 key releases are expected. The attestor's own room limits: 240 requests a minute
-per address, and at most 10 pending X sign-ins per address (10 minutes each), so in a room behind one address the 11th
-person to start a sign-in within 10 minutes pushes out the oldest pending one, whose return from X then reads as an
-expired sign-in (BACKLOG G2-F).
+per address, and at most 100 pending X sign-ins per address (10 minutes each; ~~10~~ before G2-F), so a room of ~60
+signing in within a minute fits; past 100 the oldest pending one is pushed out, and its return from X says too many
+sign-ins were started from that network (`#error=signin_crowded`), not that it expired.
 
 **Still to check live:** that the visitor's own address reaches the attestor through the pages forwarder. Make one card
 on `/s` from two different networks (e.g. home Wi-Fi and a phone on mobile data), then
@@ -311,13 +316,13 @@ on `/s` from two different networks (e.g. home Wi-Fi and a phone on mobile data)
 `ip_tag` values. If they are the same, the forward reaches the tunnel with one shared address and every visitor shares
 one short-link write bucket (and one `/d` read bucket): key the limits on a header the forwarder sets from the visitor's
 `cf-connecting-ip` instead (`docs/SHORT-LINKS.md`, Growth bound). The same check tells whether the pending-sign-in
-bound (10 per address) is per visitor or, if the forward collapses addresses, 10 for the whole site.
+bound (100 per address) is per visitor or, if the forward collapses addresses, 100 for the whole site.
 
 ~~Envoy passes `cf-connecting-ip` and the `X-Forwarded-For` it sets to the public light-wallet server too, so that server
 can see visitors' addresses.~~ Fixed by G2: the light-wallet routes pass on only the headers gRPC needs (pseudo-headers,
 `content-type`, `te`, `grpc-*`, `x-grpc-web`, `x-user-agent`), so that server sees neither visitors' addresses nor their
-cookies; the pages' chain reads also send no cookies (except the send page's own tip read, which the front strips;
-BACKLOG G2-F).
+cookies; the pages' chain reads also send no cookies (~~except the send page's own tip read, which the front strips~~:
+it sends none either since G2-F).
 
 ## Checked
 

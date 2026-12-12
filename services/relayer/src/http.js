@@ -92,6 +92,32 @@ export function clientIp(req, trustedProxies = []) {
   return isIP(last) ? last : peer;
 }
 
+/**
+ * '2001:db8:a:b:1:2:3:4' -> '2001:db8:a:b::/64'; an IPv4 address (or anything else) unchanged. One IPv6 host holds a
+ * whole /64 (it can pick a new address within it for every request), so a per-address limit keyed on the full IPv6
+ * address bounds nothing: every per-visitor limit keys on this instead. A whole IPv6 network behind one router is then
+ * one visitor, as an IPv4 network behind one NAT already is, so the limits are sized for a room (G2 review).
+ */
+export function rateKey(ip) {
+  if (isIP(ip) !== 6) return ip;
+  let s = ip.replace(/%.*$/, '');
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number);
+    s = s.slice(0, v4.index) + `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [left, right] = s.split('::');
+  const l = left ? left.split(':') : [];
+  const r = right === undefined ? null : right ? right.split(':') : [];
+  const groups = r === null ? l : [...l, ...Array(8 - l.length - r.length).fill('0'), ...r];
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':') + '::/64';
+}
+
+/** The per-visitor key for rate limits and bounds: clientIp, with IPv6 cut to its /64 (rateKey). */
+export function clientKey(req, trustedProxies = []) {
+  return rateKey(clientIp(req, trustedProxies));
+}
+
 const HEX_RE = /^(?:[0-9a-f]{2})+$/;
 export function hexField(v, bytes, name) {
   if (typeof v !== 'string' || v.length !== bytes * 2 || !HEX_RE.test(v)) throw new HttpError(400, `bad_${name}`);

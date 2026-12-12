@@ -652,6 +652,8 @@ const OAUTH_ERRORS = {
   state_not_bound_to_browser: 'This browser lost track of the sign-in it started (this can happen when a phone hands the ' +
     'sign-in between apps). Sign in again from this page, and finish in this same browser.',
   signin_expired: 'The X sign-in took more than 10 minutes, or the site restarted during it. Try signing in again.',
+  // Pushed out by more than 100 newer sign-ins from the same network (services/attestor src/oauth.js PendingStore).
+  signin_crowded: 'Too many X sign-ins were started from your network at once, so this one was dropped. Try signing in again.',
   x_id_mismatch: 'X returned a different account than expected. Try signing in again.',
   // The per-IP minute at /oauth/start (it now returns here as #error=); the per-X-id hour at the callback has its own code.
   rate_limited: 'Too many sign-in attempts. Wait a few minutes, then try again.',
@@ -980,6 +982,13 @@ export function isIOS(ua) {
 export function safariLink(href) {
   return /^https?:\/\//.test(href) ? 'x-safari-' + href : null;
 }
+
+/**
+ * Said with the result when the recipient's @handle is not known (a numeric id with production lookup, which never
+ * turns an id into a handle): the post then tags nobody, so X tells the recipient nothing (G2 review).
+ */
+export const UNTAGGED_POST_TEXT = 'This page knows only the account number, not its @handle, so the post names nobody and ' +
+  'X will not tell them about it. Add their @handle to the post on X, or send them the link yourself.';
 
 /** Text of the reply the sender posts. Amount is hidden by default (design §0). */
 export function replyText(handle, sealedLink) {

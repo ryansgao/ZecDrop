@@ -368,7 +368,8 @@ All binary values in JSON are lowercase hex.
   `__Host-zcard_oauth_state = base64url(SHA-256(state))` (`Secure; Path=/`, so a sibling subdomain cannot plant one;
   `zcard_oauth_state` scoped to the callback path only for a loopback callback); a callback without it is refused (redirected to
   `return_to#error=state_not_bound_to_browser` when the state is known; a state no longer known, after its 10 minutes or
-  an attestor restart, goes to `<first return origin>/c#error=signin_expired`). Every failure at the start or callback
+  an attestor restart, goes to `<first return origin>/c#error=signin_expired`; one pushed out by more than 100 newer
+  sign-ins from the same address goes to `return_to#error=signin_crowded`). Every failure at the start or callback
   after `return_to` is checked returns as `return_to#error=<code>` rather than an HTTP error body; only a missing
   `state` or a bad or foreign `return_to` is answered with HTTP 400. `POST /attest` returns 403.
 - **Sign-in session** (since 2026-12-11; X never skips its consent screen for a returning user): a callback whose

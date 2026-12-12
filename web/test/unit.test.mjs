@@ -168,7 +168,7 @@ test('every code the attestor can send back from a sign-in has words and a next 
   // /oauth/callback: x_denied, x_error, token_exchange_failed, state_not_bound_to_browser, signin_expired, X's own
   // failures (x-identity.js XAuthError), the per-id rate limit, internal. /oauth/start: its per-IP limit, busy, and the
   // card-parameter checks.
-  const codes = ['x_denied', 'x_error', 'token_exchange_failed', 'state_not_bound_to_browser', 'signin_expired',
+  const codes = ['x_denied', 'x_error', 'token_exchange_failed', 'state_not_bound_to_browser', 'signin_expired', 'signin_crowded',
     'x_unreachable', 'x_token_rejected', 'x_rate_limited', 'x_bad_response', 'bad_token', 'rate_limited', 'internal',
     'busy', 'xid_rate_limited', 'xid_daily_limited', 'bad_network', 'bad_salts', 'bad_salt', 'bad_app_pk', 'signin_takes_no_card'];
   for (const c of codes) {
@@ -181,6 +181,10 @@ test('every code the attestor can send back from a sign-in has words and a next 
   assert.match(oauthErrorText('x_rate_limited'), /15 minutes/);
   assert.match(oauthErrorText('x_unreachable'), /in a minute/);
   assert.doesNotMatch(oauthErrorText('x_error'), /cancelled|refused/);
+  // A sign-in pushed out by newer ones from the same network is not called slow (G2-F).
+  assert.match(oauthErrorText('signin_crowded'), /^Too many X sign-ins were started from your network at once/);
+  assert.doesNotMatch(oauthErrorText('signin_crowded'), /10 minutes/);
+  assert.match(sendSignInErrorText('signin_crowded'), /^Too many X sign-ins were started from your network at once.*without signing in/);
 });
 
 test('send mode: bot links open in Post mode, everything else in Send by message', () => {
@@ -1107,7 +1111,7 @@ test('sender display: handles lowercased; the note says what an edit does for th
 });
 
 test('send page: a failed X sign-in in plain words with a next step, never a raw code; the way on without signing in', () => {
-  const codes = ['state_not_bound_to_browser', 'bad_state', 'signin_expired', 'internal', 'malformed', 'x_denied', 'token_exchange_failed',
+  const codes = ['state_not_bound_to_browser', 'bad_state', 'signin_expired', 'signin_crowded', 'internal', 'malformed', 'x_denied', 'token_exchange_failed',
     'rate_limited', 'x_token_rejected', 'weird_code', '<script>', 'constructor', undefined];
   for (const c of codes) {
     const t = sendSignInErrorText(c);

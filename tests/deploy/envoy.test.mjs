@@ -3,10 +3,13 @@
 //     session), no client address in any header, nothing from the edge (cf-*, sec-*, origin, referer, user agent);
 //   - the attestor and relayer routes still get the visitor's address in x-forwarded-for (and only that one);
 //   - a block stream ends at the route's max_stream_duration however long it trickles, and grpc-timeout cannot lift it;
-//   - block streams have their own circuit breaker: when it is full, unary calls (tip, tree state, send) still work.
-// The config is used as committed, with four mechanical changes for a local run: the listener port, the upstream
-// addresses (127.0.0.1), no TLS to the stand-in light-wallet server (h2c), and, for the last two checks only, the
-// stream time (120 s -> 2 s) and the stream breaker (200 -> 2).
+//   - block streams have their own circuit breaker: when it is full, unary calls (tip, tree state, send) still work;
+//   - the per-visitor buckets count an IPv6 /64 as one visitor, and a client cannot pick its own key;
+//   - every route to the light-wallet server runs lwd_allow (read from Envoy's own config dump, so a route added later
+//     without it fails here), and HSTS is on Envoy's own answers and on proxied ones.
+// The config is used as committed, with five mechanical changes for a local run: the listener port, the upstream
+// addresses (127.0.0.1), no TLS to the stand-in light-wallet server (h2c), an admin listener on loopback (for the
+// config dump), and, for the stream checks only, the stream time (120 s -> 2 s) and the stream breaker (1,000 -> 2).
 //   node --test tests/deploy/*.test.mjs        (needs Docker and the envoyproxy/envoy image named in deploy/compose.yml)
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -97,7 +100,7 @@ function service() {
 }
 
 /** The committed config, changed only as the header comment says. */
-function localConfig(text, { port, lwd, attestor, relayer, streamSeconds, streamBreaker }) {
+function localConfig(text, { port, admin, lwd, attestor, relayer, streamSeconds, streamBreaker }) {
   const must = (re, to) => {
     assert.match(text, re, `deploy/envoy.yaml no longer has ${re}`);
     text = text.replace(re, to);
@@ -108,8 +111,8 @@ function localConfig(text, { port, lwd, attestor, relayer, streamSeconds, stream
   must(/\{ address: attestor, port_value: 8787 \}/, `{ address: 127.0.0.1, port_value: ${attestor} }`);
   must(/\{ address: relayer, port_value: 8789 \}/, `{ address: 127.0.0.1, port_value: ${relayer} }`);
   if (streamSeconds) text = text.replace(/max_stream_duration: \{ max_stream_duration: 120s \}/, `max_stream_duration: { max_stream_duration: ${streamSeconds}s }`);
-  if (streamBreaker) text = text.replace(/max_requests: 200\b/, `max_requests: ${streamBreaker}`);
-  return text;
+  if (streamBreaker) must(/max_requests: 1000\b/, `max_requests: ${streamBreaker}`);
+  return `admin:\n  address:\n    socket_address: { address: 127.0.0.1, port_value: ${admin} }\n${text}`;
 }
 
 const ctx = {};
@@ -120,10 +123,10 @@ before(async () => {
   ctx.att = service();
   ctx.rel = service();
   const listen = (srv) => new Promise((r) => srv.listen(0, '127.0.0.1', () => r(srv.address().port)));
-  const [lwd, attestor, relayer, port] = [await listen(ctx.lwd.srv), await listen(ctx.att.srv), await listen(ctx.rel.srv), await freePort()];
+  const [lwd, attestor, relayer, port, admin] = [await listen(ctx.lwd.srv), await listen(ctx.att.srv), await listen(ctx.rel.srv), await freePort(), await freePort()];
   ctx.dir = mkdtempSync(path.join(os.tmpdir(), 'envoy-front-'));
   chmodSync(ctx.dir, 0o755);
-  const cfg = localConfig(readFileSync(path.join(repo, 'deploy/envoy.yaml'), 'utf8'), { port, lwd, attestor, relayer, streamSeconds: 2, streamBreaker: 2 });
+  const cfg = localConfig(readFileSync(path.join(repo, 'deploy/envoy.yaml'), 'utf8'), { port, admin, lwd, attestor, relayer, streamSeconds: 2, streamBreaker: 2 });
   writeFileSync(path.join(ctx.dir, 'envoy.yaml'), cfg, { mode: 0o644 });
   copyFileSync(path.join(repo, 'deploy/config.json'), path.join(ctx.dir, 'config.json'));
   chmodSync(path.join(ctx.dir, 'config.json'), 0o644);
@@ -133,6 +136,7 @@ before(async () => {
   execFileSync('docker', ['run', '-d', '--name', ctx.name, '--network', 'host', '--user', '101:101', '--entrypoint', 'envoy',
     '-v', `${ctx.dir}:/etc/envoy:ro`, IMAGE, '-c', '/etc/envoy/envoy.yaml', '--log-level', 'warn', '--use-dynamic-base-id'], { stdio: 'ignore' });
   ctx.base = `http://127.0.0.1:${port}`;
+  ctx.admin = `http://127.0.0.1:${admin}`;
   for (let i = 0; ; i++) {
     try {
       if ((await fetch(`${ctx.base}/health`)).ok) break;
@@ -205,7 +209,43 @@ test('the attestor and relayer routes get the visitor\'s address in x-forwarded-
     const r = seen.at(-1);
     assert.equal(r.headers['x-forwarded-for'], VISITOR, `${p}: the client's own x-forwarded-for is replaced`);
     assert.match(r.headers.cookie, /__Host-zecdrop_session=/, `${p}: the session cookie the attestor needs`);
+    assert.equal(res.headers.get('strict-transport-security'), 'max-age=63072000', `${p}: HSTS on a proxied answer`);
   }
+  for (const p of ['/health', '/api/config', '/nothing-here']) {
+    const res = await fetch(`${ctx.base}${p}`);
+    await res.arrayBuffer();
+    assert.equal(res.headers.get('strict-transport-security'), 'max-age=63072000', `${p}: HSTS on Envoy's own answer`);
+  }
+});
+
+test('every route to the light-wallet server runs lwd_allow and a per-visitor bucket keyed on x-client-key', { skip: !haveImage && `no ${IMAGE} image` }, async () => {
+  const dump = await (await fetch(`${ctx.admin}/config_dump?resource=static_route_configs`)).json();
+  const routes = dump.configs.flatMap((c) => c.route_config.virtual_hosts.flatMap((v) => v.routes));
+  const lwd = routes.filter((r) => r.route?.cluster?.startsWith('lightwalletd'));
+  assert.ok(lwd.length >= 6, `${lwd.length} light-wallet routes`);
+  for (const r of lwd) {
+    const where = JSON.stringify(r.match);
+    assert.equal(r.typed_per_filter_config?.['envoy.filters.http.lua']?.name, 'lwd_allow', `${where}: no lwd_allow`);
+    const rl = r.typed_per_filter_config?.['envoy.filters.http.local_ratelimit'];
+    assert.deepEqual(rl?.rate_limits?.[0]?.actions, [{ request_headers: { header_name: 'x-client-key', descriptor_key: 'client' } }], `${where}: per-visitor key`);
+  }
+});
+
+test('the per-visitor bucket counts an IPv6 /64 as one visitor; a client-sent x-client-key is replaced', { skip: !haveImage && `no ${IMAGE} image` }, async () => {
+  // GetLightdInfo's per-visitor bucket: 120 a minute. One host rotating through 121 addresses of its /64, each request
+  // also naming its own x-client-key, gets 120; another /64, and an IPv4 visitor, still get theirs.
+  const status = async (ip, extra = {}) => {
+    const res = await lwdCall('GetLightdInfo', { 'cf-connecting-ip': ip, ...extra });
+    await res.arrayBuffer();
+    return res.status;
+  };
+  const codes = [];
+  for (let i = 0; i < 120; i++) codes.push(await status(`2001:db8:77:1:${i.toString(16)}::${(i + 1).toString(16)}`, { 'x-client-key': `spoof-${i}` }));
+  assert.deepEqual([...new Set(codes)], [200]);
+  assert.equal(await status('2001:DB8:77:1:ffff:ffff:ffff:ffff', { 'x-client-key': 'fresh' }), 429, 'the 121st from that /64');
+  assert.equal(await status('2001:db8:77:1:abcd::1.2.3.4'), 429, 'also written with an IPv4 tail');
+  assert.equal(await status('2001:db8:77:2::1'), 200, 'another /64');
+  assert.equal(await status('198.51.100.40'), 200, 'an IPv4 visitor');
 });
 
 test('a block stream ends at the route\'s time limit however long it trickles, and grpc-timeout cannot lift it', { skip: !haveImage && `no ${IMAGE} image` }, async () => {

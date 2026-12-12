@@ -7,6 +7,7 @@
 //   GET  /oauth/callback?code=&state=                       -> 302 to return_to#x_id=&expiry=&i0=&a0=[&i1=&a1=]
 // Sign-in failures after return_to is known come back as 302 to return_to#error=<code> (never a raw JSON page); a
 // state the attestor no longer knows (expired or restarted) goes to <first return origin>/c#error=signin_expired.
+// One pushed out by newer sign-ins from the same address (src/oauth.js PendingStore) goes to its return_to#error=signin_crowded.
 // In real mode the only way to an attestation is /oauth/callback: the X token there came from our own code exchange
 // (our client id, our PKCE verifier), so it was issued to this app for this sign-in. POST /attest would trust any
 // bearer token the caller holds, e.g. one minted for some other X app the victim once authorised, so it is 403.
@@ -41,7 +42,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { appPkLength, isAppPkFor } from './appkey.js';
 import { signAttestation } from './attestation.js';
-import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
+import { HttpError, clientKey, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
 import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropBusyPage, dropId, dropMissingPage, dropPage } from './drops.js';
@@ -129,7 +130,8 @@ export function createAttestor({
   if (mode !== 'mock' && mode !== 'real') throw new Error('mode must be mock or real');
   if (!Array.isArray(networks) || !networks.length || !networks.every((n) => NETWORKS.includes(n))) throw new Error(`networks must be a non-empty list of ${NETWORKS.join(', ')}`);
   const proxies = parseTrustedProxies(trustedProxies);
-  const ipOf = (req) => clientIp(req, proxies);
+  // Every per-visitor limit and bound keys on this: the address, an IPv6 one cut to its /64 (http.js rateKey).
+  const ipOf = (req) => clientKey(req, proxies);
   const publicKey = ed25519.getPublicKey(signingKey);
   const pubkey = bytesToHex(publicKey);
   // Cookie path = the callback's path, so the cookie goes nowhere else; Secure unless the callback is on loopback
@@ -153,7 +155,7 @@ export function createAttestor({
   const xidLimiter = new RateLimiter({ ...perXId, now });
   const xidDayLimiter = new RateLimiter({ ...perXIdDay, now });
   const ipLimiter = new RateLimiter({ ...perIp, now });
-  // Pending X sign-ins: 10,000 in all, 10 live per address (src/oauth.js).
+  // Pending X sign-ins: 10,000 in all, 100 live per address (src/oauth.js).
   const pending = new PendingStore({ now });
   // Short-link writes: per visitor, and for the whole site per day (the store's own cap bounds what is kept).
   const dropIpLimiter = new RateLimiter({ ...(dropLimits.perIp ?? DROP_DEFAULTS.perIp), now });
@@ -478,7 +480,12 @@ export function createAttestor({
     const cookies = [`${stateName}=; Max-Age=0; ${cookieAttrs}`];
     res.setHeader('set-cookie', cookies);
     const p = pending.take(state);
-    if (!p) return expiredBack();
+    if (!p) {
+      // Pushed out by newer sign-ins from the same address (more than 100 in flight from one network: src/oauth.js):
+      // back to its own page with words for that, not "took more than 10 minutes".
+      const pushed = pending.evicted(state);
+      return pushed ? `${pushed.returnTo}#${new URLSearchParams({ error: 'signin_crowded' })}` : expiredBack();
+    }
     const back = (params) => `${p.returnTo}#${new URLSearchParams(params)}`;
     // Only access_denied means the person said no; any other error from X (server_error, temporarily_unavailable,
     // invalid_request), or no code at all, is X failing, not the person refusing.
