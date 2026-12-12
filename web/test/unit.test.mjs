@@ -595,11 +595,16 @@ const FRESH = NOW / 1000 - 60; // the server's tip block a minute old
 
 test('empty card: claimed, not funded yet, and a server that is behind each say so, with a next step (F4/F5/F6/F7)', () => {
   // The money arrived and left: "already claimed", how long ago, and what to do (own claim, or ask the sender).
-  const claimed = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 5_010_000, lastSpentHeight: 988, tip: 1000, tipTime: FRESH }, NOW);
+  const claimedArgs = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 5_010_000, lastSpentHeight: 988, tip: 1000, tipTime: FRESH };
+  const claimed = cardChainState(claimedArgs, NOW);
   assert.equal(claimed.state, 'claimed');
   assert.equal(claimed.text, 'already claimed: nothing is left on this card');
   assert.match(claimed.warn, /^The link says 0\.05 ZEC, but this card was already claimed about 5 minutes ago: the money was moved out of it\./);
   assert.match(claimed.warn, /If you claimed it yourself .* the money is in your wallet, or in the new card link you were shown then\./);
+  assert.doesNotMatch(claimed.warn, /kept/);
+  // A sealed card opened by its recipient could have been kept with their X account (D4): the warning names that place.
+  const keptClaimed = cardChainState({ ...claimedArgs, keepable: true }, NOW);
+  assert.match(keptClaimed.warn, /the money is in your wallet, or in the new card link you were shown then, or under Your kept cards if you kept it with your X account\. If not,/);
   assert.match(claimed.warn, /the sender may have taken it back, or someone else had the link: ask the sender\.$/);
   assert.match(cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 1, lastSpentHeight: 1, tip: 10000, tipTime: FRESH }, NOW).warn, /^This card was already claimed about 3 days ago/);
   // Nothing ever arrived: not "already claimed"; when it can show up, and to keep the page open.
@@ -1278,7 +1283,9 @@ test('F10: a funding check against a server on another Zcash network stops the w
   assert.equal(fundingCheckStops(m), true);
   assert.equal(fundingCheckErrorText(m), 'Could not check the Zcash network: the server this site uses is on a different Zcash network, so this ' +
     'page stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed, and ' +
-    'the claim page reads what is on the card when it is opened.');
+    'the card can still be redeemed in Zodl (Copy link for Zodl on the claim page gives the link to paste).');
+  // The claim page uses the same server, so it cannot read the card either: never promised (wave 2 review).
+  assert.doesNotMatch(fundingCheckErrorText(m), /reads what is on the card/);
   assert.doesNotMatch(fundingCheckErrorText(m), /just now|tries again/);
   assert.equal(fundingCheckStops('server: local_rate_limited'), false);
 });

@@ -83,6 +83,15 @@ function apiCalls(target) {
   return calls;
 }
 
+/** Signs the context's browser out of its X session, from a fresh page where the card is not opened (the line shows). */
+async function signOutOn(context, link) {
+  const p = await context.newPage();
+  await p.goto(link);
+  await p.locator('#signout-btn').click();
+  await expect(p.locator('#session')).toBeHidden();
+  await p.close();
+}
+
 async function signIn(page, xId) {
   await page.locator('#signin-btn').click();
   await page.locator('#mock-id').fill(xId);
@@ -1822,7 +1831,7 @@ async function stubEngine(page, script) {
           a = list[Math.min(counts[m.op], list.length) - 1];
         }
         if (a.hang) return;
-        const send = (data) => setTimeout(() => this.onmessage?.({ data: { id: m.id, ...data } }), 5);
+        const send = (data) => setTimeout(() => this.onmessage?.({ data: { id: m.id, ...data } }), a.delay ?? 5);
         for (const p of a.progress ?? []) send({ progress: p });
         send(a.error ? { error: a.error } : { result: a.result });
       }
@@ -2176,6 +2185,29 @@ test('two tabs on one card: Pass it on takes up the new card the other tab made 
   expect(problems).toEqual([]);
 });
 
+test('two tabs on one card: a card the other tab keeps while this tab is making its own is taken up after the mint, never overwritten (F10 review)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  const OTHER = { ...NEW_CARD, link: `https://gift.zodl.com/#${bearerFragment('t', 5, '0.2499')}`, address: 'utest1othertab' };
+  await stubEngine(page, { scan: [{ result: summary() }], passOnCard: [{ result: NEW_CARD, delay: 1500 }] });
+  await openStubbedCard(page, 57);
+  await page.locator('#pass-start').click();
+  await expect.poll(() => page.evaluate(() => window.__engineCalls.some((c) => c.op === 'passOnCard'))).toBe(true);
+  // While this tab's mint runs (busy: it ignores storage events), another tab of this browser keeps its own new card and
+  // starts moving the money into it. Written here directly: a tab gets no storage event for its own writes either.
+  await page.evaluate((o) => {
+    const key = `zecdrop-pass-on:${document.getElementById('card-address').textContent.trim()}`;
+    localStorage.setItem(key, JSON.stringify({ link: o.link, address: o.address, amount: o.amount, saved: true, moveStarted: true }));
+  }, OTHER);
+  await expect(page.locator('#new-card')).toBeVisible();
+  await expect(page.locator('#new-link')).toHaveValue(OTHER.link);
+  await expect(page.locator('#new-card-restored')).toContainText('started moving the money into it');
+  const kept = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('zecdrop-pass-on:')).map(([, v]) => JSON.parse(v)));
+  expect(kept.map((k) => [k.link, k.moveStarted])).toEqual([[OTHER.link, true]]);
+  expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'sweep')).toEqual([]);
+  expect(problems).toEqual([]);
+});
+
 test('Check again re-reads the chain from the Amount row: a failed read, then a server behind, then the money; no claim button is needed for it (F10)', async ({ page, browser, baseURL }) => {
   const problems = guard(page, baseURL);
   await claimConfig(page);
@@ -2201,6 +2233,19 @@ test('Check again re-reads the chain from the Amount row: a failed read, then a 
   expect(ops).not.toContain('sweep');
   expect(ops).not.toContain('passOnCard');
   expect(problems).toEqual([]);
+
+  // Part of the money confirmed: that scan could serve a sweep, so only the tap's own time makes Check again read the
+  // chain again rather than show the scan it already has (wave 2 review: readAmount(0) passed the steps above).
+  const p3 = await browser.newPage();
+  await claimConfig(p3);
+  await stubEngine(p3, { scan: [{ result: summary({ spendableZats: 10_000_000, pendingZats: 15_010_000, blocksToWait: 3 }) }, { result: summary() }] });
+  await p3.goto(`/c#${bearerFragment('t', 56)}`);
+  await expect(p3.locator('#opened-amount')).toHaveText(/^0\.2501 ZEC on the Zcash network: 0\.1 ZEC confirmed now, all of it in /);
+  await expect(p3.locator('#amount-recheck')).toBeVisible();
+  await p3.locator('#amount-recheck').click();
+  await expect(p3.locator('#opened-amount')).toHaveText('0.2501 ZEC on the Zcash network');
+  expect((await p3.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'scan')).toHaveLength(2);
+  await p3.close();
 
   // A server on another Zcash network: reading again cannot help, so no Check again.
   const p2 = await browser.newPage();
@@ -2593,6 +2638,7 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await expect(k.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(k.locator('#opened-as')).toHaveText('Opened as X account #1234.');
   await expect(k.locator('#inapp')).toBeVisible();
+  await expect(k.locator('#inapp-keep')).toBeHidden(); // a kept card is not kept again: the banner does not name Keep
   await expect(k.locator('#race-note')).toBeHidden(); // no reclaim copy: nobody else can take it
   await expect(k.locator('#card-address')).toHaveText(keptAddress);
   await expect(k.locator('#amount-note')).toContainText('0.05');
@@ -2760,6 +2806,153 @@ test('keep (D4): a keep the site refused leaves no empty kept card on /k for thi
   await expect(list.locator('#session-name')).toHaveText('X account #7778');
   await expect(list.locator('#empty')).toBeVisible();
   await expect(list.locator('#list li')).toHaveCount(0);
+});
+
+test('keep (D4): Keep after a first Pass it on tap replaces that empty new card, as a send does; the old link, reopened, names Your kept cards; the sender\'s reclaim copy is not offered Keep', async ({ context, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page, { to: '7780' }); // own account: the dev site's store is shared by the whole run
+  await chain.use(context);
+  chain.balances.set(card.address, 5_010_000);
+  // The sender's reclaim copy: Keep is for the recipient (the texts say the sender can no longer take it back).
+  const sender = await context.newPage();
+  await sender.goto(card.sealed);
+  await signIn(sender, '5678');
+  await expect(sender.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(sender.locator('#opened-as')).toContainText('the sender');
+  await expect(sender.locator('#here-actions')).toBeVisible();
+  await expect(sender.locator('#keep-start')).toBeHidden();
+  await expect(sender.locator('#keep-why')).toBeHidden();
+  await sender.close();
+  await signOutOn(context, card.sealed); // the context's session is the sender's: the recipient signs in next
+
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '7780');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#amount-note')).toContainText('0.0501');
+  // First Pass it on tap: a new card is made and shown, nothing moves yet.
+  await claim.locator('#pass-start').click();
+  await expect(claim.locator('#new-card')).toBeVisible();
+  const passOn = () => claim.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('zecdrop-pass-on:')));
+  expect(await passOn()).toHaveLength(1);
+  // Then Keep: the money goes to the kept card, so the pass-on card stays empty and must not be shown or kept.
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
+  await expect(claim.locator('#tx-line')).toContainText('into the card kept with your X account');
+  expect(chain.sweeps).toHaveLength(1);
+  await expect(claim.locator('#new-card')).toBeHidden();
+  expect(await passOn()).toEqual([]);
+  // Reopened (a reload, the session still on this browser): no pass-on card comes back; the card reads claimed, and the
+  // warning names Your kept cards, with the link.
+  await claim.reload();
+  await claim.locator('#session-open').click();
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#amount-warn')).toContainText('or in the new card link you were shown then, or under Your kept cards if you kept it with your X account.');
+  await expect(claim.locator('#claimed-kept')).toBeVisible();
+  await expect(claim.locator('#claimed-kept a')).toHaveAttribute('href', '/k');
+  await expect(claim.locator('#new-card')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+test('keep (D4): with this browser\'s storage blocked, a retry reuses the kept card made on the first tap (one card on the site), and the Amount row is still read', async ({ context, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page, { to: '7781' }); // own account, as above
+  await chain.use(context);
+  chain.balances.set(card.address, 5_010_000);
+  const claim = await context.newPage();
+  // Storage off (as with cookies blocked): even reading `localStorage` throws.
+  await claim.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new DOMException('blocked', 'SecurityError'); } });
+  });
+  const problems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  await claim.goto(card.sealed);
+  await signIn(claim, '7781');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#amount-note')).toContainText('0.0501');
+  await expect(claim.locator('#amount-note')).toHaveAttribute('data-zats', '5010000'); // the Amount row was read from the chain
+  await expect(claim.locator('#keep-start')).toBeVisible();
+  // Two taps whose answer never comes back (the site stored the card; the page could not check that).
+  await claim.route('**/api/attestor/keeps', async (r) => {
+    await r.fetch();
+    await r.abort();
+  });
+  for (let i = 0; i < 2; i++) {
+    await claim.locator('#keep-start').click();
+    await expect(claim.locator('#here-error')).toContainText('Could not keep it with your X account: the site did not answer. Nothing moved');
+    await expect(claim.locator('#keep-start')).toBeEnabled();
+  }
+  expect(chain.sweeps).toEqual([]);
+  await claim.unroute('**/api/attestor/keeps');
+  // The third gets its answer: the same card, stored once, and the money moves into it.
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
+  expect(calls.filter((p) => p === '/api/attestor/keeps')).toHaveLength(3);
+  const listed = await claim.evaluate(async () => (await (await fetch('/api/attestor/keeps/list', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json()).keeps);
+  expect(listed).toHaveLength(1);
+  expect(chain.sweeps).toHaveLength(1);
+  await expect(claim.locator('#kept')).toHaveAttribute('data-link', `${baseURL}/c#${listed[0].link}`);
+  expect(problems).toEqual([]);
+});
+
+test('keep (D4): a sign-in check the site turns away (a limit) is said as that, not as a sign-in that ended; nothing moves', async ({ context, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page, { to: '7782' }); // own account, as above
+  await chain.use(context);
+  chain.balances.set(card.address, 5_010_000);
+  const claim = await context.newPage();
+  await claim.goto(card.sealed);
+  await signIn(claim, '7782');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await claim.route('**/api/attestor/session', (r) => r.fulfill({ status: 429, json: { error: 'rate_limited' } }));
+  await claim.locator('#keep-start').click();
+  const err = claim.locator('#here-error');
+  await expect(err).toHaveText('Could not keep it with your X account: too many requests from this network just now. Wait a minute and try again. Nothing moved: the money is still on this card. You can also send it to your address or pass it on.');
+  await expect(err).not.toContainText('sign-in on this browser has ended');
+  await claim.unroute('**/api/attestor/session');
+  await claim.route('**/api/attestor/session', (r) => r.abort());
+  await claim.locator('#keep-start').click();
+  await expect(err).toContainText('Could not keep it with your X account: the site did not answer. Nothing moved');
+  expect(chain.sweeps).toEqual([]);
+});
+
+test("keep (D4) in X's in-app viewer: the banner names Keep only where Keep is offered (a recipient's sealed card), never on a plain card link or the sender's copy", async ({ browser, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page, { to: '7783' });
+  const ctx = await browser.newContext({ userAgent: IPHONE_X_APP_UA });
+  await chain.use(ctx);
+  chain.balances.set(card.address, 5_010_000);
+  const claim = await ctx.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await expect(claim.locator('#inapp')).toBeVisible();
+  await expect(claim.locator('#inapp-keep')).toBeHidden(); // not opened yet: no Keep on screen
+  await signIn(claim, '7783');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#keep-start')).toBeVisible();
+  await expect(claim.locator('#inapp-keep')).toBeVisible();
+  await expect(claim.locator('#inapp')).toContainText('You can carry on here: Zodl\'s paste works from this viewer. So does "Keep it with my X account". To use Safari or Chrome instead:');
+  // The sender's reclaim copy: no Keep, so the banner does not name it.
+  await signOutOn(ctx, card.sealed);
+  const sender = await ctx.newPage();
+  await sender.goto(card.sealed);
+  await signIn(sender, '5678');
+  await expect(sender.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(sender.locator('#inapp')).toBeVisible();
+  await expect(sender.locator('#keep-start')).toBeHidden();
+  await expect(sender.locator('#inapp-keep')).toBeHidden();
+  // A plain card link (sent by message): no sign-in, no Keep, and the banner says only that you can carry on here.
+  const plain = await ctx.newPage();
+  await plain.goto(`/c#${bearerFragment('t', 58)}`);
+  await expect(plain.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(plain.locator('#inapp')).toBeVisible();
+  await expect(plain.locator('#inapp')).toHaveText(/^You're in X's built-in viewer\. You can carry on here: Zodl's paste works from this viewer\. To use Safari or Chrome instead:/, { useInnerText: true });
+  await expect(plain.locator('#inapp')).not.toContainText('Keep it with my X account', { useInnerText: true });
+  await expect(plain.locator('#keep-start')).toBeHidden();
+  await expect(plain.locator('#inapp-keep')).toBeHidden();
+  expect(problems).toEqual([]);
+  await ctx.close();
 });
 
 test('kept cards page, real X sign-in (D4): a full sign-in with no card (signin=full) back to /k; the return fragment goes; errors in words', async ({ page, baseURL }) => {

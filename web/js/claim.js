@@ -498,9 +498,10 @@ async function freshScan(onProgress) {
 function showAmount(sum) {
   const { row, stated } = here.amountRow ?? {};
   if (!row) return;
-  const st = cardChainState({ stated, ...sum });
+  const st = cardChainState({ stated, ...sum, keepable: !!here.keepable });
   // Emptied by this page's own sweep: the result below says where the money went; no "ask the sender" warning.
   if (st.state === 'claimed' && minedSweep(sum)) Object.assign(st, { text: 'moved out by your claim on this page', warn: '' });
+  show('claimed-kept', st.state === 'claimed' && !!st.warn && !!here.keepable); // the warning's "Your kept cards", as a link
   setText(row, st.text);
   $(row).dataset.zats = String(sum.balanceZats);
   $(row).dataset.state = st.state;
@@ -573,10 +574,13 @@ function setupHere() {
     show('here-off', true);
     show('here-actions', false);
   }
-  // Keep (BACKLOG D4): a sealed card opened with an X sign-in, not a plain card link, and not already a kept card.
-  const keepable = !off && !!state.link && !!state.xId && !isKeptCard(state.link);
+  // Keep (BACKLOG D4): a sealed card opened with an X sign-in by its recipient (the sender's reclaim copy takes the money
+  // back to a wallet), not a plain card link, and not already a kept card.
+  const keepable = !off && !!state.link && !!state.xId && state.role === 'recipient' && !isKeptCard(state.link);
   show('keep-start', keepable);
   show('keep-why', keepable);
+  here.keepable = keepable;
+  show('inapp-keep', keepable && inXViewer(navigator.userAgent)); // the viewer banner names Keep only where it is offered
   restorePassOn();
   if (keepable) restoreKept();
 }
@@ -660,7 +664,13 @@ async function claimHere(kind, to) {
       // A card another tab of this browser made for this card meanwhile is the one to use: minting another here would
       // overwrite the kept copy of a card money may already be moving into.
       if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee);
-      here.newCard ??= await here.engine.call('passOnCard', {});
+      if (!here.newCard) {
+        const minted = await here.engine.call('passOnCard', {});
+        // Read again after the mint: another tab may have kept its card meanwhile (this tab ignores storage events while
+        // busy). Its entry may be the only copy of a card money is moving into, so it is taken up, never overwritten.
+        if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee);
+        here.newCard ??= minted;
+      }
       keepPassOn(here.newCard);
       showNewCard(here.newCard);
       if (!$('new-saved').checked) return passOnShown(holds, moving, fee);
@@ -701,7 +711,7 @@ async function claimHere(kind, to) {
     showSent(attempt, false);
     $('tx').dataset.wasmMb = String(sweep.wasmMemoryMb ?? '');
     show('new-saved-row', false);
-    if (kind === 'send') sendReplacesNewCard(false);
+    if (kind === 'send' || kind === 'keep') sendReplacesNewCard(false);
     watchSent(endpoint).catch(() => {});
   } catch (e) {
     // A retry scans again (the failure may come from chain state that has moved on), unless it failed before the scan
@@ -874,14 +884,14 @@ function showSent(c, confirmed) {
     for (const n of ['scan', 'prove', 'send']) step(n, 'done');
     here.sent = [c];
     here.movedEarlier = false; // this page now knows where the money went
-    // The send is in a block: no pass-on into the new card can be any more (it spent the same money).
-    if (c.kind === 'send') sendReplacesNewCard(true);
+    // The send (or keep) is in a block: no pass-on into the new card can be any more (it spent the same money).
+    if (c.kind === 'send' || c.kind === 'keep') sendReplacesNewCard(true);
   }
 }
 
 /**
- * A send to the user's own address went out (`mined`: it is in a block). A new card made earlier for Pass it on stays
- * empty then, so it is no longer shown or kept. While a pass-on into it may still be on the network (an earlier try of
+ * A send to the user's own address, or a keep into the card kept with their X account, went out (`mined`: it is in a
+ * block). A new card made earlier for Pass it on stays empty then, so it is no longer shown or kept. While a pass-on into it may still be on the network (an earlier try of
  * this page, or a move started on an earlier visit), the send may yet lose the race to it: the card stays shown and
  * kept until the send is in a block.
  */
@@ -1443,9 +1453,10 @@ $('copy-gift').addEventListener('click', async (ev) => {
 // a copy too (a backup, never the store), and the keep link can be copied.
 
 
-function readJsonStore(store, key) {
+/** JSON from `localStorage` or `sessionStorage` (by name: a browser that blocks storage can throw on the name itself), or null. */
+function readJsonStore(name, key) {
   try {
-    return JSON.parse(store.getItem(key) || 'null');
+    return JSON.parse(globalThis[name].getItem(key) || 'null');
   } catch {
     return null;
   }
@@ -1453,7 +1464,7 @@ function readJsonStore(store, key) {
 
 /** The card the kept-cards page asked to open in this tab, if it is this one and the tap was under 2 minutes ago. */
 function takeOpenKept() {
-  const m = readJsonStore(sessionStorage, OPEN_KEPT);
+  const m = readJsonStore('sessionStorage', OPEN_KEPT);
   try {
     sessionStorage.removeItem(OPEN_KEPT);
   } catch {
@@ -1478,7 +1489,7 @@ function rememberKept(kept) {
 /** Adds a kept card to this browser's backup list (/k), once money may be moving into it: never an empty, refused one. */
 function listKept(kept) {
   try {
-    const list = (readJsonStore(localStorage, KEPT_LIST) ?? []).filter((e) => e?.f !== kept.frag);
+    const list = (readJsonStore('localStorage', KEPT_LIST) ?? []).filter((e) => e?.f !== kept.frag);
     list.push({ x: kept.xId, f: kept.frag, t: Date.now() });
     localStorage.setItem(KEPT_LIST, JSON.stringify(list.slice(-200)));
   } catch {
@@ -1491,7 +1502,7 @@ function listKept(kept) {
  * show that kept card again. One the site never confirmed is not shown; the next Keep tap reuses it and asks the site.
  */
 function restoreKept() {
-  const k = readJsonStore(localStorage, KEEP_FOR());
+  const k = readJsonStore('localStorage', KEEP_FOR());
   if (!k || k.stored !== true || k.xId !== state.xId || typeof k.frag !== 'string' || typeof k.address !== 'string') return;
   try {
     if (!isKeptCard(parseSealedLink(`#${k.frag}`))) return;
@@ -1518,11 +1529,22 @@ async function makeKeptCard() {
   const xId = state.xId;
   const fail = (code) => Object.assign(new Error(keepErrorText(code)), { keep: true });
   // The site files it under the session's account: that must be the account that opened this card (and is sealed to).
-  const s = await readSession();
-  if (!s) throw fail('no_session');
+  // Asked here rather than through readSession, which answers null for any failure: a limit or a site that did not
+  // answer is said as such, not as a sign-in that ended.
+  let s;
+  try {
+    s = await postJSON('/api/attestor/session', {});
+  } catch (e) {
+    throw fail(e.body?.error || 'unreachable'); // a code the page has words for, else "the site did not answer"
+  }
+  if (!s?.signed_in || !normXId(s.x_id)) throw fail('no_session');
+  if (s.sender_only) throw fail('sender_only_session');
   if (normXId(s.x_id) !== xId) throw fail('other_account');
-  let kept = readJsonStore(localStorage, KEEP_FOR());
-  if (!(kept?.xId === xId && typeof kept.frag === 'string' && typeof kept.address === 'string')) {
+  // This page's own draft first (it holds even where this browser's storage is blocked or full), then the copy saved in
+  // this browser (a reload, or another tab).
+  const usable = (k) => k?.xId === xId && typeof k.frag === 'string' && typeof k.address === 'string';
+  let kept = [here.keepDraft, readJsonStore('localStorage', KEEP_FOR())].find(usable);
+  if (!kept) {
     const card = await here.engine.call('passOnCard', {});
     if (!/^[0-9a-f]{64}$/.test(card?.secretHex || '') || !Number.isSafeInteger(card.height)) throw new Error('the claim engine made no new card');
     // The money goes to the address of the key that is sealed, checked here rather than taken from the engine's word.
@@ -1539,17 +1561,19 @@ async function makeKeptCard() {
     }
     const frag = new URL(buildSealedLink({ origin: location.origin, ...fields, recipient: env.bytes })).hash.slice(1);
     kept = { frag, address: card.address, xId, stored: false };
-    rememberKept(kept); // before the site's write: a retry or a reload reuses this card, never a second one
+    here.keepDraft = kept; // before the site's write: a retry reuses this card, never a second one
+    rememberKept(kept); // and a reload too, where this browser's storage works
   }
-  if (kept.stored === true) return kept;
+  if (kept.stored === true) return (here.keepDraft = kept);
   let j;
   try {
     j = await postJSON('/api/attestor/keeps', { link: kept.frag });
   } catch (e) {
-    throw fail(e.body?.error || (e.status ? e.message : 'unreachable'));
+    throw fail(e.body?.error || 'unreachable'); // a code the page has words for, else "the site did not answer"
   }
   if (normXId(j.x_id) !== xId || j.id !== (await keepId(kept.frag))) throw fail('mismatch');
   kept = { frag: kept.frag, address: kept.address, xId, stored: true };
+  here.keepDraft = kept;
   rememberKept(kept);
   return kept;
 }

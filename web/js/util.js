@@ -284,11 +284,12 @@ export function serverBehind({ birthday, tip, tipTime } = {}, nowMs = Date.now()
  *  - 'pending' / 'partial': money is there but (some of it) has fewer confirmations than a sweep needs;
  *  - 'ready':    all of it can be moved now.
  * `text` is the Amount row, `warn` the banner under it ('' for none). `stated` is the link's decimal ZEC string. The
- * other fields are the engine's Summary (packages/engine lib.rs); missing ones count as unknown.
+ * other fields are the engine's Summary (packages/engine lib.rs); missing ones count as unknown. `keepable`: the reader
+ * could have kept this card with their X account (a sealed card opened by its recipient), so 'claimed' names that place.
  */
 export function cardChainState({
   stated, balanceZats, spendableZats, blocksToWait = 0, spentZats = 0, lastSpentHeight = null, tip, tipTime = null,
-  birthday, minConfirmations = 10,
+  birthday, minConfirmations = 10, keepable = false,
 } = {}, nowMs = Date.now()) {
   const bal = BigInt(balanceZats ?? 0);
   const spendable = BigInt(spendableZats ?? 0);
@@ -299,7 +300,8 @@ export function cardChainState({
         state: 'claimed',
         text: 'already claimed: nothing is left on this card',
         warn: `${stated ? `The link says ${stated} ZEC, but this` : 'This'} card was already claimed${ago}: the money was moved out of it. ` +
-          'If you claimed it yourself (here or in a wallet), the money is in your wallet, or in the new card link you were shown then. ' +
+          'If you claimed it yourself (here or in a wallet), the money is in your wallet, or in the new card link you were shown then' +
+          `${keepable ? ', or under Your kept cards if you kept it with your X account' : ''}. ` +
           'If not, the sender may have taken it back, or someone else had the link: ask the sender.',
       };
     }
@@ -907,7 +909,7 @@ export function fundingCheckErrorText(message) {
   if (fundingCheckStops(message)) {
     return 'Could not check the Zcash network: the server this site uses is on a different Zcash network, so this page ' +
       'stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed, ' +
-      'and the claim page reads what is on the card when it is opened.';
+      'and the card can still be redeemed in Zodl (Copy link for Zodl on the claim page gives the link to paste).';
   }
   const why = engineErrorKind(message) === 'busy' ? "this site's connection to it is busy" : 'the server did not answer';
   return `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`;

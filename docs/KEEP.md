@@ -13,8 +13,8 @@ to my Zcash address" and "Pass it on"). The page:
    with the card module that the address the money will go to is the address of that secret;
 3. seals the secret **only** to the signed-in X id (`sealCard` with `linkMeta({ network, height })`, the same v=2
    envelope as any card; no sender envelope `s`), and builds the link fields `v=2&n=<n>&h=<birthday>&r=<envelope>`;
-4. saves those fields in this browser under the old card's address (`localStorage`, so a retry or a reload reuses
-   them) and sends them to the site (`POST /api/attestor/keeps { link }`), which keeps them for that account; the page
+4. keeps those fields in the page and saves them in this browser under the old card's address (`localStorage`, so a
+   retry reuses them, and a reload too where this browser's storage works) and sends them to the site (`POST /api/attestor/keeps { link }`), which keeps them for that account; the page
    checks the answer (`x_id` is the account, `id` is its own hash of the fields) and only then marks the saved copy
    `stored`;
 5. only then sweeps the old card into the new card's address: one fully shielded transaction, as "Pass it on" does.
@@ -35,9 +35,11 @@ envelope (FORMAT-v1 §2 already allows `s` to be absent), and it opens through t
 
 A kept card's key exists only sealed. If the money moved first and the site's write then failed, the money would sit in
 a card whose only copy is in one browser's storage. So the write comes first; any failure there (signed out, the store
-full, a limit, a wrong answer) moves nothing and says so. A retry or a reload reuses the same kept card (saved in this
-browser under the old card's address), and the site's write is idempotent, so there is never a second kept card for one
-keep.
+full, a limit, a wrong answer) moves nothing and says so. A retry reuses the same kept card (held by the page, and saved
+in this browser under the old card's address), and the site's write is idempotent, so a retry never makes a second kept
+card, even where this browser's storage is blocked or full. Only a reload in a browser that cannot store anything can
+make a second one: it holds no copy of the first. The site still holds the first, empty (nothing moved into it), and
+it is listed under Your kept cards; the money moves into the card of the tap that succeeds.
 
 The copy in this browser is not proof that the site holds the card. Every Keep tap sends it to the site again unless
 this browser already holds the site's checked answer for that exact card (`stored`), and a reload shows a card as kept
