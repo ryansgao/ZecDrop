@@ -30,8 +30,8 @@ Open: the G2 follow-ups G2-F (d)-(i) (minor); the four before-mainnet items (BAC
 reason in BACKLOG); the owner's final review (A2 checked sender, B1 consent screen, B2 one-tap second card, B3 consent
 explainer, D4 keep with a real X sign-in, D5 Zodl app, E3 X's in-app viewer) are the final round, run with the owner's
 own X account;
-A5 domain deferred to the last step (after the club agrees on the name; nothing waits on it); E1 bot waits for its
-own X account. After the owner's review: the club evaluates it as if public (`docs/TRY.md`).
+A5 domain deferred to the last step (after the club agrees on the name; nothing waits on it); E1 reply bot: the owner wants it; it is being
+designed (command, confirmation, funding, who pays X's API costs) and is built only after that design lands. After the owner's review: the club evaluates it as if public (`docs/TRY.md`).
 
 | Flow | Proven live on testnet, through the deployed site | Not yet live |
 |---|---|---|
