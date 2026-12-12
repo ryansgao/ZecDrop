@@ -12,7 +12,9 @@ The deploy rotated the session key (v2), so every earlier 30-day session ended o
 http answers 301 to https, HSTS on every response, favicon 200, `/probe/` 404, a chain read with a cookie set carries
 none, no console error on /send, / and /kept. The daily check failed twice right after the deploy (its live scripts did not
 tick the new recipient check) and was green at 12:51Z once they did (`8ce7a98`); two runs after that hit the relayer's
-6-opens-an-hour limit for the check's identity, as designed.
+6-opens-an-hour limit for the check's identity, as designed. Release check after the 13:35Z pages deploy: the daily check green three
+times (13:51, 13:53, 13:55Z). The daily check then moved to a fresh card (birthday 4,737,445, funded 0.0101), so its open
+stays fast; the old card is kept, not swept.
 
 Pages redeployed 2026-12-12 13:35Z (main `41c54bd`, Worker `080486ee`, BACKLOG G5): the claim and send pages follow a
 new link pasted into the same tab, and the send page's recipient label offers @handle. The API host is unchanged since
