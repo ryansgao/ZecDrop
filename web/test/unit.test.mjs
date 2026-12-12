@@ -5,7 +5,7 @@ import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { bech32m } from '@scure/base';
 import {
-  accountName, amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerShareText, composeIntent, fromClaimText, unsignedSenderLine, fundingAmount, inXViewer, isGiftLink, isNewAccount,
+  accountName, amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerShareText, composeIntent, fromClaimText, unsignedSenderLine, RECLAIM_IS_RECIPIENT_TEXT, fundingAmount, inXViewer, isGiftLink, isNewAccount,
   normAmount, normHandle, normXId, oauthErrorText, oauthReturn, parseFragment, parseSendFragment, reclaimNeedsConfirm,
   replyText, safariLink, sendModeFor, toHex, zatsToZec, zecToZats,
   bearerLinkFromFragment, claimHereLink, progressLine, progressStep, keyNetworkFor, relayerErrorText, sessionErrorText,
@@ -1440,4 +1440,13 @@ test('signed-out sender line says what the claim page will show: "the link says"
     assert.equal(unsignedSenderLine(from),
       'You are not signed in with X and the card has no reclaim copy, so the claim page names no sender ("not given").');
   }
+});
+
+test('a card to yourself: the reclaim error names the field to empty and why, and the send page uses it', () => {
+  const label = readFileSync(new URL('../send.html', import.meta.url), 'utf8').match(/<label for="from">([^<]+)<\/label>/)[1];
+  assert.ok(RECLAIM_IS_RECIPIENT_TEXT.includes(`"${label}"`), 'names the field by its label');
+  assert.match(RECLAIM_IS_RECIPIENT_TEXT, /\bEmpty\b/);
+  assert.match(RECLAIM_IS_RECIPIENT_TEXT, /to yourself/);
+  const send = readFileSync(new URL('../js/send.js', import.meta.url), 'utf8');
+  assert.match(send, /fail\(RECLAIM_IS_RECIPIENT_TEXT\)/);
 });

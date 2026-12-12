@@ -142,6 +142,10 @@ export function fromClaimText(from) {
   return /^[0-9]+$/.test(from) ? `the link says it is from X account #${from}` : `the link says it is from @${from}`;
 }
 
+/** Send page: the recipient is the reclaim account too (a card to yourself; signing in fills the reclaim field). */
+export const RECLAIM_IS_RECIPIENT_TEXT = 'This card goes to the same X account as its reclaim copy. Sending to yourself? Empty ' +
+  '"Reclaim copy goes to: your X account", then tap Make card again: you can already open a card sent to you.';
+
 /** Send page, sender not signed in: what the claim page's From row will show (fromClaimText of the link's from=). */
 export function unsignedSenderLine(from) {
   return from

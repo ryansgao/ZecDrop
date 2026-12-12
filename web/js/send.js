@@ -15,7 +15,7 @@ import {
   keepDaysOf, normHandle, normXId, parseSendFragment, postFirstText, reclaimNeedsConfirm, replyText, sendModeFor, shortLinkNote, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
   FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
-import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine } from './util.js'; // G2, own line: keeps merges small
+import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine, RECLAIM_IS_RECIPIENT_TEXT } from './util.js'; // G2, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
@@ -506,7 +506,7 @@ async function makeSealed() {
   if (fromRaw && !state.reclaim) await lookupFrom();
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
   if (fromRaw && !senderId) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your numeric X id, or leave it empty.'}`);
-  if (senderId && senderId === rec.id) return fail('The reclaim copy is for you, the sender: it can not be the recipient.');
+  if (senderId && senderId === rec.id) return fail(RECLAIM_IS_RECIPIENT_TEXT);
   if (reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
     show('from-confirm-row', true);
     return fail(`Reclaim copy: the link you opened chose ${accountName(state.reclaim)} to be able to take the money back. ` +
