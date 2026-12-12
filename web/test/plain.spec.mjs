@@ -245,6 +245,83 @@ test('Post mode: editing the reclaim field and pressing Make card straight away 
   await expect.poll(() => asked.length).toBe(1); // the press reached Make card: it asks before replacing the card
 });
 
+// A card on the page stays until a new one is drawn: typed accounts are looked up before the question, and a make that
+// fails after it leaves the old card as it was (review round 4).
+const leaveAsks = (page) => page.evaluate(() => {
+  const e = new Event('beforeunload', { cancelable: true });
+  dispatchEvent(e);
+  return e.defaultPrevented;
+});
+
+test('Post mode: a typed @handle with no X account is looked up before "Replace this card?": the error, no question, the card stays (review round 4, B1)', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  const first = await page.locator('#sealed').inputValue();
+  await page.locator('#to').fill('@nobody_here');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Enter who gets it');
+  await expect(page.locator('#to-info')).toContainText('No X account with that @handle');
+  expect(asked).toEqual([]);
+  await expect(page.locator('#result')).toBeVisible();
+  expect(await page.locator('#sealed').inputValue()).toBe(first);
+});
+
+test('Post mode: a typed reclaim number equal to the recipient number fails with no network and no question; the card stays (review round 4, B2)', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  const first = await page.locator('#sealed').inputValue();
+  const calls = [];
+  page.on('request', (r) => calls.push(r.url()));
+  await page.locator('#from').fill('1234');
+  await page.evaluate(() => document.getElementById('make').click()); // the click alone: no change event, no lookup
+  await expect(page.locator('#form-error')).toContainText('same X account as its reclaim copy');
+  expect(asked).toEqual([]);
+  expect(calls).toEqual([]);
+  await expect(page.locator('#result')).toBeVisible();
+  expect(await page.locator('#sealed').inputValue()).toBe(first);
+});
+
+test('a make that fails after "Replace this card?" leaves the old card on the page, uncopied, with the leave-page warning (review round 4)', async ({ page }) => {
+  await chainConfig(page); // the funding watch runs: leaving the page then asks
+  await stubScan(page);
+  const asked = await postCardNotCopied(page);
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.accept();
+  });
+  expect(await leaveAsks(page)).toBe(true);
+  const first = await page.locator('#sealed').inputValue();
+  await page.route('**/api/keyservice/mpk', (route) => route.fulfill({ status: 503, body: 'down' }));
+  await page.locator('details > summary').filter({ hasText: 'Network and scan height' }).click();
+  await page.locator('#network').selectOption('r'); // a regtest card asks the key service: that fails
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Could not make the card');
+  expect(asked).toEqual(['Replace this card? Its link was not copied.']);
+  await expect(page.locator('#result')).toBeVisible();
+  expect(await page.locator('#sealed').inputValue()).toBe(first);
+  await expect(page.locator('#result .stale-note')).toBeVisible(); // still the old card, still out of date
+  expect(await leaveAsks(page)).toBe(true);
+});
+
+test('a make that goes ahead after "Replace this card?" swaps the card for the new one (review round 4)', async ({ page }) => {
+  await chainConfig(page);
+  await stubScan(page);
+  const asked = await postCardNotCopied(page);
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.accept();
+  });
+  const first = await page.locator('#sealed').inputValue();
+  await page.locator('#amount').fill('0.07');
+  await page.locator('#make').click();
+  await expect(page.locator('#sealed')).not.toHaveValue(first);
+  await waitMade(page, '#result');
+  expect(asked).toEqual(['Replace this card? Its link was not copied.']);
+  expect(await page.locator('#sealed').inputValue()).toMatch(/&a=0\.07&/);
+  await expect(page.locator('#result .stale-note')).toBeHidden();
+  expect(await leaveAsks(page)).toBe(true); // the new card's link was not copied either
+});
+
 test('Post mode: an unticked confirm (recipient or reclaim copy) is said before "Replace this card?", and the card stays (review round 2, finding 1)', async ({ page }) => {
   const asked = await postCardNotCopied(page);
   await page.locator('#to-confirm').uncheck();

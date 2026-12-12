@@ -530,7 +530,8 @@ function formChecks({ toLooked = false, fromLooked = false, senderRead = false }
   const fromRaw = $('from').value.trim();
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
   if (fromRaw && !senderId && fromLooked) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your X @handle or numeric X id, or leave it empty.'}`);
-  if (senderId && rec && senderId === rec.id) return fail(RECLAIM_IS_RECIPIENT_TEXT);
+  const typedSame = !!normXId(fromRaw) && normXId(fromRaw) === normXId($('to').value); // two numbers: no lookup needed
+  if (typedSame || (senderId && rec && senderId === rec.id)) return fail(RECLAIM_IS_RECIPIENT_TEXT);
   if (senderId && (senderRead || senderAnswered) && reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
     show('from-confirm-row', true);
     return fail(`Reclaim copy: the link you opened chose ${accountName(state.reclaim)} to be able to take the money back. ` +
@@ -580,6 +581,7 @@ async function makeBearer(live) {
   if (!f) return;
   const card = live(await newCard(f));
   if (!isGiftLink(card.link)) throw new Error('card module gave no gift.zodl.com link');
+  takeDownCard();
   state.card = card;
   $('bearer-link').value = card.link;
   setText('bearer-here-link', claimHereLink(location.origin, card.link));
@@ -710,6 +712,7 @@ async function makeSealed(live) {
   if (signer && !proof) return; // the reason is on the page
   const sealed = buildSealedLink({ origin: location.origin, ...linkFields, ...(proof ? { proof } : {}) });
   const short = live(await shortLink(sealed));
+  takeDownCard();
   state.card = card;
   state.sealed = sealed;
   state.postLink = short.url ?? sealed;
@@ -756,19 +759,45 @@ const MAKE_WAIT_MS = makeWaitMs(TIP_WAIT_MS);
 let makeSeq = 0;
 const STOPPED = Symbol('make stopped');
 
-$('make').addEventListener('click', async () => {
-  if (onPage.shown) {
-    // A form error is said first, with the card left on the page; only a make that can go ahead asks (review 3).
-    show('form-error', false);
-    if (!formChecks({})) return;
-    if (!mayReplaceCard()) return;
+/**
+ * With a card on the page: everything that can stop the make before it starts, typed accounts looked up first, then the
+ * question. A make that cannot go ahead never asks (review 3, round 4); the card stays either way.
+ */
+async function mayMakeOverCard() {
+  if (!formChecks({})) return false;
+  const toPending = () => mode() === 'x' && !state.recipient && !!$('to').value.trim();
+  const fromPending = () => mode() === 'x' && !state.reclaim && !!$('from').value.trim();
+  if (toPending() || fromPending()) {
+    $('make').disabled = true;
+    try {
+      if (toPending()) await lookup();
+      if (fromPending()) await lookupFrom();
+    } finally {
+      $('make').disabled = false;
+    }
+    if (!formChecks({ toLooked: true, fromLooked: true })) return false;
   }
+  return mayReplaceCard();
+}
+
+/**
+ * The card on the page goes, at the moment the new one is drawn (round 4): until then it stays, with its funding watch,
+ * its copied state and the leave-page warning, so a make that fails or stops leaves it as it was.
+ */
+function takeDownCard() {
   stopFunding();
-  show('form-error', false);
   show('result', false);
   show('bearer-result', false);
   onPage.shown = null;
   setStale(false);
+}
+
+$('make').addEventListener('click', async () => {
+  show('form-error', false);
+  if (onPage.shown && !(await mayMakeOverCard())) return;
+  show('form-error', false);
+  // "Done" marks (tests wait on them) go while this make runs, and come back on the card still shown if it fails.
+  for (const id of ['result', 'bearer-result']) delete $(id).dataset.ready;
   const btn = $('make');
   btn.disabled = true;
   btn.textContent = 'Making card…';
@@ -793,6 +822,7 @@ $('make').addEventListener('click', async () => {
     if (e !== STOPPED) fail(e?.said ? e.message : e?.timeout ? MAKE_SLOW_TEXT : `Could not make the card: ${errorLine(e)}`);
   } finally {
     makeSeq++; // this make is over: anything of it still running finds itself stopped
+    for (const id of ['result', 'bearer-result']) if (!$(id).hidden) $(id).dataset.ready = '1';
     btn.disabled = false;
     btn.textContent = 'Make card';
   }
