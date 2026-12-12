@@ -165,6 +165,7 @@ async function main() {
       page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
       await page.goto(`${origin}/s#to=${to}&a=${amount}`);
       await page.waitForFunction(() => /From the latest block/.test(document.getElementById('height-note')?.textContent || ''), null, { timeout: 20_000 }).catch(() => {});
+      if (await page.locator('#to-confirm-row').isVisible()) await page.locator('#to-confirm').check(); // G2: a link's recipient needs the tick
       await page.locator('#make').click();
       await page.locator('#sealed').waitFor({ state: 'visible', timeout: 60_000 });
       sealed = await page.locator('#sealed').inputValue();

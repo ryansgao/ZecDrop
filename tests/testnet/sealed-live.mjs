@@ -58,6 +58,7 @@ async function main() {
     // The page first fills a clock estimate, then the live tip from the light-wallet server; wait for the tip.
     await page.waitForFunction(() => /From the latest block/.test(document.getElementById('height-note')?.textContent || ''), null, { timeout: 20_000 })
       .catch(() => {});
+    if (await page.locator('#to-confirm-row').isVisible()) await page.locator('#to-confirm').check(); // G2: a link's recipient needs the tick
     if (from) await page.locator('#from-confirm').check();
     await page.locator('#make').click();
     await page.locator('#sealed').waitFor({ state: 'visible', timeout: 60_000 });
