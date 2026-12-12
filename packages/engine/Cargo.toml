@@ -71,6 +71,12 @@ js-sys = { version = "0.3", optional = true }
 tonic-web-wasm-client = { version = "=0.9.2", optional = true }
 console_error_panic_hook = { version = "0.1.7", optional = true }
 
+[dev-dependencies]
+# Tests only: the note-encryption `Domain` trait, to write an Ironwood note into a fake compact block the way
+# upstream's own scanner tests do (zcash_client_backend data_api/testing.rs `compact_ironwood_action`). Same
+# version the lock file already has through orchard.
+zcash_note_encryption = "=0.5.1"
+
 [profile.release]
 opt-level = 3
 lto = true

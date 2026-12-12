@@ -1014,11 +1014,42 @@ mod tests {
     }
 
     /// A regtest server whose compact blocks form one chain, and whose tree states for heights in
-    /// `stale` carry another branch's hash (testnet.zec.rocks after NU8, 2026-12-12). No notes.
+    /// `stale` carry another branch's hash (testnet.zec.rocks after NU8, 2026-12-12). `notes`: one
+    /// Ironwood action per entry, in the block at its height (tree states are all taken before them).
     struct SplitServer {
         tip: u32,
         stale: std::ops::RangeInclusive<u32>,
         tree_states: Vec<u32>,
+        notes: Vec<(u32, zcash_client_backend::proto::compact_formats::CompactOrchardAction)>,
+    }
+
+    /// A compact Ironwood (version 3) action paying `value` to `to`, encrypted under the Ironwood
+    /// note-encryption domain: upstream's own test helper (zcash_client_backend data_api/testing.rs
+    /// `compact_ironwood_action`), with fixed instead of random bytes. `rho` is the revealed nullifier,
+    /// as the scanner rebuilds it (`IronwoodDomain::for_compact_action`).
+    fn ironwood_action(
+        to: orchard::Address,
+        value: u64,
+        nf_byte: u8,
+    ) -> (zcash_client_backend::proto::compact_formats::CompactOrchardAction, orchard::Note) {
+        use orchard::note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho};
+        use orchard::note_encryption::{COMPACT_NOTE_SIZE, IronwoodDomain, IronwoodNoteEncryption};
+        use zcash_note_encryption::Domain;
+        let mut nf = [0u8; 32];
+        nf[0] = nf_byte; // a small value: a canonical field element
+        let nf_old = Nullifier::from_bytes(&nf).unwrap();
+        let rho = Rho::from_bytes(&nf_old.to_bytes()).unwrap();
+        let rseed = (1u8..=255).find_map(|b| Option::from(RandomSeed::from_bytes([b; 32], &rho))).unwrap();
+        let note = orchard::Note::from_parts(to, orchard::value::NoteValue::from_raw(value), rho, rseed, orchard::NoteVersion::V3)
+            .unwrap();
+        let enc = IronwoodNoteEncryption::new(None, note, [0u8; 512]);
+        let action = zcash_client_backend::proto::compact_formats::CompactOrchardAction {
+            nullifier: nf_old.to_bytes().to_vec(),
+            cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes().to_vec(),
+            ephemeral_key: IronwoodDomain::epk_bytes(enc.epk()).0.to_vec(),
+            ciphertext: enc.encrypt_note_plaintext().0[..COMPACT_NOTE_SIZE].to_vec(),
+        };
+        (action, note)
     }
 
     fn block_hash(h: u32, branch: u8) -> [u8; 32] {
@@ -1041,14 +1072,28 @@ mod tests {
             Ok(TreeState { network: "regtest".into(), height: height.into(), hash: hex::encode(hash), ..Default::default() })
         }
         async fn blocks(&mut self, start: u32, end: u32, f: &mut dyn FnMut(CompactBlock) -> Result<()>) -> Result<()> {
-            use zcash_client_backend::proto::compact_formats::ChainMetadata;
+            use zcash_client_backend::proto::compact_formats::{ChainMetadata, CompactTx};
             for h in start..=end {
+                let vtx: Vec<CompactTx> = self
+                    .notes
+                    .iter()
+                    .filter(|(at, _)| *at == h)
+                    .enumerate()
+                    .map(|(i, (_, a))| CompactTx {
+                        index: i as u64,
+                        txid: block_hash(h, 0x10 + i as u8).to_vec(),
+                        ironwood_actions: vec![a.clone()],
+                        ..Default::default()
+                    })
+                    .collect();
+                let ironwood_size = self.notes.iter().filter(|(at, _)| *at <= h).count() as u32;
                 f(CompactBlock {
                     height: h.into(),
                     hash: block_hash(h, 1).to_vec(),
                     prev_hash: block_hash(h - 1, 1).to_vec(),
                     time: 1_765_000_000 + h,
-                    chain_metadata: Some(ChainMetadata::default()),
+                    vtx,
+                    chain_metadata: Some(ChainMetadata { ironwood_commitment_tree_size: ironwood_size, ..Default::default() }),
                     ..Default::default()
                 })?;
             }
@@ -1063,9 +1108,20 @@ mod tests {
     }
 
     fn scan_split(birthday: u32, stale: std::ops::RangeInclusive<u32>) -> (Result<CardScan>, Vec<u32>) {
+        scan_split_with(birthday, stale, |_| vec![])
+    }
+
+    /// As [`scan_split`], with the notes `notes(card's address)` returns in the server's blocks.
+    fn scan_split_with(
+        birthday: u32,
+        stale: std::ops::RangeInclusive<u32>,
+        notes: impl FnOnce(orchard::Address) -> Vec<(u32, zcash_client_backend::proto::compact_formats::CompactOrchardAction)>,
+    ) -> (Result<CardScan>, Vec<u32>) {
         use std::task::{Context, Poll, Waker};
         let link = zcard::make_card(&[7u8; 32], NetworkType::Regtest, birthday, Some("0.5"), None).unwrap().link.unwrap();
-        let mut server = SplitServer { tip: birthday + 20, stale, tree_states: vec![] };
+        let (_, _, usk) = card_from_link(&link).unwrap();
+        let to = FullViewingKey::from(usk.orchard().unwrap()).address_at(0u32, zip32::Scope::External);
+        let mut server = SplitServer { tip: birthday + 20, stale, tree_states: vec![], notes: notes(to) };
         let mut no_progress = |_| ();
         let r = {
             let fut = std::pin::pin!(scan(&mut server, &link, &mut no_progress));
@@ -1099,6 +1155,48 @@ mod tests {
         let (r, asked) = scan_split(100_000, 0..=99_999);
         assert!(matches!(&r, Err(Error::Scan(m)) if m.contains("parent hash")), "{:?}", r.err());
         assert_eq!(asked, vec![99_999, 99_499, 94_999, 49_999]);
+    }
+
+    #[test]
+    fn a_restarted_scan_finds_the_card_note_and_can_witness_it() {
+        // One 0.5 ZEC Ironwood note to the card at birthday + 2, normal server and one whose tree
+        // states before the birthday belong to another branch (the scan restarts 500 blocks back).
+        let value = 50_000_000u64;
+        for (stale, want_asked) in [(1..=0, vec![9_999]), (9_800..=9_999, vec![9_999, 9_499])] {
+            let mut note = None;
+            let (r, asked) = scan_split_with(10_000, stale, |to| {
+                let (action, n) = ironwood_action(to, value, 42);
+                note = Some(n);
+                vec![(10_002, action)]
+            });
+            assert_eq!(asked, want_asked);
+            let scan = r.unwrap();
+            let s = scan.summary(10).unwrap();
+            // Tip 10,020, anchor 10,011: the note at 10,002 has 19 confirmations.
+            assert_eq!((s.tip, s.balance_zats, s.spendable_zats, s.notes, s.spendable_notes), (10_020, value, value, 1, 1));
+            assert_eq!((s.spent_zats, s.blocks_to_wait, s.unsupported_orchard_zats), (0, 0, 0));
+            assert!(s.fee_zats > 0 && s.sweep_zats == value - s.fee_zats, "{s:?}");
+            // The note is the one the server's block carried, at tree position 0 (the tree starts empty).
+            let owned = scan.ironwood.values().next().unwrap();
+            let note = note.unwrap();
+            assert_eq!((owned.height, u64::from(owned.position)), (10_002, 0));
+            let cmx = orchard::note::ExtractedNoteCommitment::from(note.commitment());
+            assert_eq!(orchard::note::ExtractedNoteCommitment::from(owned.note.commitment()).to_bytes(), cmx.to_bytes());
+            // The sweep's witness: a path at the anchor checkpoint that leads from the note to that checkpoint's root.
+            let anchor_id = BlockHeight::from_u32(scan.anchor_height(10).unwrap());
+            assert_eq!(u32::from(anchor_id), 10_011);
+            let path = scan.tree.witness_at_checkpoint_id(owned.position, &anchor_id).unwrap().expect("a witness for the card note");
+            let root = scan.tree.root_at_checkpoint_id(&anchor_id).unwrap().expect("a root at the anchor");
+            assert_eq!(orchard::tree::MerklePath::from(path).root(cmx), orchard::Anchor::from(root));
+            // And the sweep itself, after the restart: built and proved from that witness (one spend, everything but
+            // the fee). Proved once only: a Halo 2 proof in this unoptimised test build takes about a minute.
+            if want_asked.len() == 1 {
+                continue;
+            }
+            let to = zcard::make_card(&[9u8; 32], NetworkType::Regtest, 10_000, None, None).unwrap().address;
+            let sweep = scan.build_sweep(&to, 10, rand::rand_core::UnwrapErr(rand::rngs::SysRng), &mut |_| ()).unwrap();
+            assert_eq!((sweep.spends, sweep.value_zats, sweep.fee_zats, sweep.target_height), (1, s.sweep_zats, s.fee_zats, 10_021));
+        }
     }
 
     #[test]
