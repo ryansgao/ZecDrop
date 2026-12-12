@@ -135,7 +135,8 @@ open a card on a real-mode key service, even if a signing key were reused.
   only views a link sends nothing); the account name shown above the button; sign-out everywhere. The sender-side
   sign-in on /s is being narrowed to a short sender-only session (review of A2), since a sender holds a reclaim copy of
   every card they make.
-- The sender proof has not been made through a real X sign-in: the test X account is suspended. Its route, signature
+- The sender proof has not been made through a real X sign-in yet: that is the owner's final round, with his own X
+  account. Its route, signature
   and the pages around it are tested against the fake X and in the web e2e (mock mode).
 
 ## Operator attestations (testnet only) and what they expose

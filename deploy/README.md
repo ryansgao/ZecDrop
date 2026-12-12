@@ -230,6 +230,43 @@ In this order, both halves from the same commit, close together:
    G2-F). If scans do hit 'busy', raise that cluster's `max_requests`; the 120 s stream limit does not need raising,
    the engine resumes.
 
+## Moving to another domain
+
+The site's address is one setting per system. The pages use whatever origin serves them, sealed links do not bind the
+host (only the NEAR gate account is bound, through the key derivation's app id), and on the API host only the attestor
+reads it (`PUBLIC_ORIGIN`, which compose turns into its allowed origins, the X callback and the return origin; the relayer
+reads no origin). A move from `zecdrop.ships.sh` to a new domain is a config change, in this order:
+
+1. X developer console: add `https://<new host>/api/attestor/oauth/callback` as a second callback (keep the old one
+   until step 5) and set the app's website to the new host.
+2. Pages: deploy the same build to the new host. The operator's release command serves one host per Worker, so this is
+   where its site setting changes to the new host (its release check then runs against the new host). The old host keeps
+   its current deploy until step 4.
+3. and 4. back to back (between them the old host's pages are up but the attestor answers only the new origin, so
+   sign-ins, sessions, short links and keeps fail there):
+   - API host: set `PUBLIC_ORIGIN=https://<new host>` in `deploy/.env`, then
+     `docker compose -f deploy/compose.yml -p zecdrop up -d --force-recreate --no-deps attestor`.
+   - Old host: take it off the main Worker (it now carries only the new host) and put it on a separate redirect Worker
+     that answers every request with `301` to the same path and query on the new host (the query keeps an X sign-in that
+     is in flight). Browsers keep the `#…` part across the redirect, so cards already posted as
+     `https://zecdrop.ships.sh/c#…` and short links `/d/<id>` still open (the short-link store is on the API host, so
+     every stored id answers on the new host). Keep this redirect for as long as old posts matter; HSTS on the old host
+     stays as it is.
+5. Remove the old callback from the X app.
+6. Run one daily check against the new host, and update the host named in `README.md`, `STATUS.md`,
+   `docs/FORMAT-v1.md`, `docs/SHORT-LINKS.md` and `docs/TRY.md`. Once the reply bot runs, set its `SEND_HOST`.
+
+How sure each claim is: the host is left out of everything signed or sealed (`packages/seal/src/link.ts`,
+`sealedLinkFields` builds the envelopes' bound fields and a short link's id without the origin); the kept `#…` part
+across a redirect is what the live `/c` → `/claim` 307 already relies on every day. A move to a second host has not
+been run end to end: do steps 2-4 on a spare hostname first and open one posted `/c#…` card and one `/d/<id>` link
+through the redirect before switching the real one.
+
+What visitors notice: one new X sign-in (the 30-day session cookie is per host). Browser storage is per host and the old
+host only redirects from step 4, so what a browser kept there is out of reach for good: a card's copy saved in the
+browser, the Pass it on restore copy and the browser's backup of kept cards. Kept cards themselves are on the server,
+keyed to the X account, and list on the new host after a sign-in. Nothing about a card's money changes.
+
 ## HTTPS only
 
 G2 review: Envoy adds `Strict-Transport-Security: max-age=63072000` to every answer (`/api/*`, `/d/*`), the

@@ -76,7 +76,7 @@ builds sealed links for those origins only. The host should also answer plain ht
   `/c#x_id=&expiry=&i0=&a0=[&i1=&a1=]` or `/c#error=<code>`, with the card fragment and the one-time app key kept in
   `sessionStorage` across the redirect: `{frag, kind: 'ckd', a, pk}` for a testnet card, `{frag, appSk, pk}` for regtest;
   removed the moment the page comes back) ran against X on the deployed site once, 2026-12-04, when the owner opened
-  a sealed testnet card with his own X account; not since (the test X account is suspended). Its start (the `/oauth/start` query) and its
+  a sealed testnet card with his own X account; not since (no test X account: the owner's final round runs it). Its start (the `/oauth/start` query) and its
   return half are tested end to end with a stash written the way the button writes it.
 - **NEAR key network in dev**: the relayer's mock backend (gate + MPC stand-in with a local msk, gate name
   `zcard-gate-dev.test`) answers `/api/near/claim` in the same shape as testnet. The pages use its MPK only when the
@@ -92,7 +92,7 @@ builds sealed links for those origins only. The host should also answer plain ht
   a gate key that is not pinned means unchecked) and shows "@handle — checked with X" (handle lowercased) before
   sign-in; anything else shows "the link says". The send page's sign-in is a 1-hour sender session that cannot open
   cards (the claim page ignores it and the attestor refuses to attest on it); the send page says so, and says when the
-  browser instead holds a 30-day session from opening a card, which can. The real X round trip has not run (test X account suspended).
+  browser instead holds a 30-day session from opening a card, which can. The real X round trip has not run yet (the owner's final round, with his own X account).
 - **Short links (BACKLOG A3/A4)**: after sealing, Post mode sends the link's fragment to `/api/attestor/drops` and posts
   `/d/<id>` when the answer's id equals the page's own hash of the fragment (`util.js` `dropId`) and `HEAD /d/<id>`
   answers on the site (a host that does not forward `/d/*` would make it dead); the long link stays

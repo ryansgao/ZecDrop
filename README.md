@@ -5,6 +5,8 @@ Send Zcash to anyone by link: in a private message, or posted on X so that only 
 **Testnet only.** https://zecdrop.ships.sh runs on Zcash testnet (TAZ, no value) and NEAR testnet. It is unaudited;
 do not use real money. Mainnet is switched off in the pages.
 
+**Trying it?** A step-by-step guide with test money: [`docs/TRY.md`](docs/TRY.md).
+
 A ZecDrop is a ZIP 324 payment link (the "gift card" format Zodl redeems): a small wallet whose key is the link. Sent by
 message, the link is the money. Posted to an X account, the key is sealed with identity-based encryption to that
 account's numeric X id, so only someone who signs in with X as that account can open it. The key for the seal comes from
@@ -142,5 +144,5 @@ results for every part: `STATUS.md`. Deploying the API host and the pages: `depl
 | `tests/` | Regtest chain tests (Zebra), live testnet checks and the daily smoke |
 
 Docs: `docs/FORMAT-v1.md` (the link and envelope formats every part shares), `docs/SHORT-LINKS.md`, `docs/KEEP.md`,
-`docs/NEAR.md` (the gate and the key network), `docs/design.html` (design), `docs/BACKLOG.md` (what is left),
+`docs/NEAR.md` (the gate and the key network), `docs/TRY.md` (a guide for trying it), `docs/design.html` (design), `docs/BACKLOG.md` (what is left),
 `STATUS.md` (what works, and how it was tested), `CLAUDE.md` (rules and current Zcash facts for coding agents).
