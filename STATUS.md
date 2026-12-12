@@ -1,24 +1,20 @@
-# Status (2026-12-13, branch `integrate-g2`; deployed: `b005ab2`)
+# Status (2026-12-12; deployed: `6627c0b`)
 
 ## Now
 
-**Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: `b005ab2` on the API host
-(rebuilt 2026-12-12 11:00Z) and the pages (Worker `35e662ea`); every page file the site serves matched that commit byte
-for byte (2026-12-12 ~11:10Z). Main has moved since (`135d3b2`: BACKLOG rows only; `d5fa602`: the keep and short-link
-failure text) and is not deployed.
+**Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: main `6627c0b` on the API host
+(rebuilt, Envoy front recreated 2026-12-12 12:47Z) and the pages (Worker `76d5803c`). It carries the G2 security review's
+fixes (BACKLOG G2, G2-S, G2-F: the light-wallet route passes on only gRPC headers, so no cookie or visitor address reaches
+the public server; bounded block streams with resume; per-attestation X id limits with a 24 a day cap; bounded pending
+sign-ins; the X lookup cap reserved before each call; https only with HSTS; a send link's recipient needs a tick;
+`devCardCli` dev-only; the gate's `new` is `#[private]` in code only, the live gate is not redeployed) and the G3 docs.
+The deploy rotated the session key (v2), so every earlier 30-day session ended once. Checked live after the deploy:
+http answers 301 to https, HSTS on every response, favicon 200, `/probe/` 404, a chain read with a cookie set carries
+none, no console error on /send, / and /kept, the daily check green 3 times.
 
-**This branch (`integrate-g2`, not deployed)** adds, on main `d5fa602`: the G2 security review's fixes (BACKLOG G2:
-the light-wallet route passes on only gRPC headers, so no cookie or visitor address reaches the public server; bounded
-block streams with resume; per-attestation X id limits with a 24 a day cap; bounded pending sign-ins; the X lookup cap
-reserved before each call; https only with HSTS; a send link's recipient needs a tick; `devCardCli` dev-only; the gate's
-`new` is `#[private]` in code only), the review of this branch's findings (BACKLOG G2-F (a)-(c), (j)-(n): per-address
-limits count an IPv6 /64 as one address, 100 pending X sign-ins per address with their own words when pushed out, the
-block-stream breaker 1,000, the send page's tip read without cookies), the G3 docs and a favicon (BACKLOG G3). Deploying it ends every 30-day session
-once (session key v2). How to deploy it: `deploy/README.md`, "Deploying the G2 fixes".
-
-Open: deploying this branch; the rest of the G2 follow-ups (BACKLOG G2-F (d)-(i), minor); the four before-mainnet items (BACKLOG, Deferred
-by rule); C4 (optional); the owner's items (A5 domain, B1 consent screenshot, D5 Zodl app, E1 bot account, E3 phone
-probe, which now needs another origin) and the hand-over.
+Open: the G2 follow-ups G2-F (d)-(i) (minor); the four before-mainnet items (BACKLOG, Deferred by rule); C4 (deferred,
+reason in BACKLOG); the owner's final review (A2 checked sender, B1 consent screen, B2 one-tap second card, B3 consent
+explainer, D4 keep with a real X sign-in, D5 Zodl app, E3 X's in-app viewer); A5 domain and E1 bot account wait on the owner.
 
 | Flow | Proven live on testnet, through the deployed site | Not yet live |
 |---|---|---|
