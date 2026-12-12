@@ -492,6 +492,9 @@ function showAmount(sum) {
   $(row).dataset.state = st.state;
   setText('amount-warn', st.warn);
   show('amount-warn', !!st.warn);
+  // Check again reads the chain once more: offered while the money is not all there to move yet, never once this page
+  // has sent it or the card is empty for good.
+  show('amount-recheck', !here.done && !here.sent.length && st.state !== 'ready' && st.state !== 'claimed');
   if (st.state === 'claimed' && !here.sent.length) {
     for (const id of ['zodl-head', 'get-zodl', 'zodl-steps', 'copy-gift', 'redeem-note', 'here-actions', 'send-form']) show(id, false);
     if (state.role === 'sender') setText('opened-as', `${$('opened-as').textContent.replace(/ Redeeming it takes the money back\.$/, '')} It was already claimed, so there is nothing left to take back.`);
@@ -509,18 +512,35 @@ async function checkAmount(stated, version, row = 'amount-note') {
     return;
   }
   here.amountRow = { row, stated };
+  await readAmount();
+}
+
+/**
+ * Reads the card's amount from the chain into the Amount row (here.amountRow). `finishedAfter` as for scanOnce: Check
+ * again passes the moment of the tap, so it never shows an older scan. A failed read offers Check again, except on a
+ * server on another Zcash network, where reading again cannot help.
+ */
+async function readAmount(finishedAfter = 0) {
+  const { row, stated } = here.amountRow;
   const says = stated ? `the link says ${stated} ZEC; ` : '';
+  show('amount-recheck', false);
   setText(row, `${says}checking the Zcash network…`);
   show(row, true);
   try {
     await scanOnce((p) => {
       const line = progressLine(p);
       if (line && !here.busy) setText(row, `${says}${line}`);
-    });
+    }, finishedAfter);
   } catch (e) {
     setText(row, `${says}${engineMessage(e, { amountRow: true })}`);
+    show('amount-recheck', !here.done && engineErrorKind(errorLine(e)) !== 'chain');
   }
 }
+
+$('amount-recheck').addEventListener('click', () => {
+  if (here.busy || here.done || !here.amountRow) return;
+  readAmount(Date.now()).catch(() => {});
+});
 
 const UA_PREFIX = { m: 'u1', t: 'utest1', r: 'uregtest1' };
 
@@ -548,7 +568,7 @@ function step(name, st) {
 }
 
 function hereButtons(on) {
-  for (const id of ['send-start', 'pass-start', 'send-go']) $(id).disabled = !on;
+  for (const id of ['send-start', 'pass-start', 'send-go', 'amount-recheck']) $(id).disabled = !on;
 }
 
 /** Engine errors arrive as "<kind>: <message>"; the page shows them in words with a next step (util.js). */
@@ -618,15 +638,13 @@ async function claimHere(kind, to) {
       // Two taps. The first makes the new card and shows its link; the money moves into it only once the link is saved
       // (Copy, Share or the tick), so it never sits in a card nobody has a copy of. The card is also kept in this
       // browser, so a retry, a reload or a closed tab finds the same card: if a broadcast got through, it is there.
+      // A card another tab of this browser made for this card meanwhile is the one to use: minting another here would
+      // overwrite the kept copy of a card money may already be moving into.
+      if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee);
       here.newCard ??= await here.engine.call('passOnCard', {});
       keepPassOn(here.newCard);
       showNewCard(here.newCard);
-      if (!$('new-saved').checked) {
-        hereButtons(true);
-        passOnGate();
-        setText('here-balance', `${holds} Will move ${moving} (after the ${fee}) once the new card's link is saved.`);
-        return;
-      }
+      if (!$('new-saved').checked) return passOnShown(holds, moving, fee);
       to = here.newCard.address;
       // Recorded before the broadcast, so a closed tab or a later failure knows the money may be in the new card.
       here.moveStarted = true;
@@ -688,6 +706,15 @@ async function claimHere(kind, to) {
   }
 }
 
+/** The new card is on screen, and the money not moving yet: the next tap moves it, once the new card's link is saved. */
+function passOnShown(holds, moving, fee) {
+  hereButtons(true);
+  passOnGate();
+  setText('here-balance', $('new-saved').checked
+    ? `${holds} Will move ${moving} (after the ${fee}) into the new card when you tap Move the money into the new card.`
+    : `${holds} Will move ${moving} (after the ${fee}) once the new card's link is saved.`);
+}
+
 /** Pass it on, once the new card is on screen: the button moves the money, and only after its link is saved. */
 function passOnGate() {
   $('pass-start').textContent = 'Move the money into the new card';
@@ -732,30 +759,52 @@ function forgetPassOn() {
 
 // Another tab of this browser started the move into the same new card (it writes the kept entry before its broadcast;
 // the storage event reaches only the other tabs): from then on this tab treats it as a move started earlier, so a
-// failure here never says to drop that card, and this tab's own writes keep the move on record.
+// failure here never says to drop that card, and this tab's own writes keep the move on record. A tab that has no new
+// card yet takes that one up and shows it, as on a reload, so it never makes a second card that would replace it.
 addEventListener('storage', (e) => {
-  if (e.key !== PASS_ON_KEY() || !here.newCard) return;
-  let kept = null;
-  try {
-    kept = JSON.parse(e.newValue || 'null');
-  } catch {
+  if (e.key !== PASS_ON_KEY()) return;
+  const kept = keptPassOn(e.newValue);
+  if (kept?.moveStarted !== true) return;
+  if (!here.newCard) {
+    if (!here.busy && !here.done && !$('opened').hidden && !$('here').hidden) adoptStoredPassOn();
     return;
   }
-  if (kept?.moveStarted === true && kept.link === here.newCard.link) {
+  if (kept.link === here.newCard.link) {
     here.moveStarted = true;
     here.movedEarlier = true;
   }
 });
 
-/** On opening a card this browser already started to pass on: show that new card again, with what is known. */
-function restorePassOn() {
+/** A kept pass-on entry (keepPassOn's JSON), checked, or null. */
+function keptPassOn(json) {
   let kept = null;
   try {
-    kept = JSON.parse(localStorage.getItem(PASS_ON_KEY()) || 'null');
+    kept = JSON.parse(json || 'null');
   } catch {
-    kept = null;
+    return null;
   }
-  if (!kept || typeof kept.link !== 'string' || !kept.link.startsWith('https://gift.zodl.com/#') || typeof kept.address !== 'string' || !kept.address) return;
+  if (!kept || typeof kept.link !== 'string' || !kept.link.startsWith('https://gift.zodl.com/#') || typeof kept.address !== 'string' || !kept.address) return null;
+  return kept;
+}
+
+/** The new card this browser keeps for this card, read now (another tab may have written it since this one opened). */
+function storedPassOn() {
+  try {
+    return keptPassOn(localStorage.getItem(PASS_ON_KEY()));
+  } catch {
+    return null;
+  }
+}
+
+/** On opening a card this browser already started to pass on: show that new card again, with what is known. */
+function restorePassOn() {
+  adoptStoredPassOn();
+}
+
+/** Takes up the new card kept in this browser for this card, if any, and shows it with what is known; true if it did. */
+function adoptStoredPassOn() {
+  const kept = storedPassOn();
+  if (!kept) return false;
   here.newCard = { link: kept.link, address: kept.address, amount: kept.amount };
   $('new-saved').checked = kept.saved === true;
   here.moveStarted = kept.moveStarted === true;
@@ -766,6 +815,7 @@ function restorePassOn() {
     : 'This browser made this new card earlier, to pass the card on, and did not start moving the money into it.');
   show('new-card-restored', true);
   passOnGate();
+  return true;
 }
 
 /** The sweep of this page (in here.sent) that a scan saw spend the card, with its height and confirmations, or null. */
@@ -784,7 +834,7 @@ function showSent(c, confirmed) {
   $('tx').dataset.txid = c.txid;
   setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, confirmed }));
   show('tx', true);
-  for (const id of ['here-error', 'here-progress', 'here-actions', 'send-form', 'new-saved-row']) show(id, false);
+  for (const id of ['here-error', 'here-progress', 'here-actions', 'send-form', 'new-saved-row', 'amount-recheck']) show(id, false);
   if (confirmed) {
     for (const n of ['scan', 'prove', 'send']) step(n, 'done');
     here.sent = [c];

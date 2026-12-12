@@ -309,8 +309,8 @@ export function cardChainState({
         state: 'behind',
         text: 'not visible yet: the Zcash network server this page uses is behind',
         warn: `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
-          "so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl below, or later tap Send to my " +
-          'Zcash address or Pass it on: each reads the network again.',
+          "so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl, or tap Check again in a few " +
+          'minutes: it reads the network again.',
       };
     }
     const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
@@ -319,7 +319,7 @@ export function cardChainState({
       text: 'nothing on the Zcash network yet',
       warn: `${stated ? `The link says ${stated} ZEC, but nothing` : 'Nothing'} has arrived on this card yet. ` +
         `If it was just sent, the money shows up within a block or two (about a minute) and can be moved about ${confirmMin} minutes after that: ` +
-        'keep this page open and try again then. If it stays empty, ask the sender: they may not have paid it yet.',
+        'keep this page open and tap Check again then. If it stays empty, ask the sender: they may not have paid it yet.',
     };
   }
   const wait = blocksToWait > 0 ? `in ${blocksWaitText(blocksToWait)}` : 'in a few minutes';
@@ -396,10 +396,11 @@ export function engineErrorKind(message) {
   return 'user';
 }
 
-// The claim-here lines sit below the Copy link for Zodl button; the Amount row and its warning above it (claim.html), and
-// nothing re-reads the amount by itself: the claim buttons do.
+// The claim-here lines sit below the Copy link for Zodl button; the Amount row and its warning above it, with Check again
+// (claim.html): nothing re-reads the amount by itself, and the way to read it again is Check again, never a button that
+// moves money.
 const NEXT_ZODL = 'Try again in a minute, or use Copy link for Zodl above.';
-const AMOUNT_NEXT = 'Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.';
+const AMOUNT_NEXT = 'Use Copy link for Zodl below, or tap Check again in a minute.';
 
 /** Why the network refused a transaction, in words: ' because …', or the server's own words without its code. */
 function refusalReason(m) {
@@ -863,12 +864,42 @@ export function fundingState(sum, wantZats, nowMs = Date.now()) {
   return out('seen', `Seen in a block: ${zatsToZec(bal)} ZEC on the card${more}, ${confText}. This page keeps checking.`, null);
 }
 
-/** The line under the funding status when a check of the card failed (engine error message); the page retries. */
+/**
+ * The send page's "Fund it" paragraph for a funding watch state (fundingState), or null to keep the page's own ask (send
+ * the face value plus the fee reserve): what is true now, so nobody pays a card twice or pays the full amount again.
+ */
+export function fundStepText(state, requestZats = null) {
+  switch (state) {
+    case 'short':
+      return `Send the missing ${zatsToZec(BigInt(requestZats))} ZEC to the card's address: the code and the request below ` +
+        'now ask for it. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.';
+    case 'seen':
+      return 'The payment is in a block: nothing more to send. This page says below when it has the confirmations a claim needs.';
+    case 'funded':
+      return 'The card is funded: nothing more to send.';
+    case 'claimed':
+      return "Nothing more to send: this card's money has already moved out.";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Whether a failed check of the card ends the funding watch: a server on another Zcash network ('chain') stays there, so
+ * checking again would only repeat the same failure.
+ */
+export function fundingCheckStops(message) {
+  return engineErrorKind(message) === 'chain';
+}
+
+/** The line under the funding status when a check of the card failed (engine error message), with what happens next. */
 export function fundingCheckErrorText(message) {
-  const kind = engineErrorKind(message);
-  const why = kind === 'busy' ? "this site's connection to it is busy"
-    : kind === 'chain' ? 'the server this site uses is on a different Zcash network'
-    : 'the server did not answer';
+  if (fundingCheckStops(message)) {
+    return 'Could not check the Zcash network: the server this site uses is on a different Zcash network, so this page ' +
+      'stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed, ' +
+      'and the claim page reads what is on the card when it is opened.';
+  }
+  const why = engineErrorKind(message) === 'busy' ? "this site's connection to it is busy" : 'the server did not answer';
   return `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`;
 }
 

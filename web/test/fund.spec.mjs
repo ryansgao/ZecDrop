@@ -234,3 +234,78 @@ test('a card on a network the site does not serve is not watched; a new card rep
   expect(calls.length).toBe(n); // the first card's watch stopped with it
   expect(calls.every((c) => c.link === first.link)).toBe(true);
 });
+
+test('the "Fund it" step says what is true: the ask, then the missing amount, then nothing more to send; Copy card address only while it asks (F10)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await chainConfig(page, { confirmPollMs: 60_000 }); // one scan per visit to the front
+  await stubScans(page, [
+    scan(),
+    scan({ balanceZats: 5_000_000, spendableZats: 5_000_000, notes: 1, spendableNotes: 1 }),
+    scan({ balanceZats: 5_010_000, pendingZats: 10_000, spendableZats: 5_000_000, notes: 2, spendableNotes: 1, blocksToWait: 9 }),
+    scan({ balanceZats: 5_010_000, spendableZats: 5_010_000, notes: 2, spendableNotes: 2 }),
+  ]);
+  await makeBearer(page);
+  const status = page.locator('#fund-status');
+  const ask = page.locator('#bearer-result .fund-ask');
+  const done = page.locator('#bearer-result .fund-done');
+  const copy = page.locator('#copy-bearer-address');
+  const front = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(status).toHaveAttribute('data-state', 'waiting');
+  await expect(ask).toBeVisible();
+  await expect(ask).toHaveText(/^Send 0\.0501 ZEC \(the amount plus a 0\.0001 ZEC fee reserve\)/);
+  await expect(done).toBeHidden();
+  await expect(copy).toBeVisible();
+  await front();
+  await expect(status).toHaveAttribute('data-state', 'short');
+  await expect(ask).toBeHidden();
+  await expect(done).toHaveText(/^Send the missing 0\.0001 ZEC to the card's address: the code and the request below now ask for it\./);
+  await expect(copy).toBeVisible();
+  await front();
+  await expect(status).toHaveAttribute('data-state', 'seen');
+  await expect(done).toHaveText('The payment is in a block: nothing more to send. This page says below when it has the confirmations a claim needs.');
+  await expect(copy).toBeHidden();
+  await expect(page.locator('#bearer-address')).toBeVisible(); // still shown, for the record
+  await front();
+  await expect(status).toHaveAttribute('data-state', 'funded');
+  await expect(done).toHaveText('The card is funded: nothing more to send.');
+  await expect(copy).toBeHidden();
+  // A new card starts with the ask again (a regtest card on this testnet site: not watched, so it stays that way).
+  await page.locator('details:has(#network) summary').click();
+  await page.locator('#network').selectOption('r');
+  await page.locator('#make').click();
+  await expect(status).toHaveAttribute('data-state', 'off');
+  await expect(ask).toBeVisible();
+  await expect(done).toBeHidden();
+  await expect(copy).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test('a card already claimed under the sealed result: nothing more to send, no Copy card address (F10)', async ({ page }) => {
+  await chainConfig(page);
+  await stubScans(page, [scan({ spentZats: 5_010_000, lastSpentHeight: TIP - 1, spentBy: [{ txid: 'ff'.repeat(32), height: TIP - 1 }] })]);
+  await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#make').click();
+  await page.locator('#result[data-ready="1"]:visible, #form-error:visible').first().waitFor({ timeout: 30_000 });
+  await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'claimed');
+  await expect(page.locator('#result .fund-ask')).toBeHidden();
+  await expect(page.locator('#result .fund-done')).toHaveText("Nothing more to send: this card's money has already moved out.");
+  await expect(page.locator('#copy-address')).toBeHidden();
+});
+
+test('a server on another Zcash network: the watch stops at once and says what to do, instead of retrying forever (F10)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await chainConfig(page); // a 40 ms poll: a watch that kept going would scan many times below
+  await stubScans(page, [{ error: 'chain: the server is on `main`, the card is for `test`' }, scan()]);
+  await makeBearer(page);
+  const status = page.locator('#fund-status');
+  await expect(status).toHaveAttribute('data-state', 'stopped');
+  await expect(status).toHaveText(/^Could not check the Zcash network: the server this site uses is on a different Zcash network, so this page stopped checking for the payment\./);
+  await expect(status).not.toContainText('tries again');
+  await expect(page.locator('#fund-check-error')).toBeHidden();
+  await expect(page.locator('#fund-request')).toBeVisible(); // the card still needs paying
+  await page.waitForTimeout(300);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForTimeout(100);
+  expect((await page.evaluate(() => window.__engineCalls)).length).toBe(1);
+  expect(problems).toEqual([]);
+});

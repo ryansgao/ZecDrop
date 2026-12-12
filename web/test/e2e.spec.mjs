@@ -1410,7 +1410,7 @@ test('money not confirmed yet, or not there yet: the page says to keep it open a
   await expect(page.locator('#here-actions')).toBeVisible();
   await page.locator('#pass-start').click();
   await expect(page.locator('#here-error')).toContainText('Nothing has arrived on this card yet.');
-  await expect(page.locator('#here-error')).toContainText('keep this page open and try again then.');
+  await expect(page.locator('#here-error')).toContainText('keep this page open and tap Check again then.');
   expect(problems).toEqual([]);
 });
 
@@ -1464,7 +1464,7 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   // The amount check right after opening reads the chain (this run's claimed server answers 502); wait for it first.
   await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network');
   // F3: in words, with a next step; no raw gRPC text.
-  await expect(page.locator('#opened-amount')).toContainText('Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.');
+  await expect(page.locator('#opened-amount')).toContainText('Use Copy link for Zodl below, or tap Check again in a minute.');
   await expect(page.locator('#opened-amount')).not.toContainText('code:');
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill('tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd');
@@ -2123,6 +2123,95 @@ test('two tabs on one card: a move into the new card started in the other tab is
   expect(problems).toEqual([]);
 });
 
+test('two tabs on one card: a tab with no new card yet takes up the card the other tab starts moving money into, and never makes a second one (F10)', async ({ context, baseURL }) => {
+  // Tab B opens the card first: no new card anywhere yet.
+  const b = await context.newPage();
+  const problems = guard(b, baseURL);
+  await claimConfig(b);
+  const OTHER = { ...NEW_CARD, link: `https://gift.zodl.com/#${bearerFragment('t', 4, '0.2499')}`, address: 'utest1othercard' };
+  await stubEngine(b, { scan: [{ result: summary() }], passOnCard: [{ result: OTHER }], sweep: [sweepAnswer(TX_B, { error: SPEND_CONFLICT })] });
+  await openStubbedCard(b, 52);
+  await expect(b.locator('#new-card')).toBeHidden();
+  // Tab A opens it too, makes the new card and starts moving the money into it (its proof is still running).
+  const a = await context.newPage();
+  await claimConfig(a);
+  await stubEngine(a, { scan: [{ result: summary() }], passOnCard: [{ result: NEW_CARD }], sweep: [{ hang: true }] });
+  await openStubbedCard(a, 52);
+  await passOnAndMove(a);
+  // B learns it from the storage event: it shows A's card and that a move into it started, as a reload would.
+  await expect(b.locator('#new-card')).toBeVisible();
+  await expect(b.locator('#new-link')).toHaveValue(NEW_CARD.link);
+  await expect(b.locator('#new-card-restored')).toContainText('started moving the money into it');
+  // Moving from B meets A's transaction: the advice is to keep that card's link, and no other card was made.
+  await b.locator('#pass-start').click();
+  await expect(b.locator('#here-error')).toContainText('keep its link');
+  await expect(b.locator('#here-error')).not.toContainText('do not send its link');
+  expect((await b.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'passOnCard')).toEqual([]);
+  const kept = await b.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('zecdrop-pass-on:')).map(([, v]) => JSON.parse(v)));
+  expect(kept.map((k) => [k.link, k.moveStarted])).toEqual([[NEW_CARD.link, true]]);
+  expect(problems).toEqual([]);
+});
+
+test('two tabs on one card: Pass it on takes up the new card the other tab made since this one opened, instead of minting another over it (F10)', async ({ context, baseURL }) => {
+  const b = await context.newPage();
+  const problems = guard(b, baseURL);
+  await claimConfig(b);
+  await stubEngine(b, { scan: [{ result: summary() }], passOnCard: [{ result: { ...NEW_CARD, link: `https://gift.zodl.com/#${bearerFragment('t', 4, '0.2499')}` } }] });
+  await openStubbedCard(b, 53);
+  const a = await context.newPage();
+  await claimConfig(a);
+  await stubEngine(a, { scan: [{ result: summary() }], passOnCard: [{ result: NEW_CARD }] });
+  await openStubbedCard(a, 53);
+  await a.locator('#pass-start').click();
+  await expect(a.locator('#new-card')).toBeVisible();
+  // No move started, so no storage event reached B; its tap reads what this browser keeps before making a card.
+  await b.locator('#pass-start').click();
+  await expect(b.locator('#new-link')).toHaveValue(NEW_CARD.link);
+  await expect(b.locator('#new-card-restored')).toContainText('did not start moving the money into it');
+  await expect(b.locator('#pass-start')).toHaveText('Move the money into the new card');
+  await expect(b.locator('#pass-start')).toBeDisabled(); // its link is not saved yet
+  expect((await b.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'passOnCard')).toEqual([]);
+  const links = await b.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('zecdrop-pass-on:')).map(([, v]) => JSON.parse(v).link));
+  expect(links).toEqual([NEW_CARD.link]);
+  expect(problems).toEqual([]);
+});
+
+test('Check again re-reads the chain from the Amount row: a failed read, then a server behind, then the money; no claim button is needed for it (F10)', async ({ page, browser, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  const behind = summary({ balanceZats: 0, spendableZats: 0, notes: 0, spendableNotes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null,
+    tipTime: Math.floor(Date.now() / 1000) - 40 * 60 });
+  await stubEngine(page, { scan: [{ error: 'server: GetBlockRange: the Zcash network server is not answering' }, { result: behind }, { result: summary() }] });
+  await page.goto(`/c#${bearerFragment('t', 51)}`);
+  const row = page.locator('#opened-amount');
+  const again = page.locator('#amount-recheck');
+  await expect(row).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Use Copy link for Zodl below, or tap Check again in a minute.');
+  await expect(again).toBeVisible();
+  await again.click();
+  await expect(row).toHaveText('not visible yet: the Zcash network server this page uses is behind');
+  await expect(page.locator('#amount-warn')).toContainText('Use Copy link for Zodl, or tap Check again in a few minutes: it reads the network again.');
+  await expect(page.locator('#amount-warn')).not.toContainText('Pass it on');
+  await expect(again).toBeVisible();
+  await again.click();
+  await expect(row).toHaveText('0.2501 ZEC on the Zcash network');
+  await expect(again).toBeHidden(); // all of it can be moved: nothing to wait for
+  await expect(page.locator('#amount-warn')).toBeHidden();
+  const ops = (await page.evaluate(() => window.__engineCalls)).map((c) => c.op);
+  expect(ops.filter((o) => o === 'scan')).toHaveLength(3);
+  expect(ops).not.toContain('sweep');
+  expect(ops).not.toContain('passOnCard');
+  expect(problems).toEqual([]);
+
+  // A server on another Zcash network: reading again cannot help, so no Check again.
+  const p2 = await browser.newPage();
+  await claimConfig(p2);
+  await stubEngine(p2, { scan: [{ error: 'chain: the server is on `main`, the card is for `test`' }] });
+  await p2.goto(`/c#${bearerFragment('t', 54)}`);
+  await expect(p2.locator('#opened-amount')).toContainText('on a different Zcash network');
+  await expect(p2.locator('#amount-recheck')).toBeHidden();
+  await p2.close();
+});
+
 test('a new card kept from an earlier visit, with a move into it started then: a conflict or a claimed card never hides it or says not to send its link', async ({ context, baseURL }) => {
   // Visit 1: the move's broadcast answer is lost, then the tab is closed.
   const first = await context.newPage();
@@ -2179,7 +2268,7 @@ test('a light-wallet server that never answers: the amount check and a claim fai
   await claimConfig(page, { engineDeadlines: { scanStallMs: 400, statusMs: 400, sendStallMs: 400 } });
   await stubEngine(page, { scan: [{ hang: true }] });
   await page.goto(`/c#${bearerFragment('t', 17)}`);
-  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.');
+  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Use Copy link for Zodl below, or tap Check again in a minute.');
   await page.locator('#pass-start').click();
   await expect(page.locator('#here-error')).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
   await expect(page.locator('#step-scan')).toHaveAttribute('data-state', 'failed');
@@ -2208,7 +2297,7 @@ test('money on the card but not (all) confirmed: the Amount row says when, and a
   await openStubbedCard(p2, 19);
   await expect(p2.locator('#opened-amount')).toHaveText('nothing on the Zcash network yet');
   await expect(p2.locator('#amount-warn')).toContainText('nothing has arrived on this card yet');
-  await expect(p2.locator('#amount-warn')).toContainText('keep this page open and try again then');
+  await expect(p2.locator('#amount-warn')).toContainText('keep this page open and tap Check again then');
   await expect(p2.locator('#amount-warn')).not.toContainText('already claimed');
   await expect(p2.locator('#copy-gift')).toBeVisible();
   await expect(p2.locator('#pass-start')).toBeEnabled();

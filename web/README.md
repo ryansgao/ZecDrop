@@ -134,8 +134,15 @@ exactly in `package.json` with its hash in `package-lock.json`; `npm run build` 
 (`node_modules/qr/index.js`, self-contained, no imports) to `/lib/qr.js`, so it is served from our origin under
 `script-src 'self'`. It is not audited (its README says "auditable"; no QR encoder we found has an audit). Chosen
 because it is from the same maintainer as the audited `@noble`/`@scure` libraries the seal already uses, is maintained,
-cross-tests against python-qrcode, and on this page it only ever sees the public request (address + amount), never a
-key. The page asks it for the module matrix only and draws one SVG path itself (no markup from the library, no
+and cross-tests against python-qrcode. ~~On this page it only ever sees the public request (address + amount), never a
+key~~ (false, corrected 2026-12-12, BACKLOG F10): it is imported into the send page itself, the same JavaScript realm as
+the card it was just made for, so it could read that card's link (the money) like any of our own scripts. It is
+handed only the request text, but it is trusted as our own code is, on these grounds: the exact version pin in
+`package.json`, the lock file's sha512 hash of the package (`npm ci` refuses any other bytes), the build copying that
+one file byte for byte and serving it from our origin, and a file that reaches nothing outside itself: no imports and
+no network, storage, page, worker or code-from-text API (the static build unit test checks all of these; a version
+bump is a reviewed change). Rendering it in a Web Worker instead would keep it away from the card. The page asks it
+for the module matrix only and draws one SVG path itself (no markup from the library, no
 `data:` image, which `img-src 'self'` would refuse). Tests decode the drawn code back from pixels (unit: our path
 data rasterised; e2e: the page's SVG rendered by Chromium; regtest step 8: paid by a wallet library from the decoded
 text).

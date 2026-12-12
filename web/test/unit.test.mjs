@@ -13,7 +13,7 @@ import {
   blocksWaitText, cardChainState, engineErrorKind, engineErrorText, raceNoteText, sentText, serverBehind, sweepDroppedText,
   sweepExpiredText, sweepFailureText, sweepRefusalText, watchLineText, SEALED_STAY,
   sendSignInErrorText, senderScopeText, shownHandle, dropId, shortLinkFailText, keepDaysOf, postFirstText, shortLinkNote,
-  FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingState, paymentRequest, qrPathData,
+  FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData,
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
@@ -85,6 +85,16 @@ test('static build has every page asset, the CSP and the routes', async () => {
   assert.equal(qr, readFileSync(`${web}node_modules/qr/index.js`, 'utf8'));
   assert.ok(!/^\s*import\s/m.test(qr) && !/\bimport\(/.test(qr), 'qr.js has no imports');
   assert.equal(JSON.parse(readFileSync(`${web}package.json`, 'utf8')).devDependencies.qr, '0.7.2'); // exact pin
+  // F10: it runs in the send page's own realm, beside the card it draws a request for, so it is trusted as our code is:
+  // the exact pin, the lock file's hash of the package, served from our origin, and a file that reaches nothing outside
+  // itself (no network, storage, page, worker or code-from-text API).
+  const lock = JSON.parse(readFileSync(`${web}package-lock.json`, 'utf8')).packages['node_modules/qr'];
+  assert.equal(lock.version, '0.7.2');
+  assert.match(lock.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+  const qrCode = qr.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^(\s*|.*?[;{}),]\s*)\/\/.*$/gm, '$1'); // without comments
+  for (const api of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'sendBeacon', 'importScripts', 'Worker', 'localStorage',
+    'sessionStorage', 'indexedDB', 'document', 'window', 'location', 'navigator', 'globalThis', 'self', 'postMessage', 'eval', 'Function'])
+    assert.doesNotMatch(qrCode, new RegExp(`\\b${api}\\b`), `qr.js uses ${api}`);
   assert.match(readFileSync(`${web}dist/js/dev-flag.js`, 'utf8'), /^export const DEV_SERVER = false;$/m); // no override in a deploy
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /script-src 'self' 'wasm-unsafe-eval'/);
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /Cache-Control: no-transform/);
@@ -596,12 +606,12 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   const unfunded = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: FRESH, minConfirmations: 10 }, NOW);
   assert.equal(unfunded.state, 'unfunded');
   assert.equal(unfunded.text, 'nothing on the Zcash network yet');
-  assert.match(unfunded.warn, /^The link says 0\.05 ZEC, but nothing has arrived on this card yet\. If it was just sent, the money shows up within a block or two \(about a minute\) and can be moved about 5 minutes after that: keep this page open and try again then\./);
+  assert.match(unfunded.warn, /^The link says 0\.05 ZEC, but nothing has arrived on this card yet\. If it was just sent, the money shows up within a block or two \(about a minute\) and can be moved about 5 minutes after that: keep this page open and tap Check again then\./);
   assert.doesNotMatch(unfunded.warn, /already claimed/);
   // A server whose newest block is old, or that is below the card's birthday, cannot see the money: not "empty".
   const stale = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 40 * 60 }, NOW);
   assert.equal(stale.state, 'behind');
-  assert.equal(stale.warn, "The Zcash network server this page uses is behind (its newest block is about 40 minutes old), so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl below, or later tap Send to my Zcash address or Pass it on: each reads the network again.");
+  assert.equal(stale.warn, "The Zcash network server this page uses is behind (its newest block is about 40 minutes old), so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl, or tap Check again in a few minutes: it reads the network again.");
   const ahead = cardChainState({ balanceZats: 0, spendableZats: 0, tip: 100, birthday: 120, tipTime: null }, NOW);
   assert.equal(ahead.state, 'behind');
   assert.match(ahead.warn, /^The Zcash network server this page uses is behind, so it cannot see/);
@@ -638,6 +648,9 @@ test('sweep refusals: empty, nothing confirmed, part confirmed (no partial sweep
 // Engine error strings as the WASM gives them (packages/engine wasm.rs server(): "<method>: <tonic status>").
 const DOWN_502 = "server: GetLatestBlock: code: 'Unknown error', message: \"invalid content type: application/json\", source: InvalidContentType(\"application/json\")";
 const DOWN_REFUSED = "server: GetLatestBlock: code: 'Unknown error', message: \"JS API error: TypeError: fetch failed\"";
+/** The Amount row's warning for an empty card that is `behind` (an old server tip) or `unfunded`. */
+const stateWarn = (kind) => cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990,
+  tipTime: kind === 'behind' ? Date.now() / 1000 - 40 * 60 : Date.now() / 1000 - 20 }).warn;
 const DOWN_ENVOY = "server: GetLatestBlock: code: 'The service is currently unavailable', message: \"upstream connect error\"";
 const RATE_LIMITED = "server: GetLatestBlock: code: 'The service is currently unavailable', message: \"local_rate_limited\"";
 const TRUNCATED = 'scan: server stopped at block 120, tip is 160';
@@ -652,7 +665,16 @@ test('engine errors in words: no raw gRPC text, "nothing moved" only when true, 
     const t = engineErrorText(m);
     assert.equal(t, 'Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
     const row = engineErrorText(m, { amountRow: true });
-    assert.equal(row, 'could not read the Zcash network just now. Use Copy link for Zodl below, or in a minute tap Send to my Zcash address or Pass it on: each reads the network again.');
+    assert.equal(row, 'could not read the Zcash network just now. Use Copy link for Zodl below, or tap Check again in a minute.');
+  }
+  // F10: the way to read the network again is Check again, never a button that moves money.
+  for (const m of [DOWN_502, RATE_LIMITED]) {
+    assert.match(engineErrorText(m, { amountRow: true }), /tap Check again in a minute\.$/, m);
+    assert.doesNotMatch(engineErrorText(m, { amountRow: true }), /Send to my|Pass it on/, m);
+  }
+  for (const w of [stateWarn('behind'), stateWarn('unfunded')]) {
+    assert.match(w, /tap Check again/);
+    assert.doesNotMatch(w, /Send to my|Pass it on/);
   }
   // The Amount row and its warning sit above the Copy link for Zodl button (claim.html), the claim-here lines below it.
   for (const m of [DOWN_502, RATE_LIMITED, 'chain: wrong network']) {
@@ -1243,10 +1265,30 @@ test('funding: a failed check says so in words and that the page retries; never 
   for (const [m, why] of [
     ["server: GetBlockRange: the Zcash network server is not answering", 'the server did not answer'],
     ['server: local_rate_limited', "this site's connection to it is busy"],
-    ['chain: the server is on `main`, the card is for `test`', 'the server this site uses is on a different Zcash network'],
     ['scan: boom', 'the server did not answer'],
   ]) {
+    assert.equal(fundingCheckStops(m), false, m);
     const t = fundingCheckErrorText(m);
     assert.equal(t, `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`, m);
+  }
+});
+
+test('F10: a funding check against a server on another Zcash network stops the watch and gives a next step, never "tries again by itself"', () => {
+  const m = 'chain: the server is on `main`, the card is for `test`';
+  assert.equal(fundingCheckStops(m), true);
+  assert.equal(fundingCheckErrorText(m), 'Could not check the Zcash network: the server this site uses is on a different Zcash network, so this ' +
+    'page stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed, and ' +
+    'the claim page reads what is on the card when it is opened.');
+  assert.doesNotMatch(fundingCheckErrorText(m), /just now|tries again/);
+  assert.equal(fundingCheckStops('server: local_rate_limited'), false);
+});
+
+test('F10: the send page\'s "Fund it" step says what is true per watch state: the ask, the missing amount, or nothing more to send', () => {
+  for (const st of ['waiting', 'behind', 'off', 'stopped', undefined]) assert.equal(fundStepText(st, 5_010_000n), null, String(st));
+  assert.equal(fundStepText('short', 10_000n), "Send the missing 0.0001 ZEC to the card's address: the code and the request below now ask " +
+    'for it. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.');
+  for (const st of ['seen', 'funded', 'claimed']) {
+    assert.match(fundStepText(st, null), /nothing more to send/i, st);
+    assert.doesNotMatch(fundStepText(st, null), /\bSend \d|scan the code/i, st);
   }
 });

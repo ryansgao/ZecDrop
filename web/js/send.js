@@ -13,7 +13,7 @@ import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
   accountName, aboveDust, dropId, shortLinkFailText, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
   keepDaysOf, normHandle, normXId, parseSendFragment, postFirstText, reclaimNeedsConfirm, replyText, sendModeFor, shortLinkNote, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
-  FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingState, paymentRequest, qrPathData, zatsToZec, zecToZats,
+  FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
@@ -606,6 +606,23 @@ function setFundStatus(state, text) {
   setText('fund-status', text);
 }
 
+/**
+ * The "Fund it" step of the shown result says what is true for watch state `st` (null: nothing seen yet): the ask for
+ * face value + fee reserve, the missing amount, or that nothing more is needed; Copy card address only while the card
+ * still asks for money.
+ */
+function setFundStep(st) {
+  const section = $('fund-pay').closest('section');
+  const text = st ? fundStepText(st.state, st.requestZats) : null;
+  for (const el of section.querySelectorAll('.fund-ask')) el.hidden = text !== null;
+  for (const el of section.querySelectorAll('.fund-done')) {
+    el.textContent = text ?? '';
+    el.hidden = text === null;
+  }
+  const asking = !st || st.requestZats !== null;
+  for (const id of ['copy-address', 'copy-bearer-address']) show(id, asking);
+}
+
 /** After a card is made: the request (face value + fee reserve) in the shown result, then watch the chain for it. */
 function startFunding(section, card, { amount, network }) {
   stopFunding();
@@ -616,6 +633,7 @@ function startFunding(section, card, { amount, network }) {
   show('fund-warn', false);
   show('fund-check-error', false);
   show('fund-pay', true);
+  setFundStep(null);
   showRequest(want);
   // Only the network the site's light-wallet server is on can be watched (a regtest card on a testnet site cannot).
   if (config.lightwalletd === false || network === 'm' || network !== (config.network || 't')) {
@@ -636,13 +654,23 @@ function startFunding(section, card, { amount, network }) {
       if (gen !== funding.gen) return;
       st = fundingState(sum, want);
       setFundStatus(st.state, st.text);
+      setFundStep(st);
       setText('fund-warn', st.warn);
       show('fund-warn', !!st.warn);
       show('fund-check-error', false);
       showRequest(st.requestZats);
     } catch (e) {
       if (gen !== funding.gen) return;
-      setText('fund-check-error', fundingCheckErrorText(errorLine(e)));
+      const line = errorLine(e);
+      // A server on another Zcash network stays there: the watch ends, and the status line says so with a next step.
+      if (fundingCheckStops(line)) {
+        setFundStatus('stopped', fundingCheckErrorText(line));
+        show('fund-check-error', false);
+        funding.engine?.terminate();
+        funding.engine = null;
+        return;
+      }
+      setText('fund-check-error', fundingCheckErrorText(line));
       show('fund-check-error', true);
     }
     if (st?.done) {
