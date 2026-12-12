@@ -14,17 +14,21 @@ path = "src/main.rs"
 # The card module under test (key derivation, link parsing, card address). Read only.
 zcard = { path = "../../../packages/card", default-features = false }
 
-# Upstream librustzcash, exact pins. 2026-12-04: latest stable on crates.io, and the same
-# set Zebra 7.2.0's Cargo.lock and ZODL's SDK resolve (zcash_client_backend 0.25.0 was
-# released 2026-10-21 and knows the Ironwood pool).
-zcash_client_backend = { version = "=0.25.0", features = ["lightwalletd-tonic", "lightwalletd-tonic-transport", "orchard", "sync"] }
-zcash_client_sqlite = { version = "=0.23.0", features = ["orchard"] }
-zcash_primitives = { version = "=0.31.1" }
-zcash_proofs = { version = "=0.31.0", features = ["bundled-prover"] }
-zcash_keys = { version = "=0.17.0", features = ["orchard"] }
-zcash_protocol = { version = "=0.11.0", features = ["local-consensus"] }
-zcash_address = "=0.14.0"
-zip321 = "=0.10.0"
+# Upstream librustzcash, pinned to one exact git revision, the same as packages/engine and
+# packages/card: librustzcash main 6a663d8a7 (2026-12-11), the first code with NU8 (ZIP 280,
+# consensus branch 0x42E13092). zcash_client_backend and zcash_client_sqlite have no release
+# against zcash_protocol 0.12 (the first with NU8), so every librustzcash crate comes from this
+# revision (mixing sources gives two zcash_protocol copies). Back to exact crates.io pins once
+# zcash_client_backend 0.26 / zcash_client_sqlite 0.24 are published. The revision still runs
+# against Zebra 7.2.0 (NU7) and against Zebra 8.0.0-rc.1 with NU8 (run.sh, NU8=1).
+zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996", features = ["lightwalletd-tonic", "lightwalletd-tonic-transport", "orchard", "sync"] }
+zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996", features = ["orchard"] }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996" }
+zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996", features = ["bundled-prover"] }
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996", features = ["orchard"] }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996", features = ["local-consensus"] }
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996" }
+zip321 = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996" }
 zip32 = "=0.3.0"
 
 tonic = { version = "0.14", features = ["transport"] }
@@ -36,5 +40,5 @@ ureq = { version = "2", default-features = false, features = ["json"] }
 serde_json = "1"
 hex = "0.4"
 anyhow = "1"
-# Same major as zcash_client_sqlite 0.23.0 (names the WalletDb connection type).
+# Same major as zcash_client_sqlite at the revision above (names the WalletDb connection type).
 rusqlite = "0.37"

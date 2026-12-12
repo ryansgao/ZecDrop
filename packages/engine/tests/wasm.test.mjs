@@ -93,15 +93,42 @@ test('scanCard over gRPC-web: refuses a server on another chain, and one on a di
   } finally {
     mainnet.close();
   }
-  // Regtest chain name, but NU6.3's branch id (37a5165b) where the engine expects NU7 (77190ad9).
+  // Regtest chain name, but NU6.3's branch id (37a5165b): regtest follows a node on NU7 (77190ad9) or
+  // NU8 (42e13092), and refuses anything older, naming the newest branch it knows.
   const oldBranch = await fakeServer({
     GetLatestBlock: grpcWebReply(fieldVarint(1, 150)),
     GetLightdInfo: grpcWebReply([...fieldString(4, 'test'), ...fieldString(6, '37a5165b')]),
   });
   try {
-    await assert.rejects(scanCard(regtestCard.link, oldBranch.url, null), /chain: server consensus branch 37a5165b != ours 77190ad9/);
+    await assert.rejects(scanCard(regtestCard.link, oldBranch.url, null), /chain: server consensus branch 37a5165b != ours 42e13092 at height 151/);
   } finally {
     oldBranch.close();
+  }
+});
+
+test('scanCard: a testnet server on NU8 (branch 42e13092, ZIP 280) is accepted past testnet activation 4,726,000; one still on NU7 is refused', async () => {
+  // Born after the tip, so the scan stops after the server check (no tree-state or block requests).
+  const testnetCard = makeCard(SECRET, 't', 4_800_000, '0.5', null);
+  const tip = 4_735_531; // the live server's tip on 2026-12-12
+  const nu8 = await fakeServer({
+    GetLatestBlock: grpcWebReply(fieldVarint(1, tip)),
+    GetLightdInfo: grpcWebReply([...fieldString(4, 'test'), ...fieldString(6, '42e13092')]),
+  });
+  try {
+    const w = await scanCard(testnetCard.link, nu8.url, null);
+    assert.equal(w.summary(10).tip, tip);
+    w.free();
+  } finally {
+    nu8.close();
+  }
+  const nu7 = await fakeServer({
+    GetLatestBlock: grpcWebReply(fieldVarint(1, tip)),
+    GetLightdInfo: grpcWebReply([...fieldString(4, 'test'), ...fieldString(6, '77190ad9')]),
+  });
+  try {
+    await assert.rejects(scanCard(testnetCard.link, nu7.url, null), /chain: server consensus branch 77190ad9 != ours 42e13092 at height 4735532/);
+  } finally {
+    nu7.close();
   }
 });
 

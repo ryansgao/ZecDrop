@@ -1,0 +1,40 @@
+# Zebra 8 regtest node with NU8 for the sealed-card chain test: `NU8=1 tests/regtest/run.sh`
+# (zfnd/zebra:8.0.0-rc.1; Zebra 7.2.0 refuses the NU8 key). Same as zebrad.toml plus NU8 at 8,
+# so the cards are funded and claimed under consensus branch 0x42E13092 (ZIP 280).
+# Regtest skips proof of work; blocks are mined on demand with the `generate` /
+# `generatetoaddress` RPCs (getblocktemplate + submitblock inside zebrad).
+# Every upgrade up to NU8 activates at a low height, one per block, so a chain of
+# a few hundred blocks crosses NU5, NU6.x, NU6.3 (Ironwood), NU7 and NU8.
+
+[network]
+network = "Regtest"
+listen_addr = "0.0.0.0:18233"
+cache_dir = false
+
+[network.testnet_parameters.activation_heights]
+# Height 0 is Genesis; configured heights must be >= 1.
+Canopy = 1
+NU5 = 2
+NU6 = 3
+"NU6.1" = 4
+"NU6.2" = 5
+"NU6.3" = 6
+NU7 = 7
+# Must equal NU8_HEIGHT in harness/src/main.rs (its unit test reads this file).
+NU8 = 8
+
+[state]
+ephemeral = true
+
+[rpc]
+listen_addr = "0.0.0.0:18232"
+enable_cookie_auth = false
+# Zebra's built-in lightwalletd-compatible gRPC server (CompactTxStreamer), used by
+# the light-wallet harness instead of a separate lightwalletd/Zaino.
+lightwalletd_listen_addr = "0.0.0.0:9067"
+
+[mining]
+# Set per call with generatetoaddress; this default only matters for `generate`.
+
+[tracing]
+filter = "info"

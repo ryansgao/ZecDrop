@@ -76,9 +76,16 @@ use zcash_protocol::{
 };
 use zip321::{Payment, TransactionRequest};
 
-/// Must match `[network.testnet_parameters.activation_heights]` in tests/regtest/zebrad.toml:
+/// Must match `[network.testnet_parameters.activation_heights]` in the node's config:
 /// a wallet that disagrees with the node builds transactions with the wrong branch id.
+/// `tests/regtest/zebrad.toml` (Zebra 7.2.0) stops at NU7; `zebrad-nu8.toml` (Zebra 8, `run.sh`
+/// with `NU8=1`, which sets `ZCARD_REGTEST_NU8=8` here) adds NU8.
 fn params() -> LocalNetwork {
+    let nu8 = std::env::var("ZCARD_REGTEST_NU8").ok().filter(|v| !v.is_empty());
+    params_with(nu8.map(|v| v.parse().expect("ZCARD_REGTEST_NU8 is a height")))
+}
+
+fn params_with(nu8: Option<u32>) -> LocalNetwork {
     let h = |n| Some(BlockHeight::from_u32(n));
     LocalNetwork {
         overwinter: h(1),
@@ -92,7 +99,21 @@ fn params() -> LocalNetwork {
         nu6_2: h(5),
         nu6_3: h(6),
         nu7: h(7),
+        nu8: nu8.map(BlockHeight::from_u32),
     }
+}
+
+/// The ZIP 317 minimum fee (2 grace actions) of a transaction mined at `height`, by upstream's
+/// rule: 1,000 zats per action from NU7 on regtest (ZIP 2009), 5,000 before. A one-note sweep is
+/// 2 actions, so this is its fee.
+fn min_fee(shape: &Value) -> i64 {
+    let h = shape["height"].as_u64().unwrap_or(0) as u32;
+    zcash_primitives::transaction::fees::zip317::minimum_fee(&params(), BlockHeight::from_u32(h)).into_u64() as i64
+}
+
+/// The transaction commits to the node's consensus branch at the height it was mined in.
+fn branch_ok(shape: &Value) -> bool {
+    shape["consensus_branch_id"].is_string() && shape["consensus_branch_id"] == shape["branch_at_height"]
 }
 
 /// Blocks that pay nobody in this test: generatetoaddress needs some address when we only want
@@ -424,14 +445,23 @@ fn decrypt_view(txid: &str, ufvk: &UnifiedFullViewingKey) -> Result<(usize, usiz
     Ok((outgoing, incoming.len(), incoming.iter().sum()))
 }
 
-/// Fee and pool layout of a mined transaction, read back from the node.
+/// Fee and pool layout of a mined transaction, read back from the node. For v5 and later, also
+/// the consensus branch id the transaction commits to (header bytes 8..12, ZIP 225 / ZIP 230)
+/// and the node's branch at the height it was mined in.
 fn tx_shape(txid: &str) -> Result<Value> {
     let tx = rpc("getrawtransaction", json!([txid, 1]))?;
     let actions = |k: &str| tx[k]["actions"].as_array().map_or(0, |a| a.len());
+    let raw = hex::decode(tx["hex"].as_str().unwrap_or_default())?;
+    let branch = (raw.len() >= 12).then(|| format!("{:08x}", u32::from_le_bytes(raw[8..12].try_into().unwrap())));
+    let branch_at_height = tx["height"]
+        .as_u64()
+        .map(|h| format!("{:08x}", u32::from(BranchId::for_height(&params(), BlockHeight::from_u32(h as u32)))));
     Ok(json!({
         "txid": txid,
         "version": tx["version"],
         "height": tx["height"],
+        "consensus_branch_id": branch,
+        "branch_at_height": branch_at_height,
         "ironwood_actions": actions("ironwood"),
         "ironwood_value_balance_zat": tx["ironwood"]["valueBalanceZat"],
         "orchard_actions": actions("orchard"),
@@ -450,7 +480,8 @@ async fn prepare() -> Result<()> {
     std::fs::create_dir_all(data_dir())?;
     let mut client = client().await?;
     let start = tip()?;
-    // Past NU7 before any wallet exists, so every wallet tx is built under NU7 rules.
+    // Past NU7 (and NU8 at 8, with zebrad-nu8.toml) before any wallet exists, so every wallet tx
+    // is built under the newest upgrade's rules.
     if start < 8 {
         mine(8 - start, SINK)?;
     }
@@ -685,13 +716,15 @@ async fn claim(link: &str) -> Result<()> {
     let fee = shape["ironwood_value_balance_zat"].as_i64().unwrap_or(i64::MIN);
     let version = shape["version"].as_u64().unwrap_or(0);
     check(
-        "claim tx is fully shielded (Ironwood only, no transparent, v5/v6), fee = ZIP 317 minimum",
+        "claim tx is fully shielded (Ironwood only, no transparent, v5/v6), fee = ZIP 317 minimum, node's branch",
         (version == 5 || version == 6)
             && shape["transparent_in"].as_u64() == Some(0)
             && shape["transparent_out"].as_u64() == Some(0)
             && shape["orchard_actions"].as_u64() == Some(0)
             && shape["sapling_outputs"].as_u64() == Some(0)
-            && fee == FEE_RESERVE as i64,
+            && fee == min_fee(&shape)
+            && fee <= FEE_RESERVE as i64
+            && branch_ok(&shape),
         json!({"tx": shape, "pools_before": before, "pools_after": after}),
     )?;
 
@@ -714,17 +747,17 @@ async fn claim(link: &str) -> Result<()> {
     let held = |b: Bal| b.ironwood_total + b.ironwood_uneconomic;
     let received = held(claimant_after) - held(claimant_before);
     check(
-        "claimant receives card value minus the fee (= face value when funded with the reserve)",
+        "claimant receives card value minus the fee (= face value + the reserve the fee did not use)",
         received == cb.ironwood_total - fee as u64
-            && expected.is_none_or(|e| received == e - FEE_RESERVE),
+            && expected.is_none_or(|e| received == e - fee as u64),
         json!({"received_zat": received, "claimant_before": bal_json(claimant_before),
                "claimant_after": bal_json(claimant_after)}),
     )?;
-    // A claimed note at or below the marginal fee (5,000 zats) is dust to the claimant's wallet:
+    // A claimed note at or below the marginal fee (1,000 zats here, ZIP 2009) is dust to the claimant's wallet:
     // it is counted as uneconomic, not in the balance a wallet shows. Not fatal here, so the
     // remaining checks still run; a card that small should not be minted.
     report(
-        "claimed value shows as spendable balance (card face value above the 5,000-zat marginal fee)",
+        "claimed value shows as spendable balance (card face value above the ZIP 317 marginal fee)",
         claimant_after.ironwood_spendable - claimant_before.ironwood_spendable == received,
         json!({"received_zat": received, "claimant_after": bal_json(claimant_after)}),
     );
@@ -779,13 +812,14 @@ async fn restore_card(
 }
 
 /// A one-note sweep made by packages/engine: mined, v5/v6, Ironwood only (no transparent, Sapling
-/// or Orchard parts), fee = the ZIP 317 minimum for 2 actions (= the 10,000 reserve). Returns the fee.
+/// or Orchard parts), fee = the ZIP 317 minimum for 2 actions (at most the 10,000 reserve), built
+/// for the node's consensus branch at its height. Returns the fee.
 fn check_engine_sweep_shape(what: &str, txid: &str) -> Result<i64> {
     let shape = tx_shape(txid)?;
     let fee = shape["ironwood_value_balance_zat"].as_i64().unwrap_or(i64::MIN);
     let version = shape["version"].as_u64().unwrap_or(0);
     check(
-        &format!("{what} tx is mined, fully shielded (Ironwood only, no transparent, v5/v6), fee = ZIP 317 minimum"),
+        &format!("{what} tx is mined, fully shielded (Ironwood only, no transparent, v5/v6), fee = ZIP 317 minimum, node's branch"),
         shape["height"].as_u64().is_some()
             && (version == 5 || version == 6)
             && shape["transparent_in"].as_u64() == Some(0)
@@ -793,7 +827,9 @@ fn check_engine_sweep_shape(what: &str, txid: &str) -> Result<i64> {
             && shape["orchard_actions"].as_u64() == Some(0)
             && shape["sapling_spends"].as_u64() == Some(0)
             && shape["sapling_outputs"].as_u64() == Some(0)
-            && fee == FEE_RESERVE as i64,
+            && fee == min_fee(&shape)
+            && fee <= FEE_RESERVE as i64
+            && branch_ok(&shape),
         shape,
     )?;
     Ok(fee)
@@ -816,9 +852,9 @@ async fn swept(txid: &str, link: &str) -> Result<()> {
     let (_, claimant_in, claimant_in_value) = decrypt_view(txid, &claimant_ufvk)?;
     let expected = card.amount().map(|a| a.into_u64() + FEE_RESERVE - fee as u64);
     check(
-        "card key recovers nothing (OVK discarded); claimant's IVK sees one note of the card's value minus the fee (= its face value)",
+        "card key recovers nothing (OVK discarded); claimant's IVK sees one note of the card's value minus the fee (≥ its face value)",
         card_out == 0 && claimant_in == 1 && expected.is_none_or(|e| e == claimant_in_value)
-            && card.amount().is_none_or(|a| a.into_u64() == claimant_in_value),
+            && card.amount().is_none_or(|a| a.into_u64() <= claimant_in_value),
         json!({"card_outgoing_recovered": card_out, "claimant_incoming": claimant_in,
                "claimant_incoming_zat": claimant_in_value, "expected_zat": expected}),
     )?;
@@ -954,11 +990,10 @@ mod tests {
     use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
 
     /// The wallet's consensus parameters must equal the node's activation heights, or the wallet
-    /// signs with the wrong consensus branch id near an upgrade. Reads ../zebrad.toml.
-    #[test]
-    fn params_match_zebrad_toml() {
-        let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../zebrad.toml"))
-            .expect("zebrad.toml");
+    /// signs with the wrong consensus branch id near an upgrade. Reads ../zebrad.toml (no NU8)
+    /// and ../zebrad-nu8.toml (NU8 at the height `run.sh` passes as `ZCARD_REGTEST_NU8`).
+    fn check_toml(file: &str, nu8: Option<u32>, upgrades: usize) {
+        let toml = std::fs::read_to_string(format!("{}/../{file}", env!("CARGO_MANIFEST_DIR"))).expect(file);
         let section = toml
             .split("[network.testnet_parameters.activation_heights]")
             .nth(1)
@@ -966,6 +1001,7 @@ mod tests {
             .split("\n[")
             .next()
             .unwrap();
+        let params = params_with(nu8);
         let mut found = 0;
         for line in section.lines().map(str::trim).filter(|l| !l.starts_with('#') && l.contains('=')) {
             let (k, v) = line.split_once('=').unwrap();
@@ -977,12 +1013,25 @@ mod tests {
                 "NU6.2" => NetworkUpgrade::Nu6_2,
                 "NU6.3" => NetworkUpgrade::Nu6_3,
                 "NU7" => NetworkUpgrade::Nu7,
-                other => panic!("unexpected upgrade {other} in zebrad.toml"),
+                "NU8" => NetworkUpgrade::Nu8,
+                other => panic!("unexpected upgrade {other} in {file}"),
             };
             let h: u32 = v.trim().parse().unwrap();
-            assert_eq!(params().activation_height(nu), Some(BlockHeight::from_u32(h)), "{k}");
+            assert_eq!(params.activation_height(nu), Some(BlockHeight::from_u32(h)), "{file}: {k}");
             found += 1;
         }
-        assert_eq!(found, 7, "every upgrade from Canopy to NU7 is pinned in zebrad.toml");
+        assert_eq!(found, upgrades, "{file}: every upgrade from Canopy on is pinned");
+        if upgrades == 7 {
+            assert_eq!(params.activation_height(NetworkUpgrade::Nu8), None, "{file}: no NU8");
+        }
     }
+
+    #[test]
+    fn params_match_zebrad_toml() {
+        check_toml("zebrad.toml", None, 7);
+        check_toml("zebrad-nu8.toml", Some(NU8_HEIGHT), 8);
+    }
+
+    /// The height `run.sh` passes for NU8 (`ZCARD_REGTEST_NU8`).
+    const NU8_HEIGHT: u32 = 8;
 }

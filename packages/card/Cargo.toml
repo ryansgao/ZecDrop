@@ -20,13 +20,20 @@ cli = ["dep:clap"]
 wasm = ["dep:wasm-bindgen", "dep:serde-wasm-bindgen", "getrandom/js"]
 
 [dependencies]
-# Upstream librustzcash crates, exact pins (2026-12-04: latest stable on crates.io, and the
-# same versions ZODL's SDK 8.1.0 resolves in its Cargo.lock).
-zcash_keys = { version = "=0.17.0", default-features = false, features = ["orchard"] }
-zcash_protocol = { version = "=0.11.0", features = ["local-consensus"] }
+# Upstream librustzcash crates, pinned to one exact git revision: librustzcash main
+# 6a663d8a7 (2026-12-11), the first code that knows NU8 (ZIP 280: consensus branch 0x42E13092,
+# testnet activation 4,726,000). The public testnet runs NU8 since 2026-12-11; the newest
+# crates.io release, zcash_protocol 0.11.0, has no NU8, so its testnet branch check refuses
+# every NU8 server. zcash_client_backend has no release against zcash_protocol 0.12 yet,
+# and every librustzcash crate must come from the same source (the engine links this crate),
+# so all of them come from this revision. Switch back to exact crates.io pins once
+# zcash_client_backend 0.26 (against zcash_protocol 0.12) is published.
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996", default-features = false, features = ["orchard"] }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996", features = ["local-consensus"] }
 zip32 = "=0.3.0"
-zcash_address = "=0.14.0"
-orchard = { version = "=0.16.0", default-features = false }
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "6a663d8a7cb017f9f0e116f38a0257cf0e63d996" }
+# Pre-release, required by the revision above (its workspace pins it exactly).
+orchard = { version = "=0.17.0-pre.0", default-features = false }
 # Same crates and majors as ZODL's SDK uses for liberated_payment.rs.
 bech32 = "=0.11.1"
 bip0039 = { version = "=0.14.0", default-features = false, features = ["std"] }

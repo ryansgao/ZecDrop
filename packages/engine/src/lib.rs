@@ -33,7 +33,7 @@ use shardtree::{ShardTree, store::memory::MemoryShardStore};
 use zcash_client_backend::{
     data_api::{BlockMetadata, IRONWOOD_SHARD_HEIGHT, chain::ChainState},
     proto::{compact_formats::CompactBlock, service::TreeState},
-    scanning::{ScanningKeys, SpendIdentifiers, scan_block},
+    scanning::{ScanBlockError, ScanError, ScanningKeys, SpendIdentifiers, scan_block},
 };
 use zcash_keys::{address::Address, keys::UnifiedSpendingKey};
 use zcash_primitives::transaction::{
@@ -43,6 +43,7 @@ use zcash_primitives::transaction::{
 use zcash_protocol::{
     consensus::{
         BlockHeight, BranchId, MAIN_NETWORK, NetworkType, NetworkUpgrade, Parameters, TEST_NETWORK,
+        UPGRADES_IN_ORDER,
     },
     local_consensus::LocalNetwork,
     memo::MemoBytes,
@@ -61,6 +62,9 @@ pub use zcard::liberated_payment::CLAIM_FEE_RESERVE;
 
 /// Orchard/Ironwood note commitment tree depth.
 const DEPTH: u8 = orchard::NOTE_COMMITMENT_TREE_DEPTH as u8;
+/// How far before the birthday a scan starts again when the server's tree state there does not
+/// link to the next block (see [`scan`]), in order. 0 = at the birthday.
+const STEP_BACK: [u32; 4] = [0, 500, 5_000, 50_000];
 /// Checkpoints kept in the in-memory tree: enough for any anchor depth a sweep uses.
 const MAX_CHECKPOINTS: usize = 200;
 
@@ -125,9 +129,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 // Consensus parameters
 
 /// Consensus parameters for a network type. Mainnet and testnet use upstream's activation
-/// heights. Regtest has no fixed heights, so every upgrade is taken as active from height 1;
-/// that is right for any regtest chain whose tip is past its last upgrade, and
-/// [`check_server`] refuses a server whose consensus branch disagrees at the next block.
+/// heights (testnet NU8: 4,726,000; mainnet NU8: none yet, ZIP 280). Regtest has no fixed
+/// heights, so every upgrade up to the newest the crates know is taken as active from height 1,
+/// until [`check_server`] learns the regtest node's upgrade from its consensus branch (a regtest
+/// node may stop at an earlier upgrade, as Zebra 7.2.0 stops at NU7).
 #[derive(Clone, Debug)]
 pub enum Params {
     Main,
@@ -135,28 +140,38 @@ pub enum Params {
     Regtest(LocalNetwork),
 }
 
+/// The oldest upgrade a regtest server may be on: the engine builds v6 transactions with an
+/// Ironwood bundle, and v4 transactions stop being valid at NU7 (ZIP 2003).
+const REGTEST_OLDEST: NetworkUpgrade = NetworkUpgrade::Nu7;
+
 impl Params {
     pub fn new(network: NetworkType) -> Self {
         match network {
             NetworkType::Main => Params::Main,
             NetworkType::Test => Params::Test,
-            NetworkType::Regtest => {
-                let h = Some(BlockHeight::from_u32(1));
-                Params::Regtest(LocalNetwork {
-                    overwinter: h,
-                    sapling: h,
-                    blossom: h,
-                    heartwood: h,
-                    canopy: h,
-                    nu5: h,
-                    nu6: h,
-                    nu6_1: h,
-                    nu6_2: h,
-                    nu6_3: h,
-                    nu7: h,
-                })
-            }
+            NetworkType::Regtest => Params::regtest_through(*UPGRADES_IN_ORDER.last().expect("upgrades")),
         }
+    }
+
+    /// Regtest with `last` and every earlier upgrade active from height 1, later ones not at all.
+    fn regtest_through(last: NetworkUpgrade) -> Self {
+        let pos = |nu: NetworkUpgrade| UPGRADES_IN_ORDER.iter().position(|u| *u == nu);
+        let end = pos(last);
+        let at = |nu: NetworkUpgrade| (pos(nu) <= end).then_some(BlockHeight::from_u32(1));
+        Params::Regtest(LocalNetwork {
+            overwinter: at(NetworkUpgrade::Overwinter),
+            sapling: at(NetworkUpgrade::Sapling),
+            blossom: at(NetworkUpgrade::Blossom),
+            heartwood: at(NetworkUpgrade::Heartwood),
+            canopy: at(NetworkUpgrade::Canopy),
+            nu5: at(NetworkUpgrade::Nu5),
+            nu6: at(NetworkUpgrade::Nu6),
+            nu6_1: at(NetworkUpgrade::Nu6_1),
+            nu6_2: at(NetworkUpgrade::Nu6_2),
+            nu6_3: at(NetworkUpgrade::Nu6_3),
+            nu7: at(NetworkUpgrade::Nu7),
+            nu8: at(NetworkUpgrade::Nu8),
+        })
     }
 }
 
@@ -204,8 +219,10 @@ pub trait LightClient {
 }
 
 /// Refuses a server on another network, or whose consensus branch for the next block differs
-/// from ours (a transaction built for the wrong branch is invalid).
-pub async fn check_server<C: LightClient>(client: &mut C, params: &Params, tip: u32) -> Result<()> {
+/// from ours (a transaction built for the wrong branch is invalid: the v6 sighash and txid commit
+/// to it, ZIP 244). On regtest, a server on NU7 or a later upgrade the crates know first sets
+/// `params` to that upgrade (regtest has no fixed activation heights).
+pub async fn check_server<C: LightClient>(client: &mut C, params: &mut Params, tip: u32) -> Result<()> {
     let (chain, branch) = client.info().await?;
     // Zebra 7.2.0 reports regtest as `test` (its regtest is a configured testnet);
     // lightwalletd reports `regtest`.
@@ -220,10 +237,16 @@ pub async fn check_server<C: LightClient>(client: &mut C, params: &Params, tip: 
             "the server is on `{chain}`, the card is for `{want_chain}`"
         )));
     }
-    let ours = u32::from(BranchId::for_height(params, BlockHeight::from_u32(tip + 1)));
     if !branch.is_empty() {
         let theirs = u32::from_str_radix(branch.trim_start_matches("0x"), 16)
             .map_err(|_| Error::Server(format!("bad consensus branch id `{branch}`")))?;
+        if let Params::Regtest(_) = params {
+            let mut known = UPGRADES_IN_ORDER.iter().skip_while(|u| **u != REGTEST_OLDEST);
+            if let Some(nu) = known.find(|u| u32::from(u.branch_id()) == theirs) {
+                *params = Params::regtest_through(*nu);
+            }
+        }
+        let ours = u32::from(BranchId::for_height(&*params, BlockHeight::from_u32(tip + 1)));
         if theirs != ours {
             return Err(Error::Chain(format!(
                 "server consensus branch {theirs:08x} != ours {ours:08x} at height {}",
@@ -368,13 +391,12 @@ pub async fn scan<C: LightClient>(
     link: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<CardScan> {
-    let (payment, params, usk) = card_from_link(link)?;
+    let (payment, mut params, usk) = card_from_link(link)?;
     progress(Progress::Connecting);
     let tip = client.latest_height().await?;
-    check_server(client, &params, tip).await?;
+    check_server(client, &mut params, tip).await?;
     let birthday = u32::from(payment.birthday_height()).max(1);
 
-    let mut tree = Tree::new(MemoryShardStore::empty(), MAX_CHECKPOINTS);
     let mut scan = CardScan {
         params: params.clone(),
         usk,
@@ -394,106 +416,129 @@ pub async fn scan<C: LightClient>(
         return Ok(scan);
     }
 
-    // Chain state at the end of `birthday - 1`: the scan's starting point.
-    let ts = client.tree_state(birthday - 1).await?;
-    let chain: ChainState = ts
-        .to_chain_state()
-        .map_err(|e| Error::Server(format!("tree state at {}: {e}", birthday - 1)))?;
-    let ironwood_frontier = chain.final_ironwood_tree().clone();
-    let mut prior = Some(BlockMetadata::from_parts(
-        chain.block_height(),
-        chain.block_hash(),
-        Some(chain.final_sapling_tree().tree_size() as u32),
-        Some(chain.final_orchard_tree().tree_size() as u32),
-        Some(ironwood_frontier.tree_size() as u32),
-    ));
-    tree.insert_frontier(
-        ironwood_frontier,
-        Retention::Checkpoint { id: chain.block_height(), marking: Marking::Reference },
-    )
-    .map_err(|e| Error::Scan(format!("tree frontier: {e:?}")))?;
-
-    let ufvk = scan.usk.to_unified_full_viewing_key();
-    let keys = ScanningKeys::from_account_ufvks([(0u32, ufvk)]);
-    let mut spend_ids = SpendIdentifiers::<u32>::empty();
-    let mut ironwood: BTreeMap<[u8; 32], OwnedNote> = BTreeMap::new();
-    let mut orchard: BTreeMap<[u8; 32], u64> = BTreeMap::new();
-    let mut last_report = 0u32;
-    let mut spent_zats = 0u64;
-    let mut last_spent_height = None;
-    let mut spent_by: Vec<SpentBy> = vec![];
-    let mut tip_time = None;
-
-    let mut on_block = |block: CompactBlock| -> Result<()> {
-        let height = block.height as u32;
-        if height == tip {
-            tip_time = Some(block.time);
-        }
-        let scanned = scan_block::<_, u32, _, std::convert::Infallible>(
-            &params,
-            block,
-            &keys,
-            &spend_ids,
-            prior.as_ref(),
+    // Chain state at the end of `start - 1`: the scan's starting point, normally `birthday - 1`.
+    // A server may, for a while after a chain split, answer tree states of the abandoned branch:
+    // on 2026-12-12 testnet.zec.rocks did so for 4,726,000..4,727,984 (the pre-NU8 branch) while
+    // its compact blocks follow NU8. Such a tree state is not the parent of the next block, so
+    // `scan_block` refuses that block (`PrevHashMismatch`); the scan then starts again further
+    // back, from a tree state that links. Blocks before the birthday hold no notes of the card.
+    let mut tries = STEP_BACK.iter();
+    let (ironwood, orchard, spent_zats, last_spent_height, spent_by, tip_time, tree) = loop {
+        let back = tries.next().copied().unwrap_or(0);
+        let start = birthday.saturating_sub(back).max(1);
+        let ts = client.tree_state(start - 1).await?;
+        let chain: ChainState = ts
+            .to_chain_state()
+            .map_err(|e| Error::Server(format!("tree state at {}: {e}", start - 1)))?;
+        let ironwood_frontier = chain.final_ironwood_tree().clone();
+        let mut tree = Tree::new(MemoryShardStore::empty(), MAX_CHECKPOINTS);
+        let mut prior = Some(BlockMetadata::from_parts(
+            chain.block_height(),
+            chain.block_hash(),
+            Some(chain.final_sapling_tree().tree_size() as u32),
+            Some(chain.final_orchard_tree().tree_size() as u32),
+            Some(ironwood_frontier.tree_size() as u32),
+        ));
+        tree.insert_frontier(
+            ironwood_frontier,
+            Retention::Checkpoint { id: chain.block_height(), marking: Marking::Reference },
         )
-        .map_err(|e| Error::Scan(e.to_string()))?;
+        .map_err(|e| Error::Scan(format!("tree frontier: {e:?}")))?;
 
-        for tx in scanned.transactions() {
-            let mut spent_here = 0u64;
-            for s in tx.ironwood_spends() {
-                if let Some(n) = ironwood.remove(&s.nf().to_bytes()) {
-                    spent_here += n.note.value().inner();
-                }
-            }
-            for s in tx.orchard_spends() {
-                if let Some(v) = orchard.remove(&s.nf().to_bytes()) {
-                    spent_here += v;
-                }
-            }
-            if spent_here > 0 {
-                spent_zats += spent_here;
-                last_spent_height = Some(height);
-                spent_by.push(SpentBy { txid: tx.txid().to_string(), height });
-            }
-            for o in tx.ironwood_outputs() {
-                if let Some(nf) = o.nf() {
-                    ironwood.insert(
-                        nf.to_bytes(),
-                        OwnedNote { note: o.note().0, position: o.note_commitment_tree_position(), height },
-                    );
-                }
-            }
-            for o in tx.orchard_outputs() {
-                if let Some(nf) = o.nf() {
-                    orchard.insert(nf.to_bytes(), o.note().0.value().inner());
-                }
-            }
-        }
-        spend_ids.update_with(&scanned);
+        let ufvk = scan.usk.to_unified_full_viewing_key();
+        let keys = ScanningKeys::from_account_ufvks([(0u32, ufvk)]);
+        let mut spend_ids = SpendIdentifiers::<u32>::empty();
+        let mut ironwood: BTreeMap<[u8; 32], OwnedNote> = BTreeMap::new();
+        let mut orchard: BTreeMap<[u8; 32], u64> = BTreeMap::new();
+        let mut last_report = 0u32;
+        let mut spent_zats = 0u64;
+        let mut last_spent_height = None;
+        let mut spent_by: Vec<SpentBy> = vec![];
+        let mut tip_time = None;
+        let mut unlinked = false;
 
-        let bundle = scanned.ironwood();
-        let commitments = bundle.commitments();
-        if commitments.is_empty() {
-            tree.checkpoint(BlockHeight::from_u32(height))
-                .map_err(|e| Error::Scan(format!("checkpoint {height}: {e:?}")))?;
-        } else {
-            let start = u64::from(bundle.final_tree_size()) - commitments.len() as u64;
-            tree.batch_insert(Position::from(start), commitments.iter().cloned())
-                .map_err(|e| Error::Scan(format!("tree insert at {height}: {e:?}")))?;
-        }
-        prior = Some(scanned.to_block_metadata());
+        let mut on_block = |block: CompactBlock| -> Result<()> {
+            let height = block.height as u32;
+            if height == tip {
+                tip_time = Some(block.time);
+            }
+            let scanned = scan_block::<_, u32, _, std::convert::Infallible>(
+                &params,
+                block,
+                &keys,
+                &spend_ids,
+                prior.as_ref(),
+            )
+            .map_err(|e| {
+                if height == start && matches!(e, ScanBlockError::Scan(ScanError::PrevHashMismatch { .. })) {
+                    unlinked = true;
+                }
+                Error::Scan(e.to_string())
+            })?;
 
-        if height == tip || height >= last_report + 50 {
-            last_report = height;
-            progress(Progress::Scanning { height, start: birthday, tip });
+            for tx in scanned.transactions() {
+                let mut spent_here = 0u64;
+                for s in tx.ironwood_spends() {
+                    if let Some(n) = ironwood.remove(&s.nf().to_bytes()) {
+                        spent_here += n.note.value().inner();
+                    }
+                }
+                for s in tx.orchard_spends() {
+                    if let Some(v) = orchard.remove(&s.nf().to_bytes()) {
+                        spent_here += v;
+                    }
+                }
+                if spent_here > 0 {
+                    spent_zats += spent_here;
+                    last_spent_height = Some(height);
+                    spent_by.push(SpentBy { txid: tx.txid().to_string(), height });
+                }
+                for o in tx.ironwood_outputs() {
+                    if let Some(nf) = o.nf() {
+                        ironwood.insert(
+                            nf.to_bytes(),
+                            OwnedNote { note: o.note().0, position: o.note_commitment_tree_position(), height },
+                        );
+                    }
+                }
+                for o in tx.orchard_outputs() {
+                    if let Some(nf) = o.nf() {
+                        orchard.insert(nf.to_bytes(), o.note().0.value().inner());
+                    }
+                }
+            }
+            spend_ids.update_with(&scanned);
+
+            let bundle = scanned.ironwood();
+            let commitments = bundle.commitments();
+            if commitments.is_empty() {
+                tree.checkpoint(BlockHeight::from_u32(height))
+                    .map_err(|e| Error::Scan(format!("checkpoint {height}: {e:?}")))?;
+            } else {
+                let start = u64::from(bundle.final_tree_size()) - commitments.len() as u64;
+                tree.batch_insert(Position::from(start), commitments.iter().cloned())
+                    .map_err(|e| Error::Scan(format!("tree insert at {height}: {e:?}")))?;
+            }
+            prior = Some(scanned.to_block_metadata());
+
+            if height == tip || height >= last_report + 50 {
+                last_report = height;
+                progress(Progress::Scanning { height, start, tip });
+            }
+            Ok(())
+        };
+        let streamed = client.blocks(start, tip, &mut on_block).await;
+        if unlinked && start > 1 && tries.len() > 0 {
+            continue;
         }
-        Ok(())
+        streamed?;
+        let reached = prior.as_ref().map(|m| u32::from(m.block_height())).unwrap_or(0);
+        if reached != tip {
+            return Err(Error::Scan(format!("server stopped at block {reached}, tip is {tip}")));
+        }
+
+        break (ironwood, orchard, spent_zats, last_spent_height, spent_by, tip_time, tree);
     };
-    client.blocks(birthday, tip, &mut on_block).await?;
-    let reached = prior.as_ref().map(|m| u32::from(m.block_height())).unwrap_or(0);
-    if reached != tip {
-        return Err(Error::Scan(format!("server stopped at block {reached}, tip is {tip}")));
-    }
 
     scan.ironwood = ironwood;
     scan.orchard_value = orchard.values().sum();
@@ -591,6 +636,12 @@ impl CardScan {
         self.params.network_type()
     }
 
+    /// The card's Orchard spending key (it spends Ironwood notes too). Card keys are derived
+    /// with an Orchard part (ZIP 32 account 0), so this fails only on a malformed key.
+    fn orchard_sk(&self) -> Result<&orchard::keys::SpendingKey> {
+        self.usk.orchard().ok_or_else(|| Error::Link("the card key has no Orchard part".into()))
+    }
+
     fn anchor_height(&self, min_confirmations: u32) -> Option<u32> {
         anchor_for(self.tip, self.birthday, min_confirmations)
     }
@@ -612,7 +663,7 @@ impl CardScan {
         let mut b = Builder::new(self.params.clone(), target, build_config(orchard::Anchor::empty_tree()));
         // Fee depends only on the number of actions, not on paths or values: add dummy
         // outputs in place of spends (ZIP 317 counts max(spends, outputs) actions per bundle).
-        let fvk = FullViewingKey::from(self.usk.orchard());
+        let fvk = FullViewingKey::from(self.orchard_sk()?);
         let to = fvk.address_at(0u32, zip32::Scope::External);
         for _ in 0..spends.len().max(1) {
             b.add_ironwood_output::<std::convert::Infallible>(None, to, Zatoshis::ZERO, MemoBytes::empty())
@@ -627,7 +678,8 @@ impl CardScan {
         let spendable_zats: u64 = spendable.iter().map(|n| n.note.value().inner()).sum();
         let fee = self.sweep_fee(&spendable)?.into_u64();
         let sweep = spendable_zats.saturating_sub(fee);
-        let marginal = FeeRule::standard().marginal_fee().into_u64();
+        // The marginal fee depends on the height (ZIP 2009): take it at the sweep's target height.
+        let marginal = FeeRule::standard().marginal_fee(&self.params, BlockHeight::from_u32(self.tip + 1)).into_u64();
         let face = sweep.checked_sub(CLAIM_FEE_RESERVE.into_u64()).filter(|f| *f > marginal);
         let newest_pending = self
             .ironwood
@@ -699,7 +751,7 @@ impl CardScan {
 
         let target = BlockHeight::from_u32(self.tip + 1);
         let mut b = Builder::new(self.params.clone(), target, build_config(anchor));
-        let sk = self.usk.orchard();
+        let sk = self.orchard_sk()?;
         let fvk = FullViewingKey::from(sk);
         for n in &notes {
             let path = self
@@ -728,6 +780,7 @@ impl CardScan {
         let built = b
             .build(
                 &zcash_transparent::builder::TransparentSigningSet::new(),
+                &zcash_transparent::builder::NoPqKeys,
                 &[],
                 &[SpendAuthorizingKey::from(sk)],
                 rng,
@@ -847,9 +900,211 @@ mod tests {
     }
 
     #[test]
-    fn regtest_params_are_past_nu7() {
+    fn regtest_params_are_past_nu8() {
         let p = Params::new(NetworkType::Regtest);
+        assert_eq!(BranchId::for_height(&p, BlockHeight::from_u32(2)), BranchId::Nu8);
+        let p = Params::regtest_through(NetworkUpgrade::Nu7);
         assert_eq!(BranchId::for_height(&p, BlockHeight::from_u32(2)), BranchId::Nu7);
+        assert_eq!(p.activation_height(NetworkUpgrade::Nu8), None);
+    }
+
+    /// A light-wallet server that answers only `GetLightdInfo`.
+    struct InfoOnly(&'static str, &'static str);
+
+    impl LightClient for InfoOnly {
+        async fn latest_height(&mut self) -> Result<u32> {
+            unimplemented!()
+        }
+        async fn info(&mut self) -> Result<(String, String)> {
+            Ok((self.0.into(), self.1.into()))
+        }
+        async fn tree_state(&mut self, _: u32) -> Result<TreeState> {
+            unimplemented!()
+        }
+        async fn blocks(&mut self, _: u32, _: u32, _: &mut dyn FnMut(CompactBlock) -> Result<()>) -> Result<()> {
+            unimplemented!()
+        }
+        async fn send(&mut self, _: Vec<u8>) -> Result<()> {
+            unimplemented!()
+        }
+        async fn tx_height(&mut self, _: [u8; 32]) -> Result<Option<u32>> {
+            unimplemented!()
+        }
+    }
+
+    /// Runs `check_server` against a server reporting `(chain, branch)`; returns the params it
+    /// settled on. `InfoOnly` never waits, so one poll finishes the future.
+    fn check(network: NetworkType, chain: &'static str, branch: &'static str, tip: u32) -> Result<Params> {
+        use std::task::{Context, Poll, Waker};
+        let mut params = Params::new(network);
+        let mut client = InfoOnly(chain, branch);
+        let r = {
+            let fut = std::pin::pin!(check_server(&mut client, &mut params, tip));
+            match fut.poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(r) => r,
+                Poll::Pending => unreachable!("InfoOnly never waits"),
+            }
+        };
+        r.map(|()| params)
+    }
+
+    use std::future::Future;
+
+    const NU7_BRANCH: &str = "77190ad9";
+    const NU8_BRANCH: &str = "42e13092";
+
+    #[test]
+    fn branch_check_follows_testnet_nu8() {
+        // ZIP 280: NU8 is consensus branch 0x42E13092, active on testnet from 4,726,000.
+        assert_eq!(u32::from(BranchId::Nu8), 0x42E1_3092);
+        assert_eq!(TEST_NETWORK.activation_height(NetworkUpgrade::Nu8), Some(BlockHeight::from_u32(4_726_000)));
+        // The live testnet server on 2026-12-12 (tip 4,735,531): accepted.
+        assert!(check(NetworkType::Test, "test", NU8_BRANCH, 4_735_531).is_ok());
+        assert!(check(NetworkType::Test, "test", "0x42E13092", 4_735_531).is_ok());
+        // The block before activation: the next block is the first NU8 block.
+        assert!(check(NetworkType::Test, "test", NU8_BRANCH, 4_725_999).is_ok());
+        let e = check(NetworkType::Test, "test", NU7_BRANCH, 4_725_999).unwrap_err();
+        assert!(matches!(&e, Error::Chain(m) if m == "server consensus branch 77190ad9 != ours 42e13092 at height 4726000"), "{e}");
+        // Two blocks before: still NU7, so an NU8 branch is refused and NU7 accepted.
+        assert!(check(NetworkType::Test, "test", NU7_BRANCH, 4_725_998).is_ok());
+        assert_eq!(check(NetworkType::Test, "test", NU8_BRANCH, 4_725_998).unwrap_err().kind(), "chain");
+        // A server stuck before NU8 (the 11 Dec failure, the other way round) is refused past activation.
+        assert_eq!(check(NetworkType::Test, "test", NU7_BRANCH, 4_735_531).unwrap_err().kind(), "chain");
+    }
+
+    #[test]
+    fn branch_check_still_refuses_a_wrong_network() {
+        // A testnet card against a mainnet server, by chain name, whatever its branch.
+        let e = check(NetworkType::Test, "main", NU8_BRANCH, 4_735_531).unwrap_err();
+        assert!(matches!(&e, Error::Chain(m) if m.contains("the server is on `main`, the card is for `test`")), "{e}");
+        // A mainnet card against a testnet server.
+        assert_eq!(check(NetworkType::Main, "test", NU7_BRANCH, 3_700_000).unwrap_err().kind(), "chain");
+        // An unknown or garbled branch.
+        assert_eq!(check(NetworkType::Test, "test", "deadbeef", 4_735_531).unwrap_err().kind(), "chain");
+        assert_eq!(check(NetworkType::Test, "test", "nu8", 4_735_531).unwrap_err().kind(), "server");
+    }
+
+    #[test]
+    fn mainnet_stays_on_nu7() {
+        // ZIP 280: no mainnet NU8 height yet. Mainnet keeps NU7 and refuses an NU8 branch.
+        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu7), Some(BlockHeight::from_u32(3_543_405)));
+        assert!(check(NetworkType::Main, "main", NU7_BRANCH, 3_700_000).is_ok());
+        assert_eq!(check(NetworkType::Main, "main", NU8_BRANCH, 3_700_000).unwrap_err().kind(), "chain");
+    }
+
+    #[test]
+    fn regtest_follows_the_node_from_nu7() {
+        let branch_at = |p: &Params| BranchId::for_height(p, BlockHeight::from_u32(200));
+        // Zebra 7.2.0 (NU7, reports `test`) and Zebra 8 with NU8 configured.
+        assert_eq!(branch_at(&check(NetworkType::Regtest, "test", NU7_BRANCH, 199).unwrap()), BranchId::Nu7);
+        assert_eq!(branch_at(&check(NetworkType::Regtest, "regtest", NU8_BRANCH, 199).unwrap()), BranchId::Nu8);
+        // A node on an older upgrade (NU6.3) or an unknown branch is refused.
+        let e = check(NetworkType::Regtest, "test", "37a5165b", 199).unwrap_err();
+        assert!(matches!(&e, Error::Chain(m) if m == "server consensus branch 37a5165b != ours 42e13092 at height 200"), "{e}");
+        assert_eq!(check(NetworkType::Regtest, "test", "deadbeef", 199).unwrap_err().kind(), "chain");
+        // A regtest card against a mainnet server.
+        assert_eq!(check(NetworkType::Regtest, "main", NU7_BRANCH, 199).unwrap_err().kind(), "chain");
+    }
+
+    /// A regtest server whose compact blocks form one chain, and whose tree states for heights in
+    /// `stale` carry another branch's hash (testnet.zec.rocks after NU8, 2026-12-12). No notes.
+    struct SplitServer {
+        tip: u32,
+        stale: std::ops::RangeInclusive<u32>,
+        tree_states: Vec<u32>,
+    }
+
+    fn block_hash(h: u32, branch: u8) -> [u8; 32] {
+        let mut b = [branch; 32];
+        b[..4].copy_from_slice(&h.to_le_bytes());
+        b
+    }
+
+    impl LightClient for SplitServer {
+        async fn latest_height(&mut self) -> Result<u32> {
+            Ok(self.tip)
+        }
+        async fn info(&mut self) -> Result<(String, String)> {
+            Ok(("regtest".into(), NU8_BRANCH.into()))
+        }
+        async fn tree_state(&mut self, height: u32) -> Result<TreeState> {
+            self.tree_states.push(height);
+            let mut hash = block_hash(height, if self.stale.contains(&height) { 2 } else { 1 });
+            hash.reverse(); // display order
+            Ok(TreeState { network: "regtest".into(), height: height.into(), hash: hex::encode(hash), ..Default::default() })
+        }
+        async fn blocks(&mut self, start: u32, end: u32, f: &mut dyn FnMut(CompactBlock) -> Result<()>) -> Result<()> {
+            use zcash_client_backend::proto::compact_formats::ChainMetadata;
+            for h in start..=end {
+                f(CompactBlock {
+                    height: h.into(),
+                    hash: block_hash(h, 1).to_vec(),
+                    prev_hash: block_hash(h - 1, 1).to_vec(),
+                    time: 1_765_000_000 + h,
+                    chain_metadata: Some(ChainMetadata::default()),
+                    ..Default::default()
+                })?;
+            }
+            Ok(())
+        }
+        async fn send(&mut self, _: Vec<u8>) -> Result<()> {
+            unimplemented!()
+        }
+        async fn tx_height(&mut self, _: [u8; 32]) -> Result<Option<u32>> {
+            unimplemented!()
+        }
+    }
+
+    fn scan_split(birthday: u32, stale: std::ops::RangeInclusive<u32>) -> (Result<CardScan>, Vec<u32>) {
+        use std::task::{Context, Poll, Waker};
+        let link = zcard::make_card(&[7u8; 32], NetworkType::Regtest, birthday, Some("0.5"), None).unwrap().link.unwrap();
+        let mut server = SplitServer { tip: birthday + 20, stale, tree_states: vec![] };
+        let mut no_progress = |_| ();
+        let r = {
+            let fut = std::pin::pin!(scan(&mut server, &link, &mut no_progress));
+            match fut.poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(r) => r,
+                Poll::Pending => unreachable!("SplitServer never waits"),
+            }
+        };
+        (r, server.tree_states)
+    }
+
+    #[test]
+    fn scan_starts_further_back_when_the_tree_state_is_from_another_branch() {
+        // Normal server: one tree state, at birthday - 1.
+        let (r, asked) = scan_split(10_000, 1..=0);
+        assert_eq!(r.unwrap().summary(10).unwrap().tip, 10_020);
+        assert_eq!(asked, vec![9_999]);
+        // Tree states 9,800..=9,999 from the abandoned branch: the scan restarts 500 blocks back.
+        let (r, asked) = scan_split(10_000, 9_800..=9_999);
+        assert_eq!(r.unwrap().summary(10).unwrap().balance_zats, 0);
+        assert_eq!(asked, vec![9_999, 9_499]);
+        // 2,000 stale tree states (as on testnet): 500 back is not enough, 5,000 is.
+        let (r, asked) = scan_split(10_000, 8_000..=9_999);
+        assert!(r.is_ok());
+        assert_eq!(asked, vec![9_999, 9_499, 4_999]);
+        // Near genesis the restart is clamped to height 1 (tree state at 0).
+        let (r, asked) = scan_split(300, 100..=299);
+        assert!(r.is_ok());
+        assert_eq!(asked, vec![299, 0]);
+        // Never links: the scan error is reported after the last step back.
+        let (r, asked) = scan_split(100_000, 0..=99_999);
+        assert!(matches!(&r, Err(Error::Scan(m)) if m.contains("parent hash")), "{:?}", r.err());
+        assert_eq!(asked, vec![99_999, 99_499, 94_999, 49_999]);
+    }
+
+    #[test]
+    fn fees_follow_zip_2009_at_the_target_height() {
+        // ZIP 2009: 1,000 zats per action from testnet 4,465,026 / mainnet 3,590,000; 5,000 before.
+        let rule = FeeRule::standard();
+        let t = Params::new(NetworkType::Test);
+        assert_eq!(rule.marginal_fee(&t, BlockHeight::from_u32(4_735_532)).into_u64(), 1_000);
+        assert_eq!(rule.marginal_fee(&t, BlockHeight::from_u32(4_465_025)).into_u64(), 5_000);
+        let m = Params::new(NetworkType::Main);
+        assert_eq!(rule.marginal_fee(&m, BlockHeight::from_u32(3_589_999)).into_u64(), 5_000);
+        assert_eq!(rule.marginal_fee(&m, BlockHeight::from_u32(3_590_000)).into_u64(), 1_000);
     }
 
     #[test]
@@ -870,8 +1125,8 @@ mod tests {
         use zcash_keys::address::UnifiedAddress;
         use zcash_transparent::address::TransparentAddress;
         let (_payment, p, usk) = card_from_link(&test_link()).unwrap();
-        let orch = FullViewingKey::from(usk.orchard()).address_at(0u32, zip32::Scope::External);
-        let sap = usk.sapling().to_diversifiable_full_viewing_key().default_address().1;
+        let orch = FullViewingKey::from(usk.orchard().unwrap()).address_at(0u32, zip32::Scope::External);
+        let sap = usk.sapling().unwrap().to_diversifiable_full_viewing_key().default_address().1;
         let ua = |o: Option<orchard::Address>, s: Option<sapling::PaymentAddress>, t: Option<TransparentAddress>| {
             Address::Unified(Box::new(UnifiedAddress::from_receivers(o, s, t, None, None).unwrap()))
         };
@@ -911,7 +1166,7 @@ mod tests {
         let (payment, params, usk) = card_from_link(&test_link()).unwrap();
         assert_eq!(payment.network(), NetworkType::Test);
         let ua = payment.funding_address(&params).unwrap();
-        let fvk = FullViewingKey::from(usk.orchard());
+        let fvk = FullViewingKey::from(usk.orchard().unwrap());
         let want = ironwood_recipient(&params, &ua).unwrap();
         assert_eq!(fvk.address_at(0u32, zip32::Scope::External), want);
         assert!(card_from_link("https://gift.zodl.com/#v=1&key=nope&height=1").is_err());

@@ -5,6 +5,8 @@
 #   KEEP=1 tests/regtest/run.sh     # leave the node and wallets up for poking
 #   AMOUNT=0.25 tests/regtest/run.sh
 #   BROWSER=0 tests/regtest/run.sh  # skip step 7 (claiming in headless Chromium)
+#   NU8=1 tests/regtest/run.sh      # Zebra 8.0.0-rc.1 with NU8 at height 8 (zebrad-nu8.toml): every
+#                                   # card is funded and claimed under NU8 (branch 0x42E13092, ZIP 280)
 #
 # Steps (see README.md): start Zebra regtest (NU5..NU6.3 Ironwood, NU7 at heights 2..7) ->
 # build the harness and the zcard CLI in Docker -> funder mines shielded coinbase ->
@@ -18,7 +20,17 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-ZEBRA_IMAGE="${ZEBRA_IMAGE:-zfnd/zebra:7.2.0}"
+if [ "${NU8:-0}" = 1 ]; then
+  ZEBRA_IMAGE="${ZEBRA_IMAGE:-zfnd/zebra:8.0.0-rc.1}"
+  ZEBRAD_TOML=zebrad-nu8.toml
+  # The harness wallets' NU8 height, read from the node's own config so the two cannot differ.
+  ZCARD_REGTEST_NU8="$(sed -n 's/^NU8 *= *\([0-9]*\).*/\1/p' "$here/$ZEBRAD_TOML")"
+else
+  ZEBRA_IMAGE="${ZEBRA_IMAGE:-zfnd/zebra:7.2.0}"
+  ZEBRAD_TOML=zebrad.toml
+  ZCARD_REGTEST_NU8=""
+fi
+export ZCARD_REGTEST_NU8
 AMOUNT="${AMOUNT:-1.5}"
 NET=zcard-regtest
 NODE=zcard-zebra
@@ -76,7 +88,7 @@ docker image inspect "$ZEBRA_IMAGE" >/dev/null 2>&1 || docker pull -q "$ZEBRA_IM
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
 docker rm -f "$NODE" >/dev/null 2>&1
 docker run -d --name "$NODE" --network "$NET" --network-alias zebra \
-  -v "$here/zebrad.toml":/etc/zebrad/zebrad.toml:ro \
+  -v "$here/$ZEBRAD_TOML":/etc/zebrad/zebrad.toml:ro \
   --entrypoint zebrad "$ZEBRA_IMAGE" -c /etc/zebrad/zebrad.toml start >/dev/null
 version="$(docker run --rm --entrypoint zebrad "$ZEBRA_IMAGE" --version)"
 

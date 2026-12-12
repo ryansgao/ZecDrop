@@ -8,7 +8,8 @@
 //
 // Env: WEB_PORT (8790; 0 = free port), WEB_HOST (127.0.0.1), ATTESTOR_URL / KEYSERVICE_URL / RELAYER_URL (with --no-services),
 // ZCARD_TIP_HEIGHT (mocked birthday height, default 3900000), ZCARD_CLI (default packages/card/target/release/zcard),
-// LIGHTWALLETD_URL (a gRPC-web CompactTxStreamer, e.g. Envoy in front of Zebra; unset = claiming in the browser is off),
+// LIGHTWALLETD_URL (a gRPC-web CompactTxStreamer, http or https, e.g. Envoy in front of Zebra, or a deployed site's
+// /api/lightwalletd; unset = claiming in the browser is off),
 // CONFIRM_POLL_MS (how often the claim page polls for confirmations, default 5000).
 // Routes: /s -> send.html, /c -> claim.html, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
 // /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /api/attestor/*, /api/keyservice/* and
@@ -21,6 +22,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -142,7 +144,7 @@ function proxyLightwalletd(req, res, base, rest) {
   for (const [k, v] of Object.entries(req.headers)) {
     if (/^(content-type|content-length|accept|x-grpc-web|x-user-agent|grpc-timeout|te)$/.test(k)) headers[k] = v;
   }
-  const up = http.request(target, { method: req.method, headers }, (r) => {
+  const up = (target.protocol === 'https:' ? https : http).request(target, { method: req.method, headers }, (r) => {
     const out = { ...SECURITY_HEADERS };
     for (const [k, v] of Object.entries(r.headers)) {
       if (/^(content-type|grpc-status|grpc-message|grpc-encoding|content-length)$/.test(k)) out[k] = v;

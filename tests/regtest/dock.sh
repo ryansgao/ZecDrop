@@ -24,4 +24,5 @@ exec docker run --rm -i --network zcard-regtest \
   -e ZEBRA_RPC="${ZEBRA_RPC:-http://zebra:18232}" \
   -e ZEBRA_GRPC="${ZEBRA_GRPC:-http://zebra:9067}" \
   -e DATA_DIR=/data \
+  -e ZCARD_REGTEST_NU8="${ZCARD_REGTEST_NU8:-}" \
   -w /repo/tests/regtest/harness "$image" "$@"

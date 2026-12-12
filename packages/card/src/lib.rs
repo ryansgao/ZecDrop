@@ -137,6 +137,7 @@ impl Params {
                     nu6_2: h,
                     nu6_3: h,
                     nu7: h,
+                    nu8: h,
                 })
             }
         }
@@ -232,6 +233,7 @@ pub fn receivers(address: &str, network: NetworkType) -> Result<Vec<&'static str
             Receiver::Sapling(_) => "sapling",
             Receiver::P2pkh(_) => "p2pkh",
             Receiver::P2sh(_) => "p2sh",
+            Receiver::PqP2sh(_) => "pq-p2sh",
             Receiver::Unknown { .. } => "unknown",
         })
         .collect())

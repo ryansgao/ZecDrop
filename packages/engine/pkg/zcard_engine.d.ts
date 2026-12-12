@@ -153,10 +153,6 @@ export interface InitOutput {
     readonly scanCard: (a: number, b: number, c: number, d: number, e: number) => any;
     readonly start: () => void;
     readonly txStatus: (a: number, b: number, c: number, d: number) => any;
-    readonly rustsecp256k1_v0_14_default_error_callback_fn: (a: number, b: number) => void;
-    readonly rustsecp256k1_v0_14_default_illegal_callback_fn: (a: number, b: number) => void;
-    readonly rustsecp256k1_v0_14_context_create: (a: number) => number;
-    readonly rustsecp256k1_v0_14_context_destroy: (a: number) => void;
     readonly wasm_bindgen_5a2380350bab5903___convert__closures_____invoke___js_sys_2355e4b8eb6ca764___Function_fn_wasm_bindgen_5a2380350bab5903___JsValue_____wasm_bindgen_5a2380350bab5903___sys__Undefined___js_sys_2355e4b8eb6ca764___Function_fn_wasm_bindgen_5a2380350bab5903___JsValue_____wasm_bindgen_5a2380350bab5903___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen_5a2380350bab5903___convert__closures_____invoke___wasm_bindgen_5a2380350bab5903___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_5a2380350bab5903___JsError___true_: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen_5a2380350bab5903___convert__closures_____invoke___wasm_bindgen_5a2380350bab5903___JsValue______true_: (a: number, b: number, c: any) => void;
