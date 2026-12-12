@@ -162,7 +162,7 @@ id       = base64url(SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment))[
   canonical fragment. Ids are write-once: the same fragment returns the same id; another fragment under a taken id is
   refused (409 `drop_id_taken`). Limits and expiry: `docs/SHORT-LINKS.md` ("Growth bound").
 - **Read:** `GET /d/<id>` returns HTML with `og:*` / `twitter:*` tags and `<meta http-equiv="refresh" content="0;
-  url=/c#<fragment>">`, CSP `default-src 'none'`. The server serves a drop only while its stored fragment still hashes
+  url=/c#<fragment>">`, CSP `default-src 'none'; style-src 'self'` (the site's stylesheet only). The server serves a drop only while its stored fragment still hashes
   to its id. Unknown or expired: 404 with a plain page and no refresh.
 - **Preview words:** the title names the sender (`@handle`, lowercased, with the account number in the description)
   only when `p` verifies (section 2.1) with the attestor's own key and mode on a `t` link ("@bob made a ZecDrop that

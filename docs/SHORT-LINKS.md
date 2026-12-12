@@ -75,8 +75,10 @@ message never touches it.
 `GET /d/<id>` (forwarded to the attestor; the pages host must forward `/d/*` like `/api/*`) returns a small HTML page:
 `og:*` and `twitter:*` tags (`twitter:card` = `summary`), and a `<meta http-equiv="refresh" content="0; url=/c#…">`
 plus an "Open the card" link, so a person lands on the claim page with the full link. Its CSP is
-`default-src 'none'`: no script, style or image; it never sees an unsealed key (the claim page, which can, is
-unchanged). A refresh within the same site is not a jump to another app, and nothing runs before it.
+`default-src 'none'; style-src 'self'`: no script or image, only the site's own stylesheet (`/css/pages.css`, served by
+the pages host, which is the page's origin through the `/d` forward; H1 fix 14); it never sees an unsealed key (the
+claim page, which can, is unchanged). `Cache-Control: no-store, no-transform`: without `no-transform` Cloudflare's Web
+Analytics injected its beacon script into the page, which the CSP then blocked (seen 2026-12-12; H1 fix 15). A refresh within the same site is not a jump to another app, and nothing runs before it.
 
 | Link | Title | Description starts |
 |---|---|---|
@@ -123,7 +125,7 @@ The short link depends on the store and the API host; the long link depends on n
 |---|---|---|
 | Size per entry | fragment ≤ 1,024 characters (a full v=2 link with proof is ~680); JSON body ≤ 16 KB | `src/drops.js`, `src/http.js` |
 | Entries | at most 20,000 live entries (~16 MB of JSONL); when full, expired entries are pruned first, else 507 `store_full` and the page posts the long link | `DROPS_MAX` |
-| Expiry | 365 days from creation, then `/d/<id>` answers "unknown here, or it expired" (the long link still works) | `DROPS_TTL_DAYS` |
+| Expiry | 365 days from creation, then `/d/<id>` answers "This short link has expired or was mistyped" (the long link still works) | `DROPS_TTL_DAYS` |
 | Writes per address | 60 an hour (a room behind one NAT still gets a link per person; beyond it, long links) | `src/drops.js` |
 | Writes for the whole site | 2,000 stored links a day (only a write that stores a new link counts: a malformed one, a repeat or a 507 does not; a repeat is answered when the day is used up) | `src/drops.js`, `src/server.js` |
 | Reads per address | 600 `/d` reads a minute, a bucket of their own (not the sign-in routes' 240) | `src/drops.js` |

@@ -2828,7 +2828,7 @@ test('short-link store refusing or down: the send page posts the long link and s
   // An unknown short id is a plain page with what to do, not a redirect.
   const r = await page.request.get('/d/AAAAAAAAAAAAAAAA');
   expect(r.status()).toBe(404);
-  expect(await r.text()).toContain('the long link (it starts with');
+  expect(await r.text()).toContain('This short link has expired or was mistyped.');
   expect(problems).toEqual([]);
 });
 

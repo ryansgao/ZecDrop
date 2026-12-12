@@ -143,16 +143,31 @@ export function dropPreview(link, sender) {
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-/** Response headers for the /d pages: no script, style, image or frame of any kind. */
+/**
+ * Response headers for the /d pages: no script, image or frame of any kind; one style source, the site's own stylesheet
+ * (/css/pages.css: served by the pages host, which is this page's origin because it forwards /d here).
+ */
 export const DROP_PAGE_HEADERS = Object.freeze({
   'content-type': 'text/html; charset=utf-8',
-  'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
-  'cache-control': 'no-store',
+  // no-transform, as the pages' _headers: Cloudflare's Web Analytics injects its beacon script into proxied HTML unless
+  // this is set (seen on /d 2026-12-12; the CSP blocked it, with a console error on every tap). H1 fix 15.
+  'cache-control': 'no-store, no-transform',
   // HSTS (G2 review), as the pages' _headers: a browser that saw the site over https never loads it over plain http.
   'strict-transport-security': 'max-age=63072000',
 });
+
+const STYLESHEET = '<link rel="stylesheet" href="/css/pages.css">';
+
+/** The visible part of every /d page: the site stylesheet's <main>, with the ZecDrop name linking home. */
+const dropBody = (inner) => `<body>
+<main>
+<header><a href="/">ZecDrop</a></header>
+${inner}
+</main>
+</body>`;
 
 /** The page at /d/<id>: preview tags for X (Twitterbot reads the HTML it is sent), then a same-site refresh to /c. */
 export function dropPage({ id, drop, sender, origin = null }) {
@@ -174,11 +189,10 @@ ${url ? `<meta property="og:url" content="${esc(url)}">\n` : ''}<meta name="twit
 <meta name="twitter:title" content="${esc(title)}">
 <meta name="twitter:description" content="${esc(description)}">
 <meta http-equiv="refresh" content="0; url=${esc(target)}">
+${STYLESHEET}
 </head>
-<body>
-<p>${esc(title)}.</p>
-<p><a href="${esc(target)}">Open the card</a></p>
-</body>
+${dropBody(`<p>${esc(title)}.</p>
+<p><a href="${esc(target)}">Open the card</a></p>`)}
 </html>
 `;
 }
@@ -191,11 +205,9 @@ export function dropMissingPage() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZecDrop: link not found</title>
+${STYLESHEET}
 </head>
-<body>
-<p>This short ZecDrop link is unknown here, or it expired. If the sender also gave you the long link (it starts with
-/c#v=2), that one still opens the card. Otherwise ask the sender to send it again.</p>
-</body>
+${dropBody('<p>This short link has expired or was mistyped. Ask the sender to send the link again.</p>')}
 </html>
 `;
 }
@@ -208,11 +220,10 @@ export function dropBusyPage() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZecDrop: too many requests</title>
+${STYLESHEET}
 </head>
-<body>
-<p>Too many requests from this network just now. Wait a minute and open the link again. If the sender also gave you
-the long link (it starts with /c#v=2), that one opens the card without this step.</p>
-</body>
+${dropBody(`<p>Too many requests from this network just now. Wait a minute and open the link again. If the sender also gave you
+the long link (it starts with /c#v=2), that one opens the card without this step.</p>`)}
 </html>
 `;
 }

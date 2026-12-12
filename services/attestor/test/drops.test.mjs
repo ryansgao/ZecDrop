@@ -121,7 +121,7 @@ test('POST /drops stores the public fields under the content id; the same link a
   const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);
   assert.equal(missing.status, 404);
   const mhtml = await missing.text();
-  assert.match(mhtml, /unknown here, or it expired/);
+  assert.match(mhtml, /This short link has expired or was mistyped./);
   assert.doesNotMatch(mhtml, /refresh/);
   assert.equal((await fetch(`${s.base}/d/not-an-id`)).status, 404);
 });
@@ -153,6 +153,65 @@ test('the preview names the sender only when the sender proof verifies with this
   // No amount in the link: nothing about money in the title.
   assert.deepEqual(dropPreview({ n: 't' }, null).title, 'A ZecDrop for one X account');
   assert.deepEqual(dropPreview({ n: 't' }, { xId: '1', handle: 'Al' }).title, '@al made a ZecDrop');
+});
+
+test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDrop name linking home; the preview tags and the refresh are unchanged; no CDN script injection', async (t) => {
+  const s = await start({ dropLimits: { readPerIp: { limit: 2, windowMs: 60_000 } } });
+  t.after(s.close);
+  const l = link({ s: false });
+  const { id } = await (await put(s, { link: l })).json();
+  const target = `/c#${l.replace(/&/g, '&amp;')}`;
+  const shell = (html) => {
+    assert.ok(html.includes('<link rel="stylesheet" href="/css/pages.css">'), 'links the site stylesheet');
+    assert.match(html, /<body>\n<main>\n<header><a href="\/">ZecDrop<\/a><\/header>\n[\s\S]*<\/main>\n<\/body>/);
+    assert.doesNotMatch(html, /<script|style=|<style/i);
+  };
+  const headers = (r) => {
+    // style-src 'self' only for the stylesheet (served by the pages host, the same origin as /d through its forward);
+    // nothing else is allowed. no-transform keeps Cloudflare from injecting its analytics script (fix 15).
+    assert.equal(r.headers.get('content-security-policy'), "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    assert.equal(r.headers.get('cache-control'), 'no-store, no-transform');
+  };
+
+  const page = await fetch(`${s.base}/d/${id}`, { headers: { 'user-agent': 'Twitterbot/1.0' } });
+  assert.equal(page.status, 200);
+  headers(page);
+  const html = await page.text();
+  shell(html);
+  // The head X reads is exactly as before (D10: the preview design is the owner's choice), stylesheet aside.
+  const title = 'A ZecDrop: the link says 0.05 testnet ZEC';
+  const description = 'The sender is not checked. Only the X account it was sealed to can open it; the amount is read from the Zcash network when it opens.';
+  assert.equal(/<head>\n([\s\S]*)<\/head>/.exec(html)[1].replace('<link rel="stylesheet" href="/css/pages.css">\n', ''), [
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<title>${title}</title>`,
+    `<meta name="description" content="${description}">`,
+    '<meta property="og:type" content="website">',
+    '<meta property="og:site_name" content="ZecDrop">',
+    `<meta property="og:title" content="${title}">`,
+    `<meta property="og:description" content="${description}">`,
+    `<meta property="og:url" content="${PAGE}/d/${id}">`,
+    '<meta name="twitter:card" content="summary">',
+    `<meta name="twitter:title" content="${title}">`,
+    `<meta name="twitter:description" content="${description}">`,
+    `<meta http-equiv="refresh" content="0; url=${target}">`,
+    '',
+  ].join('\n'));
+  assert.ok(html.includes(`<p><a href="${target}">Open the card</a></p>`));
+
+  const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);
+  assert.equal(missing.status, 404);
+  headers(missing);
+  const mhtml = await missing.text();
+  shell(mhtml);
+  assert.ok(mhtml.includes('<p>This short link has expired or was mistyped. Ask the sender to send the link again.</p>'));
+  assert.doesNotMatch(mhtml, /refresh|\/c#|v=2/);
+
+  await fetch(`${s.base}/d/${id}`);
+  const busy = await fetch(`${s.base}/d/${id}`);
+  assert.equal(busy.status, 429);
+  headers(busy);
+  shell(await busy.text());
 });
 
 test('a stored copy that was changed is not served: its id no longer matches its content (a restart leaves it out, and leaves the file alone)', async (t) => {
