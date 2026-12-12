@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Live check of the sealed (Post to @handle) flow on a deployed site, up to the X sign-in redirect.
 //
-//   node tests/testnet/sealed-live.mjs --base https://zecdrop.ships.sh [--to 1234] [--from 5678]
+//   node tests/testnet/sealed-live.mjs --base https://zecdrop.ships.sh [--to 1234] [--from 5678] [--pages web/dist]
+//   (--pages: serve the pages from a local build, API still live: the release gate runs this on the new build)
 //
 // Makes a testnet card on /s from a bot-style link, checks it was sealed with the pinned NEAR testnet constants
 // (no key-service call), opens the sealed link on /c, presses "Sign in with X" and checks the redirect the page makes:
@@ -13,6 +14,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { servePages } from './serve-pages.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(here, '../../web/package.json'));
@@ -27,6 +29,7 @@ const to = arg('--to', '1234');
 const from = arg('--from', '5678'); // --from '' : no reclaim copy
 // --resolve <ip>: send the site's hostname to this address (a machine whose DNS still caches a fresh name as missing).
 const resolveIp = arg('--resolve');
+const pagesDir = arg('--pages');
 let failed = false;
 const report = (step, ok, detail = {}) => {
   if (!ok) failed = true;
@@ -41,6 +44,7 @@ async function main() {
   const problems = [];
   try {
     const context = await browser.newContext();
+    if (pagesDir) await servePages(context, origin, path.resolve(pagesDir));
     const api = [];
     let startUrl = null;
     context.on('request', (r) => {

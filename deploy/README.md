@@ -180,16 +180,27 @@ sha256sum` against the commit's `web/js/claim.js`).
 
 Before deploying a change to the pages, run the live open check against the NEW build with the API still live:
 `cd web && npm run build && cd .. && node tests/testnet/sealed-open-live.mjs --base https://zecdrop.ships.sh --pages web/dist
---attest-cmd '<operator-attest command, as in the daily check>'`. It makes an unfunded card through the new send page,
+--attest-cmd '<operator-attest command, as in the daily check>' --to 18446744073709551001`. It makes an unfunded card through the new send page,
 checks that an edited copy is refused after the key release and that the real link opens through the NEAR key network,
 and watches for page errors (two opens of a brand-new card; no money). Deploy only when every step says ok. On
 2026-12-12 a new required tick passed every suite and still broke the daily check on its first deploy; this run would
 have stopped it. `npm run test:unit` also has a fast lint for the same class (every send-page checkbox is ticked by the
-live scripts); it reads the scripts' text, so it is a first warning, not the gate.
+live scripts); it reads the scripts' text, so it is a first warning, not the gate. The operator's pages deploy command
+runs this check first, together with `node tests/testnet/sealed-live.mjs --base https://zecdrop.ships.sh --pages web/dist
+--from ''` (the daily check's first step: seal, then Sign in with X reaches the attestor), and deploys only when both
+pass, so the gate does not depend on someone remembering it.
 
-After every deploy: Health and the HTTPS checks below, then one daily check run as the first step, before anything is
-written down as working; then up to two more, at most three in a relayer hour (each run opens the same card twice, and
-one account may open one card 6 times an hour); and one live scan of a card on the claim page.
+Release checks never use the daily check's card. The one limit operator-attested opens meet is the relayer's: 6 opens
+an hour per identity, and an identity is one X id with one card's salt (operator attestations do not pass through the
+attestor's per-X-id limits). On 2026-12-12 release runs on the daily check's card used up its hour and the scheduled
+check failed. Each open check above seals a new unfunded card, so it has its own hour; the made-up ids
+(`18446744073709551001` before the deploy, `...002` after) only keep release cards apart from the daily check's in the
+logs. Each release spends 4 of the relayer's 300 claims a day for the whole site.
+
+After every deploy: Health and the HTTPS checks below, then the same two checks against the live site (no `--pages`; the
+open check with `--to 18446744073709551002`) and every served file compared with the build, before anything is
+written down as working. A hand run of the daily check is not needed after that; if one is made, make at most one in
+the hour before the scheduled run (each run opens its card twice, and the card allows 6 opens an hour).
 
 ### Deploying the G2 fixes (once; the first deploy after main `d5fa602`)
 

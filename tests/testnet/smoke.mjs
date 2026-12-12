@@ -22,8 +22,8 @@
 // opening only reads its balance. Each run costs two NEAR testnet claims (gas, paid by the relayer account). Do not sweep
 // the smoke card; if it ever is, the Amount check fails loudly ("still holds").
 // Why daily and not only after a deploy: the parts that break without a deploy of ours are outside this repo (NEAR
-// testnet and its MPC signer, the public light-wallet server, X's OAuth, the API host); a deploy is followed by the same
-// run by hand.
+// testnet and its MPC signer, the public light-wallet server, X's OAuth, the API host); a pages deploy runs this run's
+// two scripts on its own cards before and after it (deploy/README.md "Updating"), never on this card.
 //
 // Exit 0: every check passed. Exit 3: a check failed. Exit 1: this script crashed. Notices never change the exit code.
 // Last stdout line: {"ok", "failed": [...], "notices": [{"id", "text"}...], "xapp": "claimed|clear|unchecked", "secs"}.
