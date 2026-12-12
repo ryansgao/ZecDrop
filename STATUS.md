@@ -51,8 +51,15 @@ key service 28, seal 58, web unit 49, Playwright 77 (6 skipped as before) on tha
 
 **2026-12-12, branch `integrate-r3` (B4, A3/A4, E2 and F9 together, not deployed):** attestor 68, relayer 52, key
 service 28, seal 58, live-smoke unit 9, web unit 56, Playwright 87 (6 skipped as before). Engine and regtest are
-unchanged by F9 (last results: engine 7 Rust + 6 WASM on ca97382, regtest 76 checks on `r3-e2`). The lines above are
-older than this one; where they differ, this line is newer.
+unchanged by F9 (last results: engine 7 Rust + 6 WASM on ca97382, regtest 76 checks on `r3-e2`). ~~The lines above are
+older than this one; where they differ, this line is newer.~~ Superseded by the next line.
+
+**2026-12-12, branch `integrate-r3` rebased onto main 7aaff41 (round 3 on top of G4/NU8, not deployed):** attestor 68,
+relayer 52, key service 28, seal 58, live-smoke unit 9, web unit 56, Playwright 87 (6 skipped as before), engine 13 Rust
++ 7 WASM, regtest with `NU8=1` 76 checks + the unit test, 0 failed (`out/run-20261212T060409Z.jsonl`: every tx branch
+42e13092, fee 2,000; step 8 pays a card from its decoded QR code under NU8). The dev stack's attestor per-IP minute is
+raised as the relayer's is (a fast Playwright run passed 240 a minute and three sign-ins got 429, before the rebase too).
+The lines above are older than this one; where they differ, this line is newer.
 
 ## Parts
 
@@ -87,7 +94,7 @@ sign-in, so the X redirect itself is not timed) and the relayer's own logs.
 | Claim page load after the sign-in return | 0.3-0.9 s | 0.4-0.6 s | 0.4 s |
 | Key release: relayer → NEAR gate → MPC answer | 8.5-9.2 s (submit 1.8-2.5 s, final 5.8-6.7 s) | 6.1-7.1 s (waits for the executed answer, not finality) | 6.3-7.0 s |
 | Key arrives → card open (unmask, check against the pinned master key, card module) | 0.35-0.6 s | 0.5-0.7 s (module loaded during the release) | 0.7 s |
-| Card open → Amount row from the chain (scan) | ~2.0 s | ~2.1 s | 2.8-5.8 s: mostly the light-wallet server's call times and the smoke card's age, plus the engine's WASM loading only after opening (fixed in 6e551cb, not deployed); see below |
+| Card open → Amount row from the chain (scan) | ~2.0 s | ~2.1 s | 2.8-5.8 s: mostly the light-wallet server's call times and the smoke card's age, plus the engine's WASM loading only after opening (fixed in 38ae3e8, not deployed); see below |
 | **Sign-in return → card open** | **~9-10 s** | **7.2-8.3 s** | **7.9-8.2 s** |
 | **Sign-in return → money visible (Amount row)** | ~11-12 s (sum of the rows) | 8.8-11.1 s | **10.7-13.9 s** |
 
@@ -97,7 +104,7 @@ smallest. (1) The light-wallet server: the read makes four calls one after anoth
 so the same build read the same smoke card (446 blocks) in 5.8 s and then 2.8 s, 40 s apart. (2) The smoke card's age:
 its birthday is fixed, so each run scans more blocks (de05522's ~2 s runs scanned 72-225 blocks, ca97382's 442-1211);
 an empty card reads in 1.6-1.9 s at 5 blocks, 2.3 s at 300 and 8-11 s at 1000-2000 (BACKLOG C4). (3) ca97382 loaded the
-claim engine's WASM only after the card opened (fixed in 6e551cb, not deployed). Same card, same minutes, builds
+claim engine's WASM only after the card opened (fixed in 38ae3e8, not deployed). Same card, same minutes, builds
 alternating, 2146-2150 blocks: ca97382 8.6 / 8.4 / 8.0 s with the WASM asked for 0-45 ms after opening; r3-f9
 8.5 / 6.8 / 8.6 s with it asked for 6.2-6.5 s before opening, during the key release. The live script logs
 `blocksScanned`, so compare smoke timings only between runs with similar counts.
