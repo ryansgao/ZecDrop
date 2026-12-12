@@ -16,7 +16,10 @@ off.
 |---|---|---|
 | Read the card | `zcard::LiberatedPayment::parse` → BIP 39 seed → ZIP 32 account 0 spending key | `packages/card` (vendored ZODL `liberated_payment.rs`) |
 | Check the server | `GetLightdInfo`: chain name and consensus branch id for the next block must match ours (Zebra calls regtest `test`). Testnet has NU8 (0x42E13092) from 4,726,000; mainnet has no NU8 height yet. Regtest has no fixed heights: the engine takes the node's own upgrade from its branch id (NU7 or NU8) | `zcash_protocol` `BranchId::for_height` |
-| Scan | `GetTreeState(birthday − 1)` seeds an in-memory note commitment tree; `GetBlockRange(birthday..=tip)` is trial-decrypted block by block. If that tree state is not the parent of the first block (a server serving tree states of an abandoned branch, as testnet.zec.rocks did for 4,726,000..4,727,984 after NU8), the scan starts again 500, then 5,000, then 50,000 blocks back | `zcash_client_backend::scanning::scan_block`, `SpendIdentifiers` (spend detection by nullifier), `shardtree` `MemoryShardStore` |
+| Scan | `GetTreeState(birthday − 1)` seeds an in-memory note commitment tree; `GetBlockRange(birthday..=tip)` is trial-decrypted block by block, asked for at most 5,000 blocks a call; a stream the
+site's front cuts after some progress (it ends each stream after 120 s) resumes from the next block, and one cut before
+any block fails with no retry loop (G2 review). Every gRPC-web call is made with fetch credentials `omit`, so no cookie
+of the page's site goes with a chain read. If that tree state is not the parent of the first block (a server serving tree states of an abandoned branch, as testnet.zec.rocks did for 4,726,000..4,727,984 after NU8), the scan starts again 500, then 5,000, then 50,000 blocks back | `zcash_client_backend::scanning::scan_block`, `SpendIdentifiers` (spend detection by nullifier), `shardtree` `MemoryShardStore` |
 | Choose notes | every unspent Ironwood note with at least `minConfirmations` (default **10**, the upstream wallet default for received notes, `ConfirmationsPolicy::default().untrusted`); anchor = tree root at `tip − minConfirmations + 1` | `shardtree` checkpoints and witnesses |
 | Fee | ZIP 317 with ZIP 2009 (1,000 zats per action on testnet since 4,465,026: 2,000 for a one-note sweep), computed by the builder for this exact shape at the target height (no constant in our code) | `zcash_primitives` `zip317::FeeRule::standard()`, `Builder::get_fee` |
 | Build + prove | one Ironwood bundle: all notes in, one output of `total − fee`, **OVK discarded** (`None`), empty memo; v6 transaction, expiry = upstream default delta | `zcash_primitives` `Builder::add_ironwood_spend` / `add_ironwood_output` / `build` (Halo 2, cached proving key) |
@@ -81,9 +84,10 @@ No Rust on the host; everything builds in Docker (`scripts/dock.sh`, the `packag
 `zcard-card-builder:3`; cargo caches in volumes `zcard-engine-*`).
 
 ```bash
-scripts/dock.sh cargo test --release   # 13 unit tests (amounts, params, NU8 branch check, fees, recipient rules, link → key, pass-on card, scan restart)
+scripts/dock.sh cargo test --release   # 14 unit tests (amounts, params, NU8 branch check, fees, recipient rules, link → key, pass-on card, scan restart)
 scripts/build-wasm.sh                  # rebuilds pkg/ (4.1 MB)
-node --test tests/wasm.test.mjs        # 7 WASM tests in Node: address rules, error kinds, NU8 server, gRPC-web against a fake server
+node --test tests/wasm.test.mjs        # 10 WASM tests in Node: address rules, error kinds, NU8 server, gRPC-web against a fake server,
+                                       # credentials omitted, 5,000-block ranges, resume after a cut stream
 tests/regtest/run.sh                   # from the repo root: the real chain, browser and Node (step 7)
 ```
 

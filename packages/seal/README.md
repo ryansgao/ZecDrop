@@ -20,7 +20,7 @@ The envelope library for sealed cards: FORMAT-v1 sections 2 (sealed link), 3 (en
 
 ```bash
 npm install          # local only
-npm test             # tsc build + esbuild bundle + node --test (58 tests, ~8 s)
+npm test             # tsc build + esbuild bundle + node --test (59 tests, ~8 s)
 npm run typecheck    # src + tests + scripts
 npm run vectors      # regenerate the known-answer vectors (only when the format changes on purpose)
 ```

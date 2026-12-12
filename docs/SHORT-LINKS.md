@@ -154,7 +154,9 @@ reaches the tunnel with one shared address instead of the visitor's, every write
 every `/d` read one 600-a-minute bucket. Checked so far only with a local Envoy; the live check is in
 `deploy/README.md`.
 
-The store is `drops.jsonl` next to the attestor key, in the same persistent volume: append-only. Loading never writes
+The store is `drops.jsonl` next to the attestor key, in the same persistent volume: ~~append-only~~ appended to, and
+rewritten only by a prune (below). A last line torn by a crash or a full disk during an append is skipped alone, and the
+next link starts a new line (as in `keeps.jsonl`; since the G2 review). Loading never writes
 it: a line that does not match its id, fails today's checks or looks expired is only left out of memory (logged as
 `drops_skipped_on_load`), so a code change or a clock that is wrong at start loses nothing. The file is rewritten
 only when a full store prunes entries that have expired; lines it could not read are carried over verbatim then, and so

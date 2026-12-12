@@ -1,9 +1,9 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12) and kept cards (rev 6, 2026-12-12)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12) and the G2 review (rev 7, 2026-12-13)
 
 The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
 never needed to open a card.
 
-**What the deployed site uses (testnet, main `b005ab2`):**
+**What the site uses (testnet; deployed `b005ab2`, plus the rev 7 changes once the G2 fixes are deployed):**
 
 | Link | Made by | Form | Section |
 |---|---|---|---|
@@ -14,6 +14,12 @@ never needed to open a card.
 
 Testnet sealed cards are opened through the NEAR gate and the claim relayer (sections 3.1, 4); regtest cards through
 the mock key service (section 4); mainnet sealed cards are refused (no gate).
+
+Rev 7 (2026-12-13, G2 security review) changes no link or envelope bytes. Section 5: the session cookie's HMAC key
+tag is `zecdrop-session-key-v2` (every v1 session is refused, so everyone signs in with X once more); the per-X-id
+limits count attestations (one per salt), 20 an hour and 24 a day; the attestor signs only the networks in
+`ATTESTOR_NETWORKS` (the testnet deploy: `t`). Section 2: sealed links are built only for an https origin (plain http
+only on localhost). Section 6: a send link's `to=` is used only after the sender ticks that it is the person meant.
 
 Rev 6 (2026-12-12) changes no bytes on the wire. It writes down the kept card (section 2.3) and its routes and the
 `signin=full` sign-in (section 5), and corrects section 4: the relayer waits for the executed outcome, not finality.
@@ -63,6 +69,9 @@ https://gift.zodl.com/#v=1&key=<zgift bech32m>&height=<birthday>[&amount=<ZEC de
 https://<our host>/c#v=<1|2>&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>[&s=<envelope for sender>][&a=<ZEC>][&from=<sender display>][&p=<sender proof>]
 ```
 
+- `<our host>` is an https origin (`packages/seal` refuses to build a link for plain http except on localhost,
+  127.0.0.1 or [::1], rev 7): a link to an http page can be rewritten on the network path by someone who then reads the
+  card from the fragment.
 - `n`: network (mainnet / testnet / regtest). `h`: birthday height of the card (section 1 `height`). It lives in the
   link only: the envelope seals exactly the 32 card-secret bytes (section 3) and nothing else.
 - `r`, `s`: base64url (no padding) envelopes (section 3). `s` is optional (absent = no reclaim via X).
@@ -369,8 +378,9 @@ All binary values in JSON are lowercase hex.
   forwarded these cookies to a third-party server: every session made under the v1 key is refused); `HttpOnly; Secure; SameSite=Strict; Path=/`, 30 days (the
   name drops `__Host-` and the cookie drops `Secure` only for a loopback callback or mock mode). Then
   `POST /session` → `{signed_in, x_id, handle, expires}`, `POST /session/attest {network, salts:[≤2 hex], app_pk}` →
-  `{x_id, expiry, attestations:[{identity, attestation}]}` (same checks, rate limit and signed message as the
-  callback), `POST /session/end` clears it and ends every session of that id issued until then, on every browser (a
+  `{x_id, expiry, attestations:[{identity, attestation}]}` (same checks, rate limits and signed message as the
+  callback; rev 7: per X id, each attestation counts, 20 an hour (429 `xid_rate_limited`) and 24 a day (429
+  `xid_daily_limited`), both checked before either is charged; on the callback they come back as `#error=`), `POST /session/end` clears it and ends every session of that id issued until then, on every browser (a
   per-id cutoff kept next to the attestor key; a session with `iat` ≤ its id's cutoff is refused). The claim page
   never opens a card by itself through a session: one tap, because each try is a key-network claim recorded on NEAR.
   **Sender (rev 4):** `GET /oauth/start?return_to=<page>/s&signin=1` (no `network`, `salts` or `app_pk`: 400
@@ -389,6 +399,9 @@ All binary values in JSON are lowercase hex.
   All the `/session*`, `/keeps*` and `/drops` routes answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS` or
   `PUBLIC_ORIGIN` (mock mode: a loopback origin) and `Sec-Fetch-Site`, if sent, is `same-origin`; they send no CORS headers. What a
   session proves: this browser completed X sign-in as that id within 30 days.
+- **Networks** (rev 7): the attestor signs identities only for the networks in `ATTESTOR_NETWORKS` (default `t,r`; the
+  testnet deploy sets `t`); any other is 400 `bad_network` (`#error=bad_network` from `/oauth/start`), and the
+  operator tool refuses it too. A mainnet gate gets a fresh attestor key (`docs/BACKLOG.md`, Deferred by rule).
 - **Mock mode** (loopback only): `POST /attest { x_access_token: "mock:<id>", x_id, salts, network, app_pk }` signs with
   tag `mock`. A key service accepts only its configured mode's tag, so mock and real attestations never cross.
 
@@ -397,6 +410,9 @@ All binary values in JSON are lowercase hex.
 Mention `@zecdrop <amount> [@handle]` as a reply. Recipient = the explicit handle, otherwise the author of the replied-to
 post. The bot replies once to the sender's post with `https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>`,
 sets `exclude_reply_user_ids=[recipient id]`, never sees card secrets, rate-limits per sender, and caps daily spend.
+The send page (rev 7) makes a card for a `to=` id only after the sender ticks "This is the person I mean" beside a
+same-tab link to `https://x.com/i/user/<id>`; editing the field clears the tick, and a recipient the sender typed needs
+none, so a forged `to=` in someone else's link cannot silently pick the recipient.
 
 ## 7. Mode 1: send by message (bearer link)
 

@@ -8,7 +8,7 @@ review: same-origin code beside the claim page's storage), so it runs from anoth
 
 ```bash
 npm install                 # @playwright/test 1.65.2 + @scure/base 2.4.0 (tests) + qr 0.7.2 (the QR encoder the build ships)
-npm test                    # 60 unit tests (node:test) + 104 end-to-end tests, 6 skipped (Playwright, system Chromium), ~2.5 min
+npm test                    # 63 unit tests (node:test) + 112 end-to-end tests, 6 skipped (Playwright, system Chromium), ~2.5 min
 node dev-server.mjs         # starts services/dev.mjs (mock attestor + mock relayer + key service), serves http://127.0.0.1:8790
 LIGHTWALLETD_URL=http://127.0.0.1:<port> node dev-server.mjs   # also claim in the browser (gRPC-web server)
 npm run build               # static deploy in dist/ (pages + seal bundle + card and engine WASM + qr.js + favicon.ico + _headers/_redirects)

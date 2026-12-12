@@ -25,7 +25,7 @@ Ed25519) and, when `packages/seal/dist` is built, verifies a live attestation wi
 
 ```
 npm install
-npm test                                   # 87 tests (session: test/session.test.mjs; sender proof: test/sender.test.mjs; short links: test/drops.test.mjs; kept cards: test/keeps.test.mjs):
+npm test                                   # 101 tests (session: test/session.test.mjs; sender proof: test/sender.test.mjs; short links: test/drops.test.mjs; kept cards: test/keeps.test.mjs):
                                            # mock, real-mode lockout, OAuth PKCE + state cookie, mode tag,
                                            # bind guard, X id < 2^64, trusted proxy, rate limits, lookup, NEAR app key
                                            # checks + gate/seal byte vector, sender proof vector + route checks,

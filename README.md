@@ -19,6 +19,9 @@ Berkeley open-source project, started 2026-12-04.
    - **Post to @handle.** Type the recipient's `@handle` or numeric X id. Only that X account can open the card. A
      second sealed copy goes to your own X account, so you can take the money back until it is claimed. Optional:
      **Sign in with X** first; the claim page then shows "@you — checked with X" before the recipient signs in.
+     When you came from a link that already names the recipient (`/s#to=<X id>`, as the reply bot makes), the page
+     asks you to tick **This is the person I mean** next to a link to that account's X profile before it makes the
+     card; a recipient you typed yourself needs no tick.
 3. Enter the amount and tap **Make card**. The card is made in your browser; its key never leaves it.
 4. **Fund it.** Send the amount plus 0.0001 ZEC (the card's fee reserve) to the card's address from a testnet wallet:
    scan the QR code (a ZIP 321 payment request) or copy the address and amount. The page shows when the payment is in
@@ -67,15 +70,16 @@ On testnet the address must come from a testnet wallet. Research behind the list
 
 ## What the site can and cannot see
 
-The pages are static files with a strict Content-Security-Policy and no third-party script. Everything after `#` in a
-link stays in your browser: browsers do not send it to servers.
+The pages are static files with a strict Content-Security-Policy and no third-party script, served over https only
+(plain http gets a redirect, and the pages refuse to make or pass on a card when opened over plain http). Everything
+after `#` in a link stays in your browser: browsers do not send it to servers.
 
 | Part | Sees | Never sees |
 |---|---|---|
 | Pages host | Every request to the site and your IP address (it also forwards the API calls below) | The link after `#` (the card) |
 | Sign-in service (the attestor) | Your numeric X id and handle when you sign in, logged with the card it signed for; the handle you look up on the send page; the public sealed fields of short links and kept cards (the same fields a posted long link shows) | A card's key; your X token after the sign-in (revoked at once); your posts or messages |
 | Claim relayer and NEAR testnet | A per-card hash of your X id and a one-time public key. The claim is a public NEAR transaction: anyone who has the link can tell the card was opened, and when | Your X id in the clear; the released key (the answer on chain is masked with a one-time key only your browser holds) |
-| Zcash light-wallet server (a public testnet server, reached through the site's proxy) | Which blocks your browser scans, and the shielded transaction it sends; your IP address, which the proxy passes on in its forwarding headers | Which card you are reading (the browser decrypts blocks itself) |
+| Zcash light-wallet server (a public testnet server, reached through the site's proxy) | Which blocks your browser scans, and the shielded transaction it sends | Which card you are reading (the browser decrypts blocks itself); your IP address and cookies: the proxy passes on only the headers gRPC needs (~~it passed your address on in its forwarding headers~~ until the G2 fixes) |
 
 What the operator can do: the attestor's signing key is what the key network trusts to say who signed in. Whoever holds
 that key (the operator of the API host) can attest any X id and so open any sealed card, kept cards included. On testnet
@@ -88,11 +92,12 @@ pages; their source is this repository. A trusted-hardware attestor (design: `do
 |---|---|
 | Networks | Zcash testnet and NEAR testnet; mainnet sealed cards are refused and claiming mainnet cards in the browser is off |
 | Amount | More than 0.00005 ZEC, at most 8 decimals. A card is funded with the amount + 0.0001 ZEC; claiming a card paid in one payment costs 0.00002 ZEC on testnet (ZIP 2009) and the rest goes to the claimant |
-| Opening sealed cards | 20 per X account per hour; 6 key releases per card per hour; 300 for the whole site per day |
+| Opening sealed cards | Per X account, 20 sign-in checks an hour and 24 a day (a card with a reclaim copy uses two, so about 12 openings a day); 6 key releases per card per hour; 300 key releases a day for the whole site (one opening can use more than one) |
 | Sign-in | 30 days on a browser after opening a card or Your kept cards; 1 hour for the send page's sign-in, which cannot open cards |
 | Short links | Kept 365 days (the long link works without them); 60 new ones per hour per address, 2,000 per day for the site |
 | Kept cards | 200 per X account, 50 new per account per day; no expiry |
-| Light-wallet calls | 120 a minute per visitor per call type, 600 a minute for the site |
+| Light-wallet calls | 120 a minute per visitor and 600 a minute for the whole site, each per call type; block downloads 60 a minute per visitor, each ending after 120 s (the page picks up where it stopped) |
+| `@handle` lookups on the send page | X bills them; capped at 2 USD a month for the site. Over the cap, type the numeric X id |
 
 Exact values, where each is enforced and why: `docs/SHORT-LINKS.md`, `docs/KEEP.md`, `services/attestor/README.md`,
 `services/relayer/README.md`, `deploy/README.md`.
@@ -113,14 +118,15 @@ and the key service for regtest cards, all on loopback. It talks to no chain: cl
 light-wallet server (`LIGHTWALLETD_URL=…`; `tests/regtest/README.md` runs Zebra with one).
 
 Tests: `cd web && npm test` (unit + Playwright), `npm test` in each `services/*` and in `packages/seal`,
-`tests/regtest/run.sh` (a Zebra regtest chain in Docker), `node --test tests/testnet/*.test.mjs`. Commands and last
+`tests/regtest/run.sh` (a Zebra regtest chain in Docker), `node --test tests/testnet/*.test.mjs`,
+`node --test tests/deploy/envoy.test.mjs` (the front's config in Envoy, Docker). Commands and last
 results for every part: `STATUS.md`. Deploying the API host and the pages: `deploy/README.md`.
 
 ## Repository
 
 | Path | What |
 |---|---|
-| `web/` | The pages: send `/s`, claim `/c`, kept cards `/k` (static, strict CSP); `web/probe` is a phone probe of X's in-app viewer |
+| `web/` | The pages: send `/s`, claim `/c`, kept cards `/k` (static, strict CSP); `web/probe` is a phone probe of X's in-app viewer, not part of the site's build |
 | `packages/seal` | The seal: identity-based envelopes to an X id, sealed links, sender proofs (TypeScript, @noble) |
 | `packages/card` | The ZIP 324 card: secret, link, card address (Rust, librustzcash; WASM for the browser) |
 | `packages/engine` | The claim engine: scan, build, prove and send the sweep in the browser (Rust → WASM) |
@@ -129,7 +135,7 @@ results for every part: `STATUS.md`. Deploying the API host and the pages: `depl
 | `services/relayer` | Sends the gate's `claim` on NEAR and pays the gas |
 | `services/keyservice` | Stand-in key network for regtest cards only |
 | `services/bot` | `@zecdrop` reply bot (tested against a mock X; not deployed) |
-| `deploy/` | The API host: Envoy + attestor + relayer in locked containers |
+| `deploy/` | The API host: Envoy + attestor + relayer in locked containers, and the runbook for both halves |
 | `tests/` | Regtest chain tests (Zebra), live testnet checks and the daily smoke |
 
 Docs: `docs/FORMAT-v1.md` (the link and envelope formats every part shares), `docs/SHORT-LINKS.md`, `docs/KEEP.md`,
