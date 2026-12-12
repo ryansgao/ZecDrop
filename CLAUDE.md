@@ -56,7 +56,7 @@ If you need a fact not here, read the primary source (ZIP text, crate source) â€
 ## Working rules
 
 - Testnet first (Zcash testnet + NEAR testnet). Mainnet only behind per-card caps after review.
-- Dates in this repo's docs are UTC: take them from `date -u`. The development machine's local clock is UTC+13, a day ahead of
-  UTC for half of every day, so a plain `date` writes tomorrow (2026-12-12: 41 doc lines said 13 Dec for events of the 12th).
+- Dates in this repo's docs are UTC: take them from `date -u`. The development machine's local clock is UTC+13, a calendar day ahead of
+  UTC from 11:00 to 24:00 UTC each day, so a plain `date` writes tomorrow (2026-12-12: 41 doc lines said 13 Dec for events of the 12th).
 - Every claim about Zcash behaviour in a PR description cites a ZIP, a file:line in an upstream repo, or a test.
 - Tests run against a real NU7 node (Zebra regtest/testnet), not only mocks.
