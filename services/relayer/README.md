@@ -50,6 +50,13 @@ In this order; a request that fails one never reaches NEAR, so it costs us nothi
 | per-identity limit (6 / h; the identity is one X account's identity for one card), counted only on the first sight of a valid attestation | 429 `identity_rate_limited` with `retry_after_s` (seconds until its hour resets) |
 | global cap, `RELAYER_DAILY_CAP` claims per 24 h (default 300), counted only after all checks (a refusal here does not charge the identity) | 429 `daily_cap_reached` |
 
+Why 6 an hour for one account on one card: a recipient opens a card once, sometimes again after closing the tab or when
+a proof expired, and every open sends one `gate.claim` the relayer pays gas for; 6 leaves room for those retries and
+bounds what one card can cost in an hour. The account-wide bounds are the attestor's (20 proofs an hour, 24 a day per X
+account) and the daily cap above. Counted on 2026-12-12: one run of the daily live check opens its card twice (the
+edited copy and the real link), so at most three runs fit in one window; the owner's final review opens each of its
+cards at most twice. The two never share an identity (a different account and different cards).
+
 Limits are in memory and reset on restart.
 
 **Replays.** Every `gate.claim` argument is public on NEAR once the first transaction lands, so anyone could re-post
