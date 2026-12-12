@@ -155,7 +155,7 @@ test('funding watch states shown one by one: waiting text, then seen in a block 
   await makeBearer(page);
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', 'waiting');
-  await expect(status).toHaveText(/^Waiting for the payment\. It shows here once it is in a block, about a minute after you send it/);
+  await expect(status).toHaveText(/^Waiting for the payment\. Usually a few minutes; on the test network it can take 10 minutes or more\. This page updates by itself\. If you already paid, do not pay again\./); // H1 fix 9
   await expect(page.locator('#fund-request')).toBeVisible();
   // Back from the wallet app: the page checks at once.
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

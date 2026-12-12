@@ -726,14 +726,14 @@ async function claimHere(kind, to) {
     const sweep = await here.engine.call('sweep', { to, endpoint }, (p) => {
       // From here on the transaction may be on the network, whatever its answer says (or if none comes).
       if (p.stage === 'broadcasting' && p.txid) {
-        attempt = { txid: p.txid, targetHeight: p.targetHeight, expiryHeight: p.expiryHeight, valueZats: p.valueZats, kind };
+        attempt = { txid: p.txid, targetHeight: p.targetHeight, expiryHeight: p.expiryHeight, valueZats: p.valueZats, kind, at: Date.now() };
         here.sent.push(attempt);
         if (kind === 'keep') listKept(here.keepCard);
       }
       onEngineProgress(p);
     });
     step('send', 'done');
-    attempt ??= { txid: sweep.txid, targetHeight: sweep.targetHeight, expiryHeight: sweep.expiryHeight, valueZats: sweep.valueZats, kind };
+    attempt ??= { txid: sweep.txid, targetHeight: sweep.targetHeight, expiryHeight: sweep.expiryHeight, valueZats: sweep.valueZats, kind, at: Date.now() };
     if (!here.sent.includes(attempt)) here.sent.push(attempt);
     if (kind === 'keep') listKept(here.keepCard);
     showSent(attempt, false);
@@ -1073,7 +1073,9 @@ async function watchLoop(endpoint) {
       $('txid').textContent = c.txid;
       setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, maybe: true }));
     }
-    setText('confirmations', watchLineText({ confirmations: n, height: mined?.height, kind, failures, wanted: CONFIRMATIONS_WANTED }));
+    setText('confirmations', watchLineText({
+      confirmations: n, height: mined?.height, kind, failures, wanted: CONFIRMATIONS_WANTED, network: state.net, sinceMs: (mined?.c ?? here.sent[0]).at,
+    }));
     show('tx', true);
     if (n >= CONFIRMATIONS_WANTED) {
       step('confirm', 'done');

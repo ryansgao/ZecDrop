@@ -305,6 +305,23 @@ function agoText(blocks) {
   return h < 48 ? ` about ${h} hours ago` : ` about ${Math.round(h / 24)} days ago`;
 }
 
+// ---- waits on the test network (H1 fix 9) ----
+// Measured on public testnet (STATUS "Now", 2026-12-12): a shielded payment waits 8-11 minutes or more for its block, not
+// the ~25 s of a mainnet block (ZIP 218). Only the test network's lines say so; mainnet keeps its own figures.
+
+/** Whether a network code ('t') or the engine Summary's network name ('testnet') is the test network. */
+export function isTestNetwork(network) {
+  return network === 't' || network === 'testnet';
+}
+export const TESTNET_WAIT = 'on the test network it can take 10 minutes or more';
+
+/** " Checking for 3 minutes so far." style tail from `sinceMs` to `nowMs`: whole minutes, '' under one minute or unknown. */
+function minutesSince(sinceMs, nowMs) {
+  if (!Number.isFinite(sinceMs) || !Number.isFinite(nowMs)) return null;
+  const m = Math.floor((nowMs - sinceMs) / 60_000);
+  return m >= 1 ? `${m} minute${m === 1 ? '' : 's'}` : null;
+}
+
 /** Older than this, the light-wallet server's newest block means the server is behind (blocks come every ~25 s). */
 export const STALE_TIP_SECONDS = 15 * 60;
 
@@ -334,7 +351,7 @@ export function serverBehind({ birthday, tip, tipTime } = {}, nowMs = Date.now()
  */
 export function cardChainState({
   stated, balanceZats, spendableZats, blocksToWait = 0, spentZats = 0, lastSpentHeight = null, tip, tipTime = null,
-  birthday, minConfirmations = 10, keepable = false,
+  birthday, minConfirmations = 10, keepable = false, network = null,
 } = {}, nowMs = Date.now()) {
   const bal = BigInt(balanceZats ?? 0);
   const spendable = BigInt(spendableZats ?? 0);
@@ -361,11 +378,13 @@ export function cardChainState({
       };
     }
     const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
+    const shows = isTestNetwork(network)
+      ? `If it was just sent, it usually shows up within a few minutes, but ${TESTNET_WAIT}; it can be moved about ${confirmMin} minutes after it shows up: `
+      : `If it was just sent, the money shows up within a block or two (about a minute) and can be moved about ${confirmMin} minutes after that: `;
     return {
       state: 'unfunded',
       text: 'nothing on the Zcash network yet',
-      warn: `${stated ? `The link says ${stated} ZEC, but nothing` : 'Nothing'} has arrived on this card yet. ` +
-        `If it was just sent, the money shows up within a block or two (about a minute) and can be moved about ${confirmMin} minutes after that: ` +
+      warn: `${stated ? `The link says ${stated} ZEC, but nothing` : 'Nothing'} has arrived on this card yet. ${shows}` +
         'keep this page open and tap Check again then. If it stays empty, ask the sender: they may not have paid it yet.',
     };
   }
@@ -570,10 +589,14 @@ export function sentText({ kind, zec, confirmed = false, maybe = false }) {
  * The confirmations line while the page watches a sweep. `failures` counts polls in a row that could not reach the
  * light-wallet server; from 3 on the line says so, and what to expect.
  */
-export function watchLineText({ confirmations = 0, height = null, kind, failures = 0, wanted = 10 }) {
+export function watchLineText({ confirmations = 0, height = null, kind, failures = 0, wanted = 10, network = null, sinceMs = null }) {
   const pass = kind === 'pass';
   const down = failures >= 3;
   if (!confirmations) {
+    if (!down && isTestNetwork(network)) {
+      const ago = minutesSince(sinceMs, Date.now());
+      return `Waiting for the first block. On the test network this can take 10 minutes or more; this page updates by itself.${ago ? ` Sent ${ago} ago.` : ''}`;
+    }
     if (!down) return 'Waiting for the first block (about 25 seconds)…';
     return "Can't reach the Zcash network server to check on it just now; still trying. If it went out, it shows " +
       `${pass ? 'on the new card' : 'in your wallet'} within about 20 minutes. If not, open this card link again to check.`;
@@ -880,7 +903,7 @@ export const FUNDED_CONFIRMATIONS = 10;
  * `requestZats` is null once enough has arrived (the request is hidden then, so nobody pays twice). `warn` names money
  * that reached the card in the old Orchard pool, which the claim page cannot move ('' for none).
  */
-export function fundingState(sum, wantZats, nowMs = Date.now()) {
+export function fundingState(sum, wantZats, nowMs = Date.now(), { sinceMs = null } = {}) {
   const want = BigInt(wantZats);
   const bal = BigInt(sum?.balanceZats ?? 0);
   const spendable = BigInt(sum?.spendableZats ?? 0);
@@ -899,6 +922,11 @@ export function fundingState(sum, wantZats, nowMs = Date.now()) {
     if (behind) {
       return out('behind', `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
         'so it cannot see a payment yet. This page keeps checking.', want);
+    }
+    if (isTestNetwork(sum?.network)) {
+      const so = minutesSince(sinceMs, nowMs);
+      return out('waiting', `Waiting for the payment. Usually a few minutes; ${TESTNET_WAIT}. This page updates by itself. ` +
+        `If you already paid, do not pay again.${so ? ` Checking for ${so} so far.` : ''}`, want);
     }
     return out('waiting', 'Waiting for the payment. It shows here once it is in a block, about a minute after you send it ' +
       '(a payment still waiting for a block cannot be seen yet). This page keeps checking.', want);

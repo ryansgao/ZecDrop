@@ -1221,7 +1221,7 @@ const FUND_WANT = 5_010_000n;
 
 test('funding states: waiting, server behind, seen in a block (n of 10), enough confirmations, already claimed', () => {
   assert.equal(FUNDED_CONFIRMATIONS, 10);
-  let st = fundingState(scanOf(), FUND_WANT, FUND_NOW);
+  let st = fundingState(scanOf({ network: 'mainnet' }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'waiting');
   assert.equal(st.done, false);
   assert.equal(st.requestZats, FUND_WANT);
@@ -1583,4 +1583,29 @@ test('H1 fix 11: the out-of-date line names the amount the card was made for; Ma
 
 test('lead 7 B: the sender-check line says the site may have answered busy, not only not at all', () => {
   assert.match(SENDER_CHECK_FAILED_TEXT, /did not answer or is busy/);
+});
+
+test('H1 fix 9: wait times on the test network say 10 minutes or more (mainnet keeps its figures), with the time waited so far', () => {
+  const T10 = /on the test network it can take 10 minutes or more/;
+  // Send page, funding watch: testnet, with the minutes since the watch started; mainnet unchanged.
+  let st = fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 3 * 60_000 - 5_000 });
+  assert.equal(st.state, 'waiting');
+  assert.equal(st.text, 'Waiting for the payment. Usually a few minutes; on the test network it can take 10 minutes or more. ' +
+    'This page updates by itself. If you already paid, do not pay again. Checking for 3 minutes so far.');
+  assert.doesNotMatch(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 20_000 }).text, /so far/);
+  assert.match(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 61_000 }).text, /Checking for 1 minute so far\.$/);
+  assert.match(fundingState(scanOf({ network: 'mainnet' }), FUND_WANT, FUND_NOW).text, /about a minute after you send it/);
+  // Claim page, nothing arrived yet: testnet says 10 minutes or more and to tap Check again (this line does not update itself).
+  const NOW = 1_765_000_000_000;
+  const args = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 30, minConfirmations: 10 };
+  const t = cardChainState({ ...args, network: 'testnet' }, NOW).warn;
+  assert.match(t, T10);
+  assert.doesNotMatch(t, /about a minute/);
+  assert.match(t, /keep this page open and tap Check again/);
+  assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).warn, /within a block or two \(about a minute\)/);
+  // Claim page, a sent sweep before its first block.
+  assert.equal(watchLineText({ kind: 'send', network: 't' }), 'Waiting for the first block. On the test network this can take 10 minutes or more; this page updates by itself.');
+  assert.equal(watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 4 * 60_000 }),
+    'Waiting for the first block. On the test network this can take 10 minutes or more; this page updates by itself. Sent 4 minutes ago.');
+  assert.equal(watchLineText({ kind: 'send', network: 'm' }), 'Waiting for the first block (about 25 seconds)…');
 });

@@ -844,6 +844,7 @@ function startFunding(section, card, { amount, network }) {
   }
   setFundStatus('waiting', 'Checking the Zcash network for the payment…');
   const pollMs = config.confirmPollMs || 25_000;
+  const since = Date.now(); // the waiting line counts from here (H1 fix 9)
   const poll = async () => {
     clearTimeout(funding.timer);
     funding.timer = null;
@@ -854,7 +855,7 @@ function startFunding(section, card, { amount, network }) {
       funding.engine ??= createEngine(config.engineDeadlines || {});
       const sum = await funding.engine.call('scan', { link: card.link, endpoint: location.origin + LIGHTWALLETD_PATH, minConf: FUNDED_CONFIRMATIONS });
       if (gen !== funding.gen) return;
-      st = fundingState(sum, want);
+      st = fundingState(sum, want, Date.now(), { sinceMs: since });
       setFundStatus(st.state, st.text);
       setFundStep(st);
       setText('fund-warn', st.warn);
