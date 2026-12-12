@@ -124,7 +124,7 @@ ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and
    the signed-in sender's own id (`reclaimNeedsConfirm` in `js/util.js`).
 9. **Claiming in the browser is off for mainnet cards** (project rule: testnet first). Zodl still works for them.
 10. **"Pass it on" sets the new card's amount to sweep − 10,000** (its own fee reserve), so whoever claims it next
-    receives that face value exactly; the page waits for 10 confirmations, the engine's default before a card's money
+    receives at least that face value (the sweep fee is 2,000 under ZIP 2009, not the whole 10,000); the page waits for 10 confirmations, the engine's default before a card's money
     can be spent again.
 11. **NEAR GATE and MPK are code, not config.** `js/near-constants.js` is the one place the pages take them from (a
     unit test ties it to `packages/seal` `NEAR_CKD` and `docs/NEAR.md`). `/api/config` is served by the backend in

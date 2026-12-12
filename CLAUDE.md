@@ -13,9 +13,15 @@ If you need a fact not here, read the primary source (ZIP text, crate source) â€
   (no net inflows). Never target Orchard as a destination for new value. Sapling outputs still valid but not used here.
 - **zcashd is retired** (halted 2026-07-18). Nodes: Zebra, Zakura. Light-wallet servers: lightwalletd, Zaino, Zinder.
   Compact blocks from lightwalletd/Zaino carry **no block header**.
-- **Fees: ZIP 317** (marginal fee 5,000 zats, grace 2 actions; Rev 2 / ZIP 2009 may lower to 1,000 â€” check before hardcoding). Never hardcode 1,000.
+- **NU8 is live on testnet only** (ZIP 280, branch id 0x42E13092, testnet height 4,726,000, 2026-12-11; mainnet height not
+  set). v5/v6 stay valid; the engine still builds v6. Crates with NU8 exist only on librustzcash main (pinned rev in Cargo.toml).
+  The public testnet split at 4,726,000: transactions built by pre-NU8 wallets after that height exist only on the dead branch.
+- **Fees: ZIP 317** with ZIP 2009 (Rev 2): marginal fee **1,000** zats from testnet 4,465,026 / mainnet 3,590,000
+  (5,000 before), grace 2 actions, so a one-note sweep pays 2,000 of the 10,000 reserve. Take it from
+  `zcash_primitives` (`marginal_fee(params, height)`), never hardcode either number.
 - Use **upstream librustzcash** crates (`zcash_primitives`, `zcash_client_backend`, `zcash_keys`, `zcash_transparent`,
-  `orchard`, `pczt`). Pin exact versions in Cargo.toml; pre-release crates change APIs.
+  `orchard`, `pczt`). Pin exact versions in Cargo.toml (or one exact git rev for every librustzcash crate when no release
+  has what we need, with the reason); pre-release crates change APIs.
 
 ## ZIP 324 payment links ("gift cards")
 

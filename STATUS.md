@@ -11,6 +11,20 @@ sealed drop is the last unproven step. The blockers are at the bottom.
 States: **works** (built and its own tests pass), **mocked** (works, but a stand-in replaces the real service),
 **untested** (written, never run against the real thing), **not built**.
 
+**2026-12-12, testnet NU8 (BACKLOG G4, branch `r3-g4`, built, not deployed):** public testnet activated NU8 (ZIP 280,
+branch 0x42E13092) at 4,726,000 on 12-11, and the deployed engine (crates without NU8) refuses its light-wallet server,
+so no amount read or claim works live until `r3-g4` is deployed. `r3-g4` moves every librustzcash crate (engine, card,
+regtest harness) to one git revision with NU8, keeps the branch check (now NU8-aware; mainnet unchanged, no NU8 height
+there), follows a regtest node's own upgrade, and restarts a scan further back when the server's tree state belongs to
+the abandoned branch (testnet.zec.rocks still serves those for 4,726,000..4,727,984; the smoke card was born at
+4,726,151). Fees now follow ZIP 2009 (2,000 zats for a one-note sweep instead of 10,000). Proven: engine 13 Rust + 7
+WASM, card 42 + 6, regtest 63 checks + unit test on Zebra 7.2.0 and on Zebra 8.0.0-rc.1 with NU8 (every tx v6 under
+the node's branch), web unit 48, Playwright 68 (6 skipped), services as below; live with these pages against the live
+API: the smoke card opens and its Amount row reads the chain (0: its 12-11 funding was NU7-built and exists only on the
+dead branch; re-funded on the NU8 chain, tx `ede71807…`), and a new card funded from the rebuilt funder
+(`tests/testnet/FUNDER.md`) was claimed to an address at height 4,735,675, tx `a8bca95c…`, v6, branch 42e13092,
+10 confirmations.
+
 **2026-12-12, after the F1-F8 fixes (ca97382, deployed):** attestor 58, relayer 51, key service 28, seal 58, web unit 48,
 web Playwright 68 pass (6 skipped: 5 timing runs off by default, 1 needs a local binary), engine 7 Rust + 6 WASM,
 regtest 64 checks, each run on the merged head by the integrator and again by two reviewers who did not build it. Where a
@@ -25,7 +39,7 @@ Test results below: clean-state rerun by an independent verifier on 2026-12-04 a
 | Part | State | What is real / what is not | Test command (from the repo root) | Last result |
 |---|---|---|---|---|
 | Card: secret, Bech32m key, gift.zodl.com link, Orchard-only card address (`packages/card`, Rust) | works | ZODL's own `liberated_payment.rs` vendored; checked against ZODL's vectors. Touches no chain | `cd packages/card && scripts/dock.sh cargo test` (Docker; no host Rust) | 42 pass (21 upstream + 18 facade + 3 CLI) |
-| Card in the browser (`packages/card/pkg`, WASM) | works | Same code compiled to WASM, 717 KB | `cd packages/card && node --test tests/wasm.test.mjs` | 6 pass |
+| Card in the browser (`packages/card/pkg`, WASM) | works | Same code compiled to WASM, 619 KB (NU8 crates, 2026-12-12) | `cd packages/card && node --test tests/wasm.test.mjs` | 6 pass |
 | Seal: identity, envelope, sealed link, release blob, browser bundle (`packages/seal`) | works | All crypto from @noble 2.4.0; known-answer vectors; bundle tested in headless Chromium under the page CSP. Since 2026-12-11 the send page makes **v=2 links**: the envelopes bind `n`, `h`, `a`, `from`, so an edited link refuses to open (FORMAT rev 3); v=1 links still open | `cd packages/seal && npm test` | 51 pass (whole package, with the row below; 2026-12-11) |
 | Seal ↔ NEAR mapping (`nearHashToG1`, FORMAT-v1 §3.1) | works | Reproduces all 4 upstream near/mpc CKD vectors and the app_id snapshots; replays a real testnet response offline | `cd packages/seal && npm test` | 46 pass |
 | Key service (`services/keyservice`) | mocked, regtest only | ~~Stands in for the NEAR gate + MPC network~~ Since 2026-12-04 serves only regtest (`r`) cards: one `msk` in a dev file releases `d = msk·Q`, sealed to an X25519 app key, on a valid attestation; expiry and rate limits real. Testnet cards go through the relayer | `cd services/keyservice && npm test` | 28 pass |

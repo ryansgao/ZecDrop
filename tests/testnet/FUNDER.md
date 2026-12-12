@@ -4,6 +4,27 @@ A command-line Zcash **testnet** wallet on the test server that pays test cards 
 2026-12-04: funded from a public faucet, and a 0.001 TAZ send to an Orchard-only Unified Address was mined as a
 **v6 / NU7** transaction whose outputs are all Ironwood. Testnet only; nothing here touches mainnet.
 
+## Since NU8 (2026-12-12): use `zcash-devtool-nu8.bin`
+
+Public testnet activated NU8 (ZIP 280, branch 0x42E13092) at 4,726,000 on 2026-12-11. The binary below (librustzcash
+`e5915cc1`) knows only NU7, so everything it built after that height carries the NU7 branch id and exists only on the
+abandoned pre-NU8 branch: on the NU8 chain the 12-11 sends (`21ec533e…`, `da3a2ec6…`, `58dc59ec…` to the smoke card) are
+**Expired** and the money never left the funder. Rebuilt 2026-12-12 on the test server as `zcash-devtool-nu8.bin` from
+`zcash-devtool` main `8e760fe8` (librustzcash `5cb957bc`, `zcash_protocol 0.12.0-pre.1`), in a separate checkout
+`zcash-devtool-nu8/` (12 min 41 s, same `docker run` as `build.sh` with target volume `passnote-funder-target-nu8`). The
+wallet was copied to `wallet.bak-20261212-pre-nu8/` first (the new binary may migrate the wallet database); its first
+`sync` found the split itself ("Chain reorg detected at 4726157", rewinding 10 blocks at a time to 4,725,659) and
+ended at balance 0.989 TAZ, all Ironwood. Sends from it pay ZIP 2009 fees (2,000 zats for 2 actions). Use it in every
+command below in place of `zcash-devtool.bin` (`./zdt` still runs the old one):
+
+```bash
+./zcash-devtool-nu8.bin wallet -w wallet sync
+./zcash-devtool-nu8.bin wallet -w wallet send -i wallet/age-identity.txt --address <utest1… UA> --value <zats>
+```
+
+The faucet (fauzec.com) answered `chain_tip_height 4727886` on 2026-12-12 01:xxZ: still on the abandoned branch, so a drip
+from it would not reach the NU8 chain until it upgrades.
+
 ## What it is
 
 | Part | Choice | Why |

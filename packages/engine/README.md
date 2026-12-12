@@ -15,10 +15,10 @@ off.
 | Step | How | Upstream code used |
 |---|---|---|
 | Read the card | `zcard::LiberatedPayment::parse` → BIP 39 seed → ZIP 32 account 0 spending key | `packages/card` (vendored ZODL `liberated_payment.rs`) |
-| Check the server | `GetLightdInfo`: chain name and consensus branch id for the next block must match ours (Zebra calls regtest `test`) | — |
-| Scan | `GetTreeState(birthday − 1)` seeds an in-memory note commitment tree; `GetBlockRange(birthday..=tip)` is trial-decrypted block by block | `zcash_client_backend::scanning::scan_block`, `SpendIdentifiers` (spend detection by nullifier), `shardtree` `MemoryShardStore` |
+| Check the server | `GetLightdInfo`: chain name and consensus branch id for the next block must match ours (Zebra calls regtest `test`). Testnet has NU8 (0x42E13092) from 4,726,000; mainnet has no NU8 height yet. Regtest has no fixed heights: the engine takes the node's own upgrade from its branch id (NU7 or NU8) | `zcash_protocol` `BranchId::for_height` |
+| Scan | `GetTreeState(birthday − 1)` seeds an in-memory note commitment tree; `GetBlockRange(birthday..=tip)` is trial-decrypted block by block. If that tree state is not the parent of the first block (a server serving tree states of an abandoned branch, as testnet.zec.rocks did for 4,726,000..4,727,984 after NU8), the scan starts again 500, then 5,000, then 50,000 blocks back | `zcash_client_backend::scanning::scan_block`, `SpendIdentifiers` (spend detection by nullifier), `shardtree` `MemoryShardStore` |
 | Choose notes | every unspent Ironwood note with at least `minConfirmations` (default **10**, the upstream wallet default for received notes, `ConfirmationsPolicy::default().untrusted`); anchor = tree root at `tip − minConfirmations + 1` | `shardtree` checkpoints and witnesses |
-| Fee | ZIP 317, computed by the builder for this exact shape (no constant in our code) | `zcash_primitives` `zip317::FeeRule::standard()`, `Builder::get_fee` |
+| Fee | ZIP 317 with ZIP 2009 (1,000 zats per action on testnet since 4,465,026: 2,000 for a one-note sweep), computed by the builder for this exact shape at the target height (no constant in our code) | `zcash_primitives` `zip317::FeeRule::standard()`, `Builder::get_fee` |
 | Build + prove | one Ironwood bundle: all notes in, one output of `total − fee`, **OVK discarded** (`None`), empty memo; v6 transaction, expiry = upstream default delta | `zcash_primitives` `Builder::add_ironwood_spend` / `add_ironwood_output` / `build` (Halo 2, cached proving key) |
 | Broadcast, confirm | `SendTransaction`; `GetTransaction` + `GetLatestBlock` for confirmations | — |
 
@@ -28,8 +28,8 @@ This is ZODL's gift-card sweep (`zodl-swift-wallet-sdk` `rust/src/send_max.rs`: 
 against the same node and compares the results.
 
 "Pass it on" mints the new card with `zcard::new_card` (fresh secret from `crypto.getRandomValues`), birthday = the
-scanned tip, face value = `sweep − 10,000` (the new card's own claim fee reserve), so the next claimant receives the
-face value exactly. The page shows the new link **before** proving, so the money never moves into a card nobody has.
+scanned tip, face value = `sweep − 10,000` (the new card's own claim fee reserve), so the next claimant receives at
+least the face value (exactly it when the sweep fee is 10,000; under ZIP 2009 a one-note sweep pays 2,000, so 8,000 more). The page shows the new link **before** proving, so the money never moves into a card nobody has.
 
 Not covered: Orchard-pool notes on a card (found and reported as `unsupportedOrchardZats`, never swept: Orchard value
 leaves only through the NU6.3 turnstile, which this engine does not build); transparent or Sapling funds (a card
@@ -81,16 +81,18 @@ No Rust on the host; everything builds in Docker (`scripts/dock.sh`, the `packag
 `zcard-card-builder:3`; cargo caches in volumes `zcard-engine-*`).
 
 ```bash
-scripts/dock.sh cargo test --release   # 5 unit tests (amounts, params, recipient rules, link → key, pass-on card)
-scripts/build-wasm.sh                  # rebuilds pkg/ (3.6 MB, 1.5 MB gzipped)
-node --test tests/wasm.test.mjs        # 5 WASM tests in Node: address rules, error kinds, gRPC-web against a fake server
+scripts/dock.sh cargo test --release   # 13 unit tests (amounts, params, NU8 branch check, fees, recipient rules, link → key, pass-on card, scan restart)
+scripts/build-wasm.sh                  # rebuilds pkg/ (4.1 MB)
+node --test tests/wasm.test.mjs        # 7 WASM tests in Node: address rules, error kinds, NU8 server, gRPC-web against a fake server
 tests/regtest/run.sh                   # from the repo root: the real chain, browser and Node (step 7)
 ```
 
-Pinned crates (exact; the set `tests/regtest/harness` uses with Zebra 7.2.0): `zcash_client_backend =0.25.0`
-(`orchard`, `lightwalletd-tonic`), `zcash_primitives =0.31.1` (`circuits`), `zcash_keys =0.17.0`,
-`zcash_protocol =0.11.0`, `orchard =0.16.0`, `sapling-crypto =0.9.0`, `shardtree =0.8.1`,
-`incrementalmerkletree =0.9.1`, `tonic =0.14.9`, `tonic-web-wasm-client =0.9.2`, `wasm-bindgen =0.2.130`.
+Pinned crates: every librustzcash crate (`zcash_client_backend` with `orchard` + `lightwalletd-tonic`,
+`zcash_primitives` with `circuits`, `zcash_keys`, `zcash_protocol`, `zcash_address`, `zcash_transparent`) from one git
+revision, librustzcash main `6a663d8a7cb0` (2026-12-11), the first with NU8 (no release of `zcash_client_backend` against
+`zcash_protocol` 0.12 yet; reason in `Cargo.toml`); `orchard =0.17.0-pre.0`, `sapling-crypto =0.10.0-pre.0`,
+`shardtree =0.8.2`, `incrementalmerkletree =0.9.1`, `tonic =0.14.9`, `tonic-web-wasm-client =0.9.2`,
+`wasm-bindgen =0.2.130`. `packages/card` and `tests/regtest/harness` use the same revision.
 
 ## Files
 

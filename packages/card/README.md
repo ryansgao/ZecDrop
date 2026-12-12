@@ -28,9 +28,10 @@ Nothing is mocked: this module touches no network or chain.
   tests run unchanged. To re-sync: copy the upstream file over and re-apply the `zcard:` blocks.
 - `src/lib.rs` — the facade (networks, RNG, fixed host, receiver check, serialisable `CardInfo`).
 - `src/bin/zcard.rs` — CLI. `src/wasm.rs` — browser bindings (`--features wasm`).
-- Pinned upstream crates (latest stable on crates.io 2026-12-04, the same ZODL's SDK 8.1.0 locks):
-  `zcash_keys =0.17.0` (orchard only), `zcash_protocol =0.11.0` (knows `Nu6_3` at 3,428,143 and `Nu7` at 3,543,405
-  on mainnet), `zcash_address =0.14.0`, `orchard =0.16.0`, `zip32 =0.3.0`, `bip0039 =0.14.0`, `bech32 =0.11.1`.
+- Pinned upstream crates: `zcash_keys`, `zcash_protocol`, `zcash_address` from librustzcash main `6a663d8a7cb0`
+  (2026-12-11, the first with NU8; the engine links this crate, so both use one revision; reason in `Cargo.toml`),
+  `orchard =0.17.0-pre.0`, `zip32 =0.3.0`, `bip0039 =0.14.0`, `bech32 =0.11.1`. ~~`zcash_keys =0.17.0`,
+  `zcash_protocol =0.11.0`, `zcash_address =0.14.0`, `orchard =0.16.0` (2026-12-04)~~: no NU8.
 
 **Ironwood.** No separate Ironwood address encoding exists in these crates: `zcash_keys 0.17.0`
 `src/address.rs` L847-848 (`can_receive_as`): *"Ironwood shares the Orchard receiver."* PR #1460 step 5 says the

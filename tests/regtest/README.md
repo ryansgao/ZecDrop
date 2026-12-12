@@ -1,4 +1,4 @@
-# tests/regtest — a sealed card on a real NU7 node
+# tests/regtest — a sealed card on a real NU7 (or NU8) node
 
 **Result (2026-12-04): every step passes.** A card minted by `packages/card` is funded on a Zebra 7.2.0 regtest
 chain with NU7 active, the note lands in the Ironwood pool, and a wallet restored from the card link alone sweeps
@@ -13,7 +13,16 @@ tests/regtest/run.sh                 # fresh chain, ~20 s after the first build 
 AMOUNT=0.25 tests/regtest/run.sh     # another face value (default 1.5 ZEC)
 KEEP=1 tests/regtest/run.sh          # leave the node (container zcard-zebra), proxy (zcard-envoy) and wallets up
 BROWSER=0 tests/regtest/run.sh       # skip step 7
+NU8=1 tests/regtest/run.sh           # Zebra 8.0.0-rc.1 with NU8 at height 8 (zebrad-nu8.toml): everything under NU8
 ```
+
+**NU8 (2026-12-12, BACKLOG G4).** `NU8=1` runs the same steps on `zfnd/zebra:8.0.0-rc.1` with `zebrad-nu8.toml` (NU8 at
+height 8; Zebra 7.2.0 refuses that key, so the default run stays on 7.2.0 with `zebrad.toml`, which stops at NU7). The
+harness wallets take the NU8 height from that file (`ZCARD_REGTEST_NU8`), and every funding, claim and engine sweep is
+checked to commit to the node's consensus branch at the height it was mined (`consensus_branch_id` = `branch_at_height`
+in the log). Both runs: 63 checks + the unit test, 0 failed: `out/run-20261212T011317Z.jsonl` (7.2.0, every tx
+`77190ad9`) and `out/run-20261212T011920Z.jsonl` (8.0.0-rc.1, every tx `42e13092`, all mined above height 114, NU8
+from 8), every tx v6 with fee 2,000.
 
 Needs Docker and host `python3`; step 7 also needs Node 18+, Chromium (`/usr/bin/chromium`, or `CHROMIUM_PATH`) and
 `web/node_modules` (`npm ci` runs in `web/` if missing). A full run takes about 2 minutes after the first build. Exit code = number of failed stages. Every check prints `PASS`/`FAIL` and
@@ -31,7 +40,7 @@ appends a JSON line with its evidence (txids, pool values, balances) to `out/run
 | 7 | Claim in the browser | Envoy (`envoyproxy/envoy:v1.40.2`, `envoy.yaml`) puts gRPC-web in front of Zebra's gRPC; `web/dev-server.mjs` serves the pages with `/api/lightwalletd` streamed to it. Card B (0.5 ZEC) is minted by the CLI and funded as in step 5. `browser/claim.mjs` (Playwright, headless Chromium) opens `/c#<B's fragment>`: **Pass it on** → the new card C's link is on screen before proving → txid → 1 confirmation after one mined block → 10. Harness `passed-on`: tx v6, Ironwood only, fee 10,000; B empty; C holds 50,000,000 = its link's face value + 10,000; B's key recovers nothing (OVK discarded), C's key sees one note. Then on C: a transparent address is refused with no network call; **Send to my Zcash address** with the claimant's UA → harness `swept`: C empty, claimant's IVK sees 49,990,000 (= C's face value), the claimant's sqlite wallet counts it as spendable. B opened again: "… card was already claimed" (no claim buttons, no Copy link for Zodl). Finally card D is passed on from **Node** with the same WASM (`packages/engine/bin/zcard-engine.mjs`) and checked with `passed-on`. No CSP violation, page error or off-origin request in any browser run | **pass** |
 | – | Offline guard | `cargo test`: the wallet's activation heights equal `zebrad.toml` (mutation-checked: changing NU7 to 8 fails it) | **pass** |
 
-Last full run: `out/run-20261211T094005Z.jsonl` (2026-12-11), 63 checks, 0 failed. Earlier: `out/run-20261204T030128Z.jsonl`, 58 checks + the unit test (steps 1-6 also all pass at
+Last full runs: see NU8 above (2026-12-12). Before: `out/run-20261211T094005Z.jsonl` (2026-12-11), 63 checks, 0 failed. Earlier: `out/run-20261204T030128Z.jsonl`, 58 checks + the unit test (steps 1-6 also all pass at
 0.00005001 ZEC; see finding 1 for 0.00005 and below). In-browser claim: 21-22 s from opening the page to broadcast,
 WASM memory 100 MB; Node: 19.6 s to build and prove, peak RSS 234 MB.
 
@@ -43,9 +52,13 @@ WASM memory 100 MB; Node: 19.6 s to build and prove, peak RSS 234 MB.
    `uneconomic_value`, which `Balance::total()` excludes (`zcash_client_backend` 0.25.0 `src/data_api.rs`,
    `Balance::uneconomic_value` / `total`). So the wallet shows 0. **The send page should refuse face values
    ≤ 5,000 zats** (better: a floor well above it). At 5,001 zats every check passes.
-2. **Fee reserve = claim fee, exactly.** On Zebra 7.2.0 + `zcash_client_backend` 0.25.0 the one-note sweep is 2
+2. ~~**Fee reserve = claim fee, exactly.** On Zebra 7.2.0 + `zcash_client_backend` 0.25.0 the one-note sweep is 2
    Ironwood actions (1 spend, 1 output, padded) → ZIP 317 fee 2 × 5,000 = 10,000, so the claimant receives exactly
-   the face value. The marginal fee is still 5,000 here (not 1,000).
+   the face value. The marginal fee is still 5,000 here (not 1,000).~~ Since the NU8 crates (2026-12-12): they apply
+   ZIP 2009, 1,000 per action from NU7 (regtest) / 4,465,026 (testnet) / 3,590,000 (mainnet), so the 2-action sweep pays
+   2,000 and the claimant receives face value + 8,000. The checks now compare the fee with upstream's
+   `zip317::minimum_fee` at the mined height and require it to be at most the 10,000 reserve. Zebra's mempool accepts it
+   (its ZIP 317 marginal fee is 400, `zebra-chain` `transaction/unmined/zip317.rs`, 7.2.0 and 8.0.0-rc.1).
 3. **NU7 fee split is visible on regtest**: the miner's coinbase gets 4,000 of a 10,000 fee; 60% goes to the NSM
    reserve (ZIP 235, as Zebra's regtest doc says). Irrelevant to cards, but it explains the transparent-pool deltas
    in the log.
@@ -76,9 +89,12 @@ WASM memory 100 MB; Node: 19.6 s to build and prove, peak RSS 234 MB.
 | `envoy.yaml` | gRPC-web → gRPC proxy config for Zebra's `CompactTxStreamer` (step 7) |
 | `browser/claim.mjs` | headless Chromium on the claim page: `--action pass` or `--action send --to <UA>`, `--expect-error <text>` |
 
-Pinned crates (exact, 2026-12-04 latest stable, same set Zebra 7.2.0 and ZODL's SDK resolve): `zcash_client_backend
-=0.25.0`, `zcash_client_sqlite =0.23.0`, `zcash_primitives =0.31.1`, `zcash_proofs =0.31.0` (bundled Sapling params),
-`zcash_keys =0.17.0`, `zcash_protocol =0.11.0`, `zcash_address =0.14.0`, `zip321 =0.10.0`, `zip32 =0.3.0`.
+Pinned crates: every librustzcash crate (`zcash_client_backend`, `zcash_client_sqlite`, `zcash_primitives`,
+`zcash_proofs` with the bundled Sapling params, `zcash_keys`, `zcash_protocol`, `zcash_address`, `zip321`) from
+librustzcash main `6a663d8a7cb0` (2026-12-11), the same revision as `packages/engine` and `packages/card`: the first code
+with NU8, and no release of `zcash_client_backend` / `zcash_client_sqlite` has it yet (reason in `harness/Cargo.toml`).
+`zip32 =0.3.0`. ~~`=0.25.0` / `=0.23.0` / `=0.31.1` / `=0.31.0` / `=0.17.0` / `=0.11.0` / `=0.14.0` / `=0.10.0`
+(2026-12-04): no NU8.~~
 
 Docker leftovers after a run: network `zcard-regtest`, volumes `zcard-regtest-{target,cargo-registry,cargo-git,data}`
 (and the `envoyproxy/envoy` image).
