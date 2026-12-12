@@ -160,6 +160,24 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   expect(claimProblems).toEqual([]);
 });
 
+test('a second link pasted into the same tab (only the part after # changes) loads that link, on the claim and send pages', async ({ page, baseURL }) => {
+  const card = await makeCard(page, { from: '' });
+  const other = card.sealed.replace('&a=0.05', '&a=7');
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await expect(claim.locator('#amount-note')).toHaveText('the link says 0.05 ZEC; the real amount shows once the card opens');
+  // What Safari does with a new link pasted over one that differs only after '#': a same-document navigation.
+  await claim.evaluate((h) => { location.hash = h; }, new URL(other).hash);
+  await expect(claim.locator('#amount-note')).toHaveText('the link says 7 ZEC; the real amount shows once the card opens');
+  const send = await page.context().newPage();
+  await send.goto('/s#to=9999&a=0.5');
+  await expect(send.locator('#to')).toHaveValue('9999');
+  await send.evaluate(() => { location.hash = 'to=4242&a=0.25'; });
+  await expect(send.locator('#to')).toHaveValue('4242');
+  expect(problems).toEqual([]);
+});
+
 test('an edited amount (the 11 Dec report: &a=10000000) is shown only as the link\'s claim, and the card then refuses to open', async ({ page, baseURL }) => {
   // No reclaim copy, so each try is one relayer claim (the mock relayer allows 10 per minute per address).
   const card = await makeCard(page, { from: '' });
@@ -535,15 +553,14 @@ test('crafted /s#to=<id>: the recipient needs "this is the person I mean", with 
 });
 
 test('the recipient label offers "or @handle" only when a handle can be looked up', async ({ page }) => {
-  for (const [cfg, shown] of [[{ devResolver: false, lookup: true }, true], [{ devResolver: false, lookup: false }, false]]) {
+  for (const [cfg, shown, id] of [[{ devResolver: false, lookup: true }, true, '9999'], [{ devResolver: false, lookup: false }, false, '8888']]) {
     await page.unroute('**/api/config');
     await page.route('**/api/config', async (route) => {
       const body = await (await route.fetch()).json();
       await route.fulfill({ json: { ...body, ...cfg } });
     });
-    await page.goto('about:blank'); // a hash-only change would not reload the page or re-read the config
-    await page.goto('/s#to=9999&a=0.5');
-    await expect(page.locator('#to-info')).toHaveText('X account #9999');
+    await page.goto(`/s#to=${id}&a=0.5`); // a different link each time: the hash change reloads the page and its config
+    await expect(page.locator('#to-info')).toHaveText(`X account #${id}`);
     if (shown) await expect(page.locator('#handle-ok')).toBeVisible();
     else await expect(page.locator('#handle-ok')).toBeHidden();
   }
@@ -1821,7 +1838,7 @@ test('@handle lookup busy or down: the page says so and offers the numeric id; a
   await page.locator('#to').blur();
   await expect(page.locator('#to-info')).toHaveText('Unknown account. Check the @handle, or enter the numeric X id.');
   await page.locator('#make').click();
-  await expect(page.locator('#form-error')).toHaveText('Enter who gets it: a numeric X id.');
+  await expect(page.locator('#form-error')).toHaveText('Enter who gets it: a numeric X id or @handle.'); // lookup is on here, as in the label
   // And a working lookup still resolves.
   answer = { status: 200, json: { id: '1234', handle: 'alice', created_at: '2015-01-01T00:00:00Z', followers: 10 } };
   await page.locator('#to').fill('@alice');

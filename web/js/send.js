@@ -47,6 +47,11 @@ if (signInReturn) {
   history.replaceState(null, '', `/s${hash}`);
 }
 
+// A new link pasted into the address bar of a tab that already shows one changes only the part after '#', which a
+// browser applies without loading the page again; this page reads its link once at load, so it would keep showing the
+// old card. The page's own address rewrites use history.replaceState, which fires no hashchange.
+window.addEventListener('hashchange', () => location.reload());
+
 show('dev-banner', config.mode === 'mock');
 show('handle-ok', !!(config.lookup || config.devResolver)); // the label offers @handle wherever resolveAccount can look one up
 $('network').value = config.network || 't';
@@ -486,7 +491,7 @@ async function makeSealed() {
   if (insecure) return fail(insecure);
   if (!state.recipient) await lookup();
   const rec = state.recipient;
-  if (!rec) return fail(state.recipientLookupDown ? LOOKUP_DOWN : 'Enter who gets it: a numeric X id.');
+  if (!rec) return fail(state.recipientLookupDown ? LOOKUP_DOWN : `Enter who gets it: a numeric X id${config.lookup || config.devResolver ? ' or @handle' : ''}.`);
   if (recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
     toConfirmRow();
     return fail(`Who gets it: the link you opened chose ${accountName(rec)}, and anyone can write such a link. ` +

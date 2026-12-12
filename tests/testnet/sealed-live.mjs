@@ -61,7 +61,8 @@ async function main() {
     if (await page.locator('#to-confirm-row').isVisible()) await page.locator('#to-confirm').check(); // G2: a link's recipient needs the tick
     if (from) await page.locator('#from-confirm').check();
     await page.locator('#make').click();
-    await page.locator('#sealed').waitFor({ state: 'visible', timeout: 60_000 });
+    // The result, not the long-link box: that box stays closed when no short link was made (the long link is then the one to post).
+    await page.locator('#result').waitFor({ state: 'visible', timeout: 60_000 });
     const sealed = await page.locator('#sealed').inputValue();
     const sealedTo = (await page.locator('#sealed-to').textContent().catch(() => '')).trim();
     const address = (await page.locator('#address').textContent().catch(() => '')).trim();

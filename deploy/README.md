@@ -178,9 +178,14 @@ Pages: `cd web && npm ci && npm run build`, then deploy `web/dist` with the Work
 host from the same commit, and check the live files afterwards (e.g. `curl -s https://<pages host>/js/claim.js |
 sha256sum` against the commit's `web/js/claim.js`).
 
-Before deploying a change to the pages: `npm run test:unit` in `web/` includes a check that the live testnet scripts
-(`tests/testnet/*.mjs`, which the daily check runs) handle every checkbox on the send page; a new required tick once
-passed every other suite and broke the live check on its first deploy (2026-12-12).
+Before deploying a change to the pages, run the live open check against the NEW build with the API still live:
+`cd web && npm run build && cd .. && node tests/testnet/sealed-open-live.mjs --base https://zecdrop.ships.sh --pages web/dist
+--attest-cmd '<operator-attest command, as in the daily check>'`. It makes an unfunded card through the new send page,
+checks that an edited copy is refused after the key release and that the real link opens through the NEAR key network,
+and watches for page errors (two opens of a brand-new card; no money). Deploy only when every step says ok. On
+2026-12-12 a new required tick passed every suite and still broke the daily check on its first deploy; this run would
+have stopped it. `npm run test:unit` also has a fast lint for the same class (every send-page checkbox is ticked by the
+live scripts); it reads the scripts' text, so it is a first warning, not the gate.
 
 After every deploy: Health and the HTTPS checks below, then one daily check run as the first step, before anything is
 written down as working; then up to two more, at most three in a relayer hour (each run opens the same card twice, and

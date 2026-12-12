@@ -82,7 +82,8 @@ async function servePages(context, origin, dir) {
     else if (all) headers[l.trim().split(': ')[0]] = l.trim().split(': ').slice(1).join(': ');
   }
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png' };
-  await context.route((u) => u.origin === origin && !u.pathname.startsWith('/api/'), (route) => {
+  // /api/* and the short links /d/* are the live site's (the Worker forwards /d to the attestor); only pages come from `dir`.
+  await context.route((u) => u.origin === origin && !u.pathname.startsWith('/api/') && !u.pathname.startsWith('/d/'), (route) => {
     const u = new URL(route.request().url());
     let p = routes[u.pathname] ?? u.pathname;
     if (p.endsWith('/')) p += 'index.html';
@@ -167,7 +168,8 @@ async function main() {
       await page.waitForFunction(() => /From the latest block/.test(document.getElementById('height-note')?.textContent || ''), null, { timeout: 20_000 }).catch(() => {});
       if (await page.locator('#to-confirm-row').isVisible()) await page.locator('#to-confirm').check(); // G2: a link's recipient needs the tick
       await page.locator('#make').click();
-      await page.locator('#sealed').waitFor({ state: 'visible', timeout: 60_000 });
+      // The result, not the long-link box: that box stays closed when no short link was made (the long link is then the one to post).
+      await page.locator('#result').waitFor({ state: 'visible', timeout: 60_000 });
       sealed = await page.locator('#sealed').inputValue();
       address = (await page.locator('#address').textContent()).trim();
       await page.close();

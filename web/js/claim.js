@@ -123,6 +123,11 @@ if (returned) {
   }
 }
 
+// A new link pasted into the address bar of a tab that already shows one changes only the part after '#', which a
+// browser applies without loading the page again; this page reads its link once at load, so it would keep showing the
+// old card. The page's own address rewrites use history.replaceState, which fires no hashchange.
+window.addEventListener('hashchange', () => location.reload());
+
 // A card kept for a sign-in that never came back (Back from X, a closed tab) is only a record of which card was viewed:
 // a later visit removes it once it is too old to be used (takeKeptCard).
 if (!returned) dropStaleKeptCard();
