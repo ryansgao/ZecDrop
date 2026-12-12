@@ -1025,13 +1025,17 @@ export function safeBirthdayHeight(network, nowMs) {
  *  m: NU7 activation (ZIP 259) on 2026-11-05, taken at the start of that day. t: the public testnet server's tip seen
  *  on 2026-12-04 (web/test/unit.test.mjs), taken at the start of that day in the earliest time zone. These are not the
  *  late HEIGHT_ANCHORS above: those make a floor, these a ceiling. `blockMs` is the fastest block pace the ceiling
- *  allows and `slack` the blocks added on top. Testnet runs well ahead of its 25 s target (measured ~21.7 s 12-04..12-11,
- *  ~17.9 s 12-04..12-12: tip 4,736,437 at 2026-12-12 06:45Z), so its ceiling allows 12 s blocks; at 20 s it fell behind
- *  the real tip within 8 days and every new card fell back to the clock estimate (~58,000 blocks early, ~3 min scans).
- *  Mainnet keeps to its 25 s target (ZIP 218), so 20 s is room enough there. The daily smoke checks the live tip
- *  against this ceiling (tests/testnet/smoke.mjs), so a drift is reported before users wait on it. */
+ *  allows and `slack` the blocks added on top. Testnet runs well ahead of its 25 s target (~21.7 s 12-04..12-11, ~17.9 s
+ *  12-04..12-12), so a ceiling at 20 s from the 12-04 tip fell below the real tip within 8 days and every new card fell
+ *  back to the clock estimate (~58,000 blocks early, ~3 min scans). Testnet is now anchored at its tip measured on
+ *  2026-12-12 (4,736,437 at 06:45Z, so it had not passed 4,736,600 then) with 15 s blocks + 5,000: at the measured
+ *  17.9 s pace the ceiling sits ~5,000 blocks above the real tip today, ~33,000 after 30 days and ~89,000 after 90
+ *  (a 12 s pace from the 12-04 tip would be ~97,000 and ~240,000). A server claiming more than that is refused; less
+ *  cannot be caught from the clock. If testnet runs faster than 15 s the real tip passes the ceiling: the daily smoke
+ *  checks the live tip against it (tests/testnet/smoke.mjs) and fails, so re-anchor here then. Mainnet keeps to its
+ *  25 s target (ZIP 218), so 20 s + 3,000 from NU7 activation stays. */
 const TIP_CEILINGS = {
-  t: { height: 4693605, at: Date.parse('2026-12-04T00:00:00+14:00'), blockMs: 12000, slack: 5000 },
+  t: { height: 4736600, at: Date.parse('2026-12-12T06:45:00Z'), blockMs: 15000, slack: 5000 },
   m: { height: 3543405, at: Date.parse('2026-11-05T00:00:00Z'), blockMs: 20000, slack: 3000 },
 };
 
