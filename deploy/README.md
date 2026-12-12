@@ -408,7 +408,7 @@ https://zecdrop.ships.sh: every route answers through the site; a live claim thr
 script and stylesheet served by the pages host matches the commit byte for byte (the engine WASM included); `/s`, `/c`,
 `/k` answer 307 to `/send`, `/claim`, `/kept`; `/favicon.ico` answered 404 (fixed in the next pages deploy).
 
-2026-12-13, not deployed (the G2 fixes and these docs, before the first deploy of them): `docker compose config` shows
+2026-12-12, not deployed (the G2 fixes and these docs, before the first deploy of them): `docker compose config` shows
 `ATTESTOR_NETWORKS: t`; `tests/deploy/envoy.test.mjs` 4/4 runs this `envoy.yaml` in `envoyproxy/envoy:v1.40.2`; two
 real testnet scans through this front with the stream limit cut to 5 s resumed and reached the tip (55,024 and 55,034
 blocks, 176-178 s, 17-18 calls); the http→https Worker was checked in a local harness and with `wrangler dev`, not live.

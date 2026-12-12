@@ -1,7 +1,7 @@
 # The @zecdrop reply bot — design, December 2026
 
-Written 2026-12-13. Feeds BACKLOG E1 (the bot, being designed) and I1 (platforms). Nothing here is built yet.
-X prices and rules come from X's own pages, checked 2026-12-13 (sources in section 9). The current code was read
+Written 2026-12-12. Feeds BACKLOG E1 (the bot, being designed) and I1 (platforms). Nothing here is built yet.
+X prices and rules come from X's own pages, checked 2026-12-12 (sources in section 9). The current code was read
 the same day. Where a fact is uncertain, the text says so, and section 8 lists what has to be checked live.
 
 ## 0. Short version
@@ -173,7 +173,7 @@ status: open, sent (and to which card), or expired.
   the cookie does not last, every send from the X app means an X sign-in, and the flow is no longer swift. The
   fallbacks:
   - an **Open in Safari** tap, from the viewer's menu;
-  - the DM way in, because links in X DMs open the default browser (the owner saw this on 2026-12-13);
+  - the DM way in, because links in X DMs open the default browser (the owner saw this on 2026-12-12);
   - the home-screen app (5.3).
 
 ## 3. Funding
@@ -214,7 +214,7 @@ could derive any key. The bot adds no new hole: it holds only its own request-si
 the kept balance "held in trust by the operator", not non-custodial. Do not put real money in kept balances on
 mainnet until the mainnet fixes land, and even then only behind per-account caps.**
 
-**The trade-off, side by side (added after review, 2026-12-13).** The same operator trust already applies to every
+**The trade-off, side by side (added after review, 2026-12-12).** The same operator trust already applies to every
 sealed card until its recipient claims it; a kept balance only makes money sit sealed for longer.
 
 | Way to pay a bot send | Who could move the money before it reaches @bob | Taps and apps for the sender | Fits |
@@ -449,12 +449,12 @@ account wait for the owner. The engine change and the live X checks are the two 
    every time, and the home-screen app or DM way in becomes the main path for repeat senders. Also check that the
    viewer's menu has **Open in Safari** (2.3 relies on it).
 5. **Does the mention's data give the mentioned user's numeric id for free?** The Activity API's `post.mention.create`
-   sample (checked 2026-12-13) has `"username": …, "id": …` in each mention entity; the older data-dictionary samples
+   sample (checked 2026-12-12) has `"username": …, "id": …` in each mention entity; the older data-dictionary samples
    show only `username`. Check one polled mention. Separately: are expanded user objects (`includes.users`) billed as
    $0.010 user reads? The current bot asks for two per mention.
 6. **Are empty mention polls free**, i.e. billed only per post returned? The pricing page says reads bill "per
    resource returned", so probably; confirm on the console. The mentions limit is 300 per 15 minutes per user, 450
-   per app (rate-limits page, 2026-12-13).
+   per app (rate-limits page, 2026-12-12).
 7. **What is "API Connect"**, and can a self-serve app use it so users pay their own X cost?
 8. **Where do X Chat link buttons open on iPhone**, in X's viewer or the default browser? This matters for the DM way
    in (5.7).
@@ -484,7 +484,7 @@ account wait for the owner. The engine change and the live X checks are the two 
   approval is superseded by X's developer guidelines above), `docs/research/x-signin-2026-12.md`, `docs/KEEP.md`,
   `docs/NEAR.md`, `docs/BACKLOG.md` (B2, C4, D4, E1, E2, G7)
 
-## Checked 2026-12-13
+## Checked 2026-12-12
 
 An adversarial pass against the X facts note, the code and live sources (docs.x.com pricing, rate limits, changelog,
 Activity API payloads, developer guidelines, X Chat FAQ; ZEC price from CoinGecko, $724.99, and exchange quotes

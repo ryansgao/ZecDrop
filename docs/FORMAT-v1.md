@@ -1,4 +1,4 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12) and the G2 review (rev 7, 2026-12-13)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12) and the G2 review (rev 7, 2026-12-12)
 
 The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
 never needed to open a card.
@@ -15,7 +15,7 @@ never needed to open a card.
 Testnet sealed cards are opened through the NEAR gate and the claim relayer (sections 3.1, 4); regtest cards through
 the mock key service (section 4); mainnet sealed cards are refused (no gate).
 
-Rev 7 (2026-12-13, G2 security review) changes no link or envelope bytes. Section 5: the session cookie's HMAC key
+Rev 7 (2026-12-12, G2 security review) changes no link or envelope bytes. Section 5: the session cookie's HMAC key
 tag is `zecdrop-session-key-v2` (every v1 session is refused, so everyone signs in with X once more); the per-X-id
 limits count attestations (one per salt), 20 an hour and 24 a day; the attestor signs only the networks in
 `ATTESTOR_NETWORKS` (the testnet deploy: `t`). Section 2: sealed links are built only for an https origin (plain http

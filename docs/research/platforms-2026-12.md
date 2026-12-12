@@ -1,9 +1,9 @@
 # Where ZecDrop should meet people next — platforms, December 2026
 
-Researched 2026-12-13 from live sources (URLs inline and in "Sources"). Feeds BACKLOG I1 (rank the platforms) and
+Researched 2026-12-12 from live sources (URLs inline and in "Sources"). Feeds BACKLOG I1 (rank the platforms) and
 I2 (build the first one). Nothing here was built or installed.
 
-Premise, from testing on 2026-12-13: on an iPhone, "Sign in with X" opens x.com in Safari and asks for an X login
+Premise, from testing on 2026-12-12: on an iPhone, "Sign in with X" opens x.com in Safari and asks for an X login
 (no hand-off to the X app); a link tapped in an X DM opens the default browser, not X's in-app viewer; few people will
 install a wallet app only to claim a card. So **the no-app claim in the browser is the main path**, and a platform is
 worth building only if it puts that path in front of more people or makes it shorter.
@@ -116,7 +116,7 @@ Reading: an X extension is a *sender convenience* for people already on desktop,
 more reach (Solana Foundation + Dialect, Phantom, Alby) shipped one and pulled back; newer "pay a handle" products
 (handles.link) skip the extension entirely.
 
-**Store policy (Chrome Web Store program policies, read 2026-12-13,
+**Store policy (Chrome Web Store program policies, read 2026-12-12,
 [link](https://developer.chrome.com/docs/webstore/program-policies/policies)).** No ban on crypto wallets or payment
 extensions; prohibited are crypto *mining* and, since 2026-08-01, real-money gambling and prediction markets
 ([CryptoBriefing](https://cryptobriefing.com/google-bans-prediction-market-chrome-extensions/)). Crypto items are not
@@ -193,7 +193,7 @@ resolves. Reject.
 - **Zillions** (Anoma, browser wallet + Keychain extension, launched 2026-10-27): the **Zconnect** draft
   (`window.zconnect`: `requestAccounts`, `signPczt`, `trialDecrypt`; [forum, 2026-07-23](https://forum.anoma.net/t/zconnect-as-a-standard-web-wallet-interface-for-zcash/2734))
   would let our send page ask a desktop wallet to fund a card without a QR scan. It has no payment-request method yet,
-  and the Keychain shows **2 users** on Firefox (AMO API, 2026-12-13). Watch.
+  and the Keychain shows **2 users** on Firefox (AMO API, 2026-12-12). Watch.
 - **Zingo** (mobile and desktop): receives to a unified address (the "send to my address" path); no gift-link
   redemption found. Nothing to integrate.
 
@@ -229,7 +229,7 @@ extension, a Home Screen icon).
 
 ## 5. Repos evaluated
 
-| Repo | Stars, last push (2026-12-13) | Verdict |
+| Repo | Stars, last push (2026-12-12) | Verdict |
 |---|---|---|
 | [wxt-dev/wxt](https://github.com/wxt-dev/wxt) | 10,851★, 2026-12-12, MIT | **adopt** for the extension (one codebase → Chrome, Edge, Firefox, Safari) |
 | [PlasmoHQ/plasmo](https://github.com/PlasmoHQ/plasmo) | 13,360★, 2026-12-12, MIT | alternative; WXT preferred (framework-agnostic, Vite) |
@@ -259,4 +259,4 @@ extension, a Home Screen icon).
 - Browsers and stores: [StatCounter desktop](https://gs.statcounter.com/browser-market-share/desktop/worldwide) · [Chrome Web Store policies](https://developer.chrome.com/docs/webstore/program-policies/policies) · [prediction-market ban](https://cryptobriefing.com/google-bans-prediction-market-chrome-extensions/) · [AMO source submission](https://extensionworkshop.com/documentation/publish/source-code-submission/) · [App Store guidelines](https://developer.apple.com/app-store/review/guidelines/) · [Safari 26 web apps](https://webkit.org/blog/17333/webkit-features-in-safari-26-0/) · [PWAs on iPhone, Oct 2026](https://openpwa.net/news/pwas-on-iphone-what-works-and-what-does-not-october-2026/)
 - Prior art: [Dialect Blinks extension stats](https://chrome-stats.com/d/mhklkgpihchphohoiopkidjnbhdoilof) · [Phantom: Blinks discontinued](https://phantom-e50e2e68.mintlify.app/developer-powertools/solana-actions-and-blinks) · [Dialect founder](https://x.com/aliquotchris/status/1948802003720630670) · [Blockworks](https://blockworks.com/news/lightspeed-newsletter-solana-blinks-twitter) · [Alby stats](https://chrome-stats.com/d/iokeahhehimjnekafflcihljlcjccdbe) · [handles.link](https://handles.link) · [Primus Pay](https://www.kucoin.com/news/insight/BTC/6ad716d47866080007024584) · [TipLink blinks](https://twitter.com/TipLinkOfficial/status/1806729870610710534) · [Peanut links](https://docs.peanut.to/how-to-use-peanut-links) · [TIPZ](https://www.tipz.cash/docs) · [LiveZEC](https://forum.zcashcommunity.com/t/livezec-zec-shielded-tipping-for-streamers/56747)
 - Other platforms: [Telegram blockchain guidelines](https://core.telegram.org/bots/blockchain-guidelines) · [TON mini apps 100M](https://cryptocurrencey.com/ton-mini-apps-pass-100m-monthly-active-users-on-telegram/) · [Farcaster timeline](https://cherry.fun/learn/blog/what-happened-to-farcaster/) · [Base / Farcaster split](https://paragraph.com/@arcabot/base-and-farcaster-split-the-mini-app-stack) · [Discord policy note](https://github.com/NapkinStack/flet/pull/15) · [Zconnect](https://forum.anoma.net/t/zconnect-as-a-standard-web-wallet-interface-for-zcash/2734) · [Zillions launch](https://crypto.news/zcash-zillions-browser-wallet-ledger-support/)
-- User counts for Firefox add-ons: `https://addons.mozilla.org/api/v5/addons/addon/<slug>/` (`average_daily_users`), read 2026-12-13.
+- User counts for Firefox add-ons: `https://addons.mozilla.org/api/v5/addons/addon/<slug>/` (`average_daily_users`), read 2026-12-12.
