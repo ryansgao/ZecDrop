@@ -1033,7 +1033,10 @@ export function safeBirthdayHeight(network, nowMs) {
  *  6,557 blocks ahead of a 15 s pace). The ceiling sits ~10,000 blocks above the real tip today, ~25,000 (16.4 s pace)
  *  to ~60,000 (21 s) after 30 days and ~54,000 to ~158,000 after 90. A server claiming more than that is refused; less
  *  cannot be caught from the clock. If testnet runs faster than 15 s the real tip passes the ceiling: the daily smoke
- *  checks the live tip against it (tests/testnet/smoke.mjs) and fails, so re-anchor here then. Mainnet keeps to its
+ *  checks the live tip against it (tests/testnet/smoke.mjs) and fails with a step that names this re-anchor, filed
+ *  as a site failure the day it happens. Weighed and not taken: a second light-wallet server or the claimed tip's block
+ *  time as the check (a lying server can fake a compact block's time, a second server adds a dependency the page reaches
+ *  only through our proxy, and either can be down); a constant with a daily check is the smaller part. Mainnet keeps to its
  *  25 s target (ZIP 218), so 20 s + 3,000 from NU7 activation stays. */
 const TIP_CEILINGS = {
   t: { height: 4736600, at: Date.parse('2026-12-12T06:45:00Z'), blockMs: 15000, slack: 10000 },

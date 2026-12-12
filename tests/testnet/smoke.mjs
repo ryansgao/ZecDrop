@@ -87,10 +87,14 @@ try {
     signal: AbortSignal.timeout(20_000),
   });
   const tip = r.ok ? latestBlockHeight(new Uint8Array(await r.arrayBuffer())) : null;
-  const ok = tip !== null && tipBirthday('t', tip, Date.now()) !== null;
-  rec.tip.steps.push({ step: 'live tip under the send page ceiling', ok, detail: { tip, http: r.status } });
+  if (tip === null) rec.tip.steps.push({ step: "live tip read from the site's light-wallet proxy", ok: false, detail: { http: r.status } });
+  else {
+    // A tip above the ceiling means testnet ran faster than the ceiling allows: the step name says the repair.
+    const ok = tipBirthday('t', tip, Date.now()) !== null;
+    rec.tip.steps.push({ step: `live tip under the send page ceiling${ok ? '' : ` (re-anchor TIP_CEILINGS.t in web/js/util.js at ${tip})`}`, ok, detail: { tip } });
+  }
 } catch (e) {
-  rec.tip.steps.push({ step: 'live tip under the send page ceiling', ok: false, detail: String(e?.message || e) });
+  rec.tip.steps.push({ step: "live tip read from the site's light-wallet proxy", ok: false, detail: String(e?.message || e) });
 }
 rec.tip.code = 0;
 const failed = [];
