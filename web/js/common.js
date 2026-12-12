@@ -3,7 +3,17 @@
 import { nearHashToG1, verifySenderProof } from '/lib/seal.browser.js';
 import { DEV_SERVER } from './dev-flag.js';
 import { NEAR_SEAL } from './near-constants.js';
-import { keyNetworkFor, normXId, senderFromGate } from './util.js';
+import { fetchJSON, keyNetworkFor, normXId, senderFromGate, within } from './util.js';
+
+// Time limits. Measured 2026-12-13 on the live site at phone size, slowed to DevTools' Slow 3G (2 s, 400 kbit/s, CPU x4;
+// tests/testnet/make-timing-live.mjs). A call past its limit fails as if nothing answered: every caller already says so.
+// Any site call by default: the deployed proxy's own limit for /api/attestor/ (deploy/envoy.yaml), so no answer the site
+// can still give is cut; the slowest call measured took 2.0 s (Slow 3G). Longer waits pass their own (claim.js NEAR_CLAIM_WAIT_MS).
+const REQUEST_WAIT_MS = 30_000;
+// /api/config took at most 2.0 s (Slow 3G); past 10 s the page starts with the defaults instead of not starting at all.
+const CONFIG_WAIT_MS = 10_000;
+// The card WASM (zcard.js + 618 kB) took at most 17.1 s to load (Slow 3G; 4.7 s on 3G, 0.2 s unthrottled).
+const CARD_MODULE_WAIT_MS = 60_000;
 
 export const $ = (id) => document.getElementById(id);
 
@@ -20,9 +30,9 @@ export async function loadConfig() {
   // lightwalletd: a deployment routes /api/lightwalletd to a gRPC-web light-wallet server (claim in the browser).
   const def = { mode: 'real', network: 't', devCardCli: false, devResolver: false, devTip: false, lightwalletd: true };
   try {
-    const r = await fetch('/api/config', { cache: 'no-store' });
+    const { r, body } = await fetchJSON('/api/config', { cache: 'no-store' }, CONFIG_WAIT_MS);
     if (!r.ok) return def;
-    return { ...def, ...(await r.json()) };
+    return { ...def, ...body };
   } catch {
     return def;
   }
@@ -74,21 +84,21 @@ export async function checkedSender(link, config) {
   }
 }
 
-export async function getJSON(url) {
-  const r = await fetch(url, { cache: 'no-store' });
-  const body = await r.json().catch(() => ({}));
+/** GET a site call's JSON. `timeoutMs`: how long to wait for the whole answer (fetchJSON in util.js). */
+export async function getJSON(url, { timeoutMs = REQUEST_WAIT_MS } = {}) {
+  const { r, body } = await fetchJSON(url, { cache: 'no-store' }, timeoutMs);
   if (!r.ok) throw new Error(body.error ? `${url}: ${body.error}` : `${url}: HTTP ${r.status}`);
   return body;
 }
 
-export async function postJSON(url, data) {
-  const r = await fetch(url, {
+/** POST to a site call. `timeoutMs` as for getJSON; a timeout has no `status` (nothing answered in time). */
+export async function postJSON(url, data, { timeoutMs = REQUEST_WAIT_MS } = {}) {
+  const { r, body } = await fetchJSON(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(data),
     cache: 'no-store',
-  });
-  const body = await r.json().catch(() => ({}));
+  }, timeoutMs);
   if (!r.ok) {
     const err = new Error(body.error ? `${body.error}` : `HTTP ${r.status}`);
     err.status = r.status;
@@ -109,8 +119,11 @@ export async function postJSON(url, data) {
  */
 export async function loadCardModule(config) {
   try {
-    const m = await import('/lib/card/zcard.js');
-    await m.default({ module_or_path: '/lib/card/zcard_bg.wasm' });
+    const m = await within((async () => {
+      const mod = await import('/lib/card/zcard.js');
+      await mod.default({ module_or_path: '/lib/card/zcard_bg.wasm' });
+      return mod;
+    })(), CARD_MODULE_WAIT_MS, 'it took too long to load');
     return {
       kind: 'wasm',
       newCard: async (network, height, amount) => m.newCard(network, height, amount ?? null, null),
@@ -118,7 +131,7 @@ export async function loadCardModule(config) {
       parseLink: async (link) => m.parseLink(link),
     };
   } catch (e) {
-    if (!(DEV_SERVER && config.devCardCli)) throw new Error(`card module failed to load: ${e.message}`);
+    if (!(DEV_SERVER && config.devCardCli)) throw Object.assign(new Error(`card module failed to load: ${e.message}`), { timeout: e.timeout });
     const call = async (body) => postJSON('/api/dev/card', body);
     return {
       kind: 'dev-cli',

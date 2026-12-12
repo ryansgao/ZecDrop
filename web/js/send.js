@@ -16,6 +16,7 @@ import {
   FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine, RECLAIM_IS_RECIPIENT_TEXT } from './util.js'; // G2, own line: keeps merges small
+import { MAKE_SLOW_TEXT, within } from './util.js'; // time limits, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
@@ -390,13 +391,13 @@ async function newCard({ network, height, amount }) {
   return card;
 }
 
-/** "Send by message": the card itself is the message. No X, no key service, no sign-in. */
-async function makeBearer() {
+/** "Send by message": the card itself is the message. No X, no key service, no sign-in. `live` as for makeSealed. */
+async function makeBearer(live) {
   const insecure = insecurePageText(location);
   if (insecure) return fail(insecure);
   const f = commonFields();
   if (!f) return;
-  const card = await newCard(f);
+  const card = live(await newCard(f));
   if (!isGiftLink(card.link)) throw new Error('card module gave no gift.zodl.com link');
   state.card = card;
   $('bearer-link').value = card.link;
@@ -415,14 +416,15 @@ async function makeBearer() {
  * hash of the link's other keys. The hash leaves this page; the envelopes do not. Returns the `p` value, or null after
  * saying why (no card is handed out then: the sender asked for a checked link).
  */
-async function senderProof(signer, linkFields) {
+async function senderProof(signer, linkFields, live) {
   let j;
   try {
     j = await postJSON('/api/attestor/session/sender', { card_hash: toHex(senderProofDigest(linkFields)) });
   } catch (e) {
+    live();
     if (e.status === 401 || e.status === 409) {
       senderLoad = null;
-      await loadSender();
+      live(await loadSender());
       fail('Your X sign-in on this browser has ended (signed out, or its time ran out), so the card was not made. ' +
         'Sign in again, or make it without signing in.');
       return null;
@@ -430,10 +432,11 @@ async function senderProof(signer, linkFields) {
     fail(`Could not get your X sign-in checked just now (${errorLine(e)}). Try again, or sign out to make the card without it.`);
     return null;
   }
+  live();
   if (j.x_id !== signer.x_id || j.handle !== signer.handle) {
     // Signed in again as someone else in another tab meanwhile: the handle in from= would not match the proof.
     senderLoad = null;
-    await loadSender();
+    live(await loadSender());
     fail('Your X sign-in changed while the card was being made. Check who is signed in above, then make the card again.');
     return null;
   }
@@ -485,11 +488,15 @@ async function shortLink(sealed) {
   }
 }
 
-/** "Post to @handle": seal to the recipient's X id (and the sender's, for reclaim), post the sealed link. */
-async function makeSealed() {
+/**
+ * "Post to @handle": seal to the recipient's X id (and the sender's, for reclaim), post the sealed link. `live(x)` returns
+ * x while this make is still the one on screen and throws once it is not (Make card stopped it for taking too long): it
+ * follows every wait, so a make that was stopped says and shows nothing when its late answers come in.
+ */
+async function makeSealed(live) {
   const insecure = insecurePageText(location);
   if (insecure) return fail(insecure);
-  if (!state.recipient) await lookup();
+  if (!state.recipient) live(await lookup());
   const rec = state.recipient;
   if (!rec) return fail(state.recipientLookupDown ? LOOKUP_DOWN : `Enter who gets it: a numeric X id${config.lookup || config.devResolver ? ' or @handle' : ''}.`);
   if (recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
@@ -500,10 +507,10 @@ async function makeSealed() {
   const f = commonFields();
   if (!f) return;
   const { amount, network, height } = f;
-  await loadSender(); // a signed-in sender's link carries the proof: never race the session check
+  live(await loadSender()); // a signed-in sender's link carries the proof: never race the session check
 
   const fromRaw = $('from').value.trim();
-  if (fromRaw && !state.reclaim) await lookupFrom();
+  if (fromRaw && !state.reclaim) live(await lookupFrom());
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
   if (fromRaw && !senderId) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your numeric X id, or leave it empty.'}`);
   if (senderId && senderId === rec.id) return fail(RECLAIM_IS_RECIPIENT_TEXT);
@@ -516,24 +523,24 @@ async function makeSealed() {
   $('make').textContent = 'Making card…';
   // t: NEAR CKD, sealed offline with the pinned GATE + MPK (no request). r: the mock key service's MPK.
   const kn = keyNetwork(network, config);
-  const mpk = kn.kind === 'near' ? kn.mpk : (await getJSON('/api/keyservice/mpk')).mpk;
+  const mpk = kn.kind === 'near' ? kn.mpk : live(await getJSON('/api/keyservice/mpk')).mpk;
   // from= names the sender: a signed-in sender's own handle (the proof below checks it), else the reclaim account's.
   const signer = sender;
   const fromDisplay = signer ? signer.handle : senderId ? normHandle(state.reclaim.handle) || senderId : null;
   const fields = { network, height, amount, ...(fromDisplay ? { from: fromDisplay } : {}) };
   // v=2: both envelopes bind the link's fields, so an edited amount or sender makes the card refuse to open.
   const opts = { meta: linkMeta(fields), ...(kn.kind === 'near' ? { hashToG1: kn.hashToG1 } : {}) };
-  const card = await newCard(f);
+  const card = live(await newCard(f));
   const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
   const r = sealCard(secret, rec.id, network, mpk, opts);
   const s = senderId ? sealCard(secret, senderId, network, mpk, opts) : null;
   secret.fill(0);
 
   const linkFields = { ...fields, recipient: r.bytes, ...(s ? { sender: s.bytes } : {}) };
-  const proof = signer ? await senderProof(signer, linkFields) : undefined;
+  const proof = signer ? await senderProof(signer, linkFields, live) : undefined;
   if (signer && !proof) return; // the reason is on the page
   const sealed = buildSealedLink({ origin: location.origin, ...linkFields, ...(proof ? { proof } : {}) });
-  const short = await shortLink(sealed);
+  const short = live(await shortLink(sealed));
   state.card = card;
   state.sealed = sealed;
   state.postLink = short.url ?? sealed;
@@ -565,6 +572,15 @@ async function makeSealed() {
   $('post').focus();
 }
 
+// A whole tap on "Make card", from the tap to the result. Each wait in it has its own limit (TIP_WAIT_MS, SHORT_WAIT_MS,
+// common.js REQUEST_WAIT_MS and CARD_MODULE_WAIT_MS), but in a row they could add up to minutes. The slowest make measured
+// took 21.7 s (Post mode, cold cache, DevTools' Slow 3G with CPU x4, 2026-12-13; 6.4 s on 3G, 0.4 s unthrottled;
+// tests/testnet/make-timing-live.mjs): 45 s is twice that, and longer than any one request's own limit, so a single slow
+// request is named first.
+const MAKE_WAIT_MS = 45_000;
+let makeSeq = 0;
+const STOPPED = Symbol('make stopped');
+
 $('make').addEventListener('click', async () => {
   stopFunding();
   show('form-error', false);
@@ -573,17 +589,27 @@ $('make').addEventListener('click', async () => {
   const btn = $('make');
   btn.disabled = true;
   btn.textContent = 'Making card…';
-  try {
+  const seq = ++makeSeq;
+  const live = (x) => {
+    if (seq !== makeSeq) throw STOPPED;
+    return x;
+  };
+  const make = async () => {
     await Promise.race([tipReady, new Promise((r) => setTimeout(r, TIP_WAIT_MS))]);
+    live();
     tipClosed = true;
     if (lateTip !== null) {
       applyTip(lateTip); // a tip that missed an earlier card's wait: this card can use it
       lateTip = null;
     }
-    await (mode() === 'x' ? makeSealed() : makeBearer());
+    await (mode() === 'x' ? makeSealed(live) : makeBearer(live));
+  };
+  try {
+    await within(make(), MAKE_WAIT_MS);
   } catch (e) {
-    fail(`Could not make the card: ${errorLine(e)}`);
+    if (e !== STOPPED) fail(e?.timeout ? MAKE_SLOW_TEXT : `Could not make the card: ${errorLine(e)}`);
   } finally {
+    makeSeq++; // this make is over: anything of it still running finds itself stopped
     btn.disabled = false;
     btn.textContent = 'Make card';
   }

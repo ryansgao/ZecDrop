@@ -1281,3 +1281,39 @@ export function keptRowText({ t, n }) {
   const net = n === 't' ? 'testnet' : n === 'r' ? 'regtest' : 'mainnet';
   return `Kept ${Number.isSafeInteger(t) ? dayText(Math.floor(t / 1000)) : 'earlier'} · ${net}`;
 }
+
+// ---- time limits (a request or step that never answers must not leave a page waiting for minutes) ----
+
+/** `p`, or a rejection with `timeout` set (and no `status`: nothing answered) once `ms` pass first. The work behind `p`
+ *  is not stopped: a caller that gives up must make sure its late result changes nothing. */
+export function within(p, ms, message = 'took too long') {
+  let timer;
+  const late = new Promise((_, no) => {
+    timer = setTimeout(() => no(Object.assign(new Error(message), { timeout: true })), ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * fetch and its JSON answer under one time limit (`ms`): past it the request is cancelled, also when only the body is
+ * still arriving, and the promise rejects with an error that has `timeout` set and no `status` (nothing answered in
+ * time; siteFailCode and keyWaitKind read it as no answer). Returns { r, body }; a body that is not JSON is {}.
+ */
+export async function fetchJSON(url, init, ms, fetchFn = globalThis.fetch) {
+  const signal = AbortSignal.timeout(ms);
+  try {
+    const r = await fetchFn(url, { ...init, signal });
+    const body = await r.json().catch((e) => {
+      if (signal.aborted) throw e;
+      return {};
+    });
+    return { r, body };
+  } catch (e) {
+    if (signal.aborted) throw Object.assign(new Error('the site took too long to answer'), { timeout: true });
+    throw e;
+  }
+}
+
+/** The send page's line when "Make card" ran past its time limit (send.js MAKE_WAIT_MS) or a step in it did. */
+export const MAKE_SLOW_TEXT = 'Making the card took too long (this site or your connection did not answer in time), so it ' +
+  'stopped. No card was made and no money moved. Tap Make card to try again.';

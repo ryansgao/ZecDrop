@@ -8,7 +8,7 @@ review: same-origin code beside the claim page's storage), so it runs from anoth
 
 ```bash
 npm install                 # @playwright/test 1.65.2 + @scure/base 2.4.0 (tests) + qr 0.7.2 (the QR encoder the build ships)
-npm test                    # 63 unit tests (node:test) + 112 end-to-end tests, 6 skipped (Playwright, system Chromium), ~2.5 min
+npm test                    # 69 unit tests (node:test) + 123 end-to-end tests, 6 skipped (Playwright, system Chromium), ~2.5 min
 node dev-server.mjs         # starts services/dev.mjs (mock attestor + mock relayer + key service), serves http://127.0.0.1:8790
 LIGHTWALLETD_URL=http://127.0.0.1:<port> node dev-server.mjs   # also claim in the browser (gRPC-web server)
 npm run build               # static deploy in dist/ (pages + seal bundle + card and engine WASM + qr.js + favicon.ico + _headers/_redirects)
@@ -93,6 +93,13 @@ builds sealed links for those origins only. The host should also answer plain ht
   sign-in; anything else shows "the link says". The send page's sign-in is a 1-hour sender session that cannot open
   cards (the claim page ignores it and the attestor refuses to attest on it); the send page says so, and says when the
   browser instead holds a 30-day session from opening a card, which can. The real X round trip has not run yet (the owner's final round, with his own X account).
+- **Time limits**: every site call has one (`common.js` `getJSON`/`postJSON`: 30 s, the deployed proxy's own limit for
+  `/api/attestor/`; `/api/config` 10 s, then the defaults; the key release `/api/near/claim` 100 s, above the proxy's 90 s
+  and the relayer's 80 s), and so does loading the card module (60 s). A whole "Make card" stops at 45 s (`send.js`
+  `MAKE_WAIT_MS`) with "Making the card took too long … Tap Make card to try again" and the button back; a stopped make
+  changes nothing on the page when its late answers arrive. Limits are set from a live measurement at phone size under
+  throttling (`tests/testnet/make-timing-live.mjs`: slowest whole make 21.7 s on DevTools' Slow 3G). E2E
+  (`test/make-limits.spec.mjs`, faked clock): a stalled sender proof ends at 30 s, a card module that never loads at 45 s.
 - **Short links (BACKLOG A3/A4)**: after sealing, Post mode sends the link's fragment to `/api/attestor/drops` and posts
   `/d/<id>` when the answer's id equals the page's own hash of the fragment (`util.js` `dropId`) and `HEAD /d/<id>`
   answers on the site (a host that does not forward `/d/*` would make it dead); the long link stays

@@ -1412,12 +1412,13 @@ test('live testnet scripts that make a card on /s handle every checkbox the send
   assert.ok(boxes.includes('to-confirm') && boxes.includes('from-confirm'), `send page checkboxes read: ${boxes}`);
   const notApplicable = {
     'sealed-open-live.mjs': { 'from-confirm': 'makes cards with no from= (no reclaim copy), so the tick never shows' },
+    'make-timing-live.mjs': { 'from-confirm': 'makes cards with no from= (no reclaim copy), so the tick never shows' },
   };
   const dir = new URL('../../tests/testnet/', import.meta.url);
   const scripts = readdirSync(dir).filter((f) => f.endsWith('.mjs'))
     .filter((f) => /\/s#/.test(readFileSync(new URL(f, dir), 'utf8')));
   // A new live script that makes a card on /s must be added here on purpose, with its own exceptions if any.
-  assert.deepEqual(scripts.sort(), ['sealed-live.mjs', 'sealed-open-live.mjs']);
+  assert.deepEqual(scripts.sort(), ['make-timing-live.mjs', 'sealed-live.mjs', 'sealed-open-live.mjs']);
   for (const name of scripts) {
     const src = readFileSync(new URL(name, dir), 'utf8');
     for (const id of boxes) {
@@ -1449,4 +1450,82 @@ test('a card to yourself: the reclaim error names the field to empty and why, an
   assert.match(RECLAIM_IS_RECIPIENT_TEXT, /to yourself/);
   const send = readFileSync(new URL('../js/send.js', import.meta.url), 'utf8');
   assert.match(send, /fail\(RECLAIM_IS_RECIPIENT_TEXT\)/);
+});
+
+// ---- time limits on the pages' requests and steps (a stalled request must never leave a page waiting for minutes) ----
+import { fetchJSON, within, MAKE_SLOW_TEXT } from '../js/util.js'; // own line: keeps merges small
+
+test('within: the value when in time; past the limit a rejection with `timeout` set and no status', async () => {
+  assert.equal(await within(Promise.resolve(7), 1_000), 7);
+  await assert.rejects(within(Promise.reject(new Error('boom')), 1_000), /boom/);
+  const t0 = Date.now();
+  const e = await within(new Promise(() => {}), 100).catch((x) => x);
+  assert.equal(e.timeout, true);
+  assert.equal(e.status, undefined);
+  assert.match(e.message, /took too long/);
+  assert.ok(Date.now() - t0 < 1_000);
+});
+
+test('fetchJSON: a site that never answers, or stops halfway through its answer, ends at the limit as a timeout', async () => {
+  const http = await import('node:http');
+  const open = new Set();
+  const srv = http.createServer((req, res) => {
+    open.add(res);
+    if (req.url === '/silent') return; // nothing, ever
+    if (req.url === '/half') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.write('{"a":'); // the headers, then the body stops
+    }
+    if (req.url === '/text') return res.end('not json');
+    res.writeHead(req.url === '/err' ? 409 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: req.url !== '/err', error: req.url === '/err' ? 'conflict' : undefined }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    for (const path of ['/silent', '/half']) {
+      const t0 = Date.now();
+      const e = await fetchJSON(`${base}${path}`, {}, 300).catch((x) => x);
+      assert.equal(e.timeout, true, path);
+      assert.equal(e.status, undefined, path);
+      assert.equal(e.message, 'the site took too long to answer', path);
+      assert.ok(Date.now() - t0 < 2_000, `${path} ended near its limit`);
+      // The pages word it as nothing having answered: kept for "Try again" on a key release, "did not answer" elsewhere.
+      assert.equal(keyWaitKind(e), 'dropped');
+      assert.equal(siteFailCode(e), 'unreachable');
+    }
+    const ok = await fetchJSON(`${base}/ok`, {}, 2_000);
+    assert.equal(ok.r.status, 200);
+    assert.deepEqual(ok.body, { ok: true });
+    const err = await fetchJSON(`${base}/err`, {}, 2_000);
+    assert.equal(err.r.status, 409);
+    assert.equal(err.body.error, 'conflict');
+    assert.deepEqual((await fetchJSON(`${base}/text`, {}, 2_000)).body, {}); // not JSON: an empty body, as before
+    await assert.rejects(fetchJSON('http://127.0.0.1:1/', {}, 2_000), (x) => !x.timeout); // refused: not a timeout
+  } finally {
+    for (const res of open) res.destroy();
+    srv.close();
+  }
+});
+
+test('time limits: never shorter than the deployed proxy waits for the same call, and the make limit is the longest step', () => {
+  const src = (f) => readFileSync(new URL(f, import.meta.url), 'utf8');
+  const ms = (file, name) => {
+    const m = src(file).match(new RegExp(`const ${name} = ([0-9_]+);`));
+    assert.ok(m, `${file} defines ${name}`);
+    return Number(m[1].replaceAll('_', ''));
+  };
+  const envoy = src('../../deploy/envoy.yaml');
+  const proxyS = (prefix) => Number(envoy.match(new RegExp(`prefix: "${prefix}"[\\s\\S]*?timeout: (\\d+)s`))[1]);
+  // An attestor answer can arrive as late as the proxy allows; the page waits at least that long.
+  assert.ok(ms('../js/common.js', 'REQUEST_WAIT_MS') >= proxyS('/api/attestor/') * 1000);
+  // The key release: above the proxy's 90 s (itself above the relayer's 80 s budget), so a slow release still ends with
+  // the relayer's own near_timeout answer, never with the page giving up first.
+  assert.ok(ms('../js/claim.js', 'NEAR_CLAIM_WAIT_MS') > proxyS('/api/near/') * 1000);
+  assert.match(src('../js/claim.js'), /postJSON\('\/api\/near\/claim', body, \{ timeoutMs: NEAR_CLAIM_WAIT_MS \}\)/);
+  // A whole make outlasts any one bounded request in it, so a single slow request says what it was first.
+  assert.ok(ms('../js/send.js', 'MAKE_WAIT_MS') > ms('../js/common.js', 'REQUEST_WAIT_MS'));
+  assert.ok(ms('../js/send.js', 'MAKE_WAIT_MS') > ms('../js/send.js', 'SHORT_WAIT_MS') + ms('../js/send.js', 'TIP_WAIT_MS'));
+  assert.match(MAKE_SLOW_TEXT, /took too long/);
+  assert.match(MAKE_SLOW_TEXT, /Tap Make card to try again\.$/);
 });

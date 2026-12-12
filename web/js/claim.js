@@ -291,6 +291,11 @@ function appKeyFromStash(stash, kn) {
   return { kind: 'x25519', pk: stash.pk, sk, wipe: () => sk.fill(0) };
 }
 
+// The key release usually takes 7-10 s, a slow one a minute or more: the relayer's budget is 80 s and the deployed proxy's
+// 90 s (deploy/envoy.yaml). The page waits longer than both, so a slow release still ends with the relayer's own answer
+// (near_timeout, kept for Try again); past this, nothing answered, which is worded and kept the same way (keyWaitKind).
+const NEAR_CLAIM_WAIT_MS = 100_000;
+
 /**
  * POST /api/near/claim; relayer error codes become plain sentences (util.js relayerErrorText). A timeout or a dropped
  * connection is not the key network failing: its key may still arrive, so the error carries `wait` (util.js keyWaitKind)
@@ -298,7 +303,7 @@ function appKeyFromStash(stash, kn) {
  */
 async function relayerClaim(body) {
   try {
-    return await postJSON('/api/near/claim', body);
+    return await postJSON('/api/near/claim', body, { timeoutMs: NEAR_CLAIM_WAIT_MS });
   } catch (e) {
     // A key that may still arrive (timeout, or no answer at all) keeps the sign-in for Try again (keyWaitKind); every
     // other failure is a relayer or edge answer in words, with its real wait.

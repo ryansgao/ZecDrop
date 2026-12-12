@@ -147,7 +147,9 @@ async function main() {
       if (await page.locator('#to-confirm-row').isVisible()) await page.locator('#to-confirm').check(); // G2: a link's recipient needs the tick
       await page.locator('#make').click();
       // The result, not the long-link box: that box stays closed when no short link was made (the long link is then the one to post).
-      await page.locator('#result').waitFor({ state: 'visible', timeout: 60_000 });
+      // Or the page's own error (a failed or too-slow make, web/js/send.js MAKE_WAIT_MS 45 s): reported in its words, not as a bare timeout.
+      await page.locator('#result:visible, #form-error:visible').first().waitFor({ timeout: 60_000 });
+      if (await page.locator('#form-error').isVisible()) throw new Error(`send page: ${(await page.locator('#form-error').textContent()).trim()}`);
       sealed = await page.locator('#sealed').inputValue();
       address = (await page.locator('#address').textContent()).trim();
       await page.close();
