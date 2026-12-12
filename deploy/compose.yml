@@ -35,6 +35,8 @@ services:
       ATTESTOR_HOST: 0.0.0.0
       ATTESTOR_PORT: "8787"
       ATTESTOR_KEY_PATH: /data/attestor-key.json
+      # This key signs testnet identities only (G2 review): a mainnet gate gets a fresh key that never lived here.
+      ATTESTOR_NETWORKS: t
       TRUSTED_PROXY: 172.30.82.10
       ALLOWED_ORIGINS: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in deploy/.env}
       X_CLIENT_ID: ${X_CLIENT_ID:-}   # empty: the attestor still starts; /oauth/* answers 501 until set

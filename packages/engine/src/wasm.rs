@@ -26,6 +26,8 @@ use zcash_client_backend::proto::{
     },
 };
 
+use tonic_web_wasm_client::options::{Credentials, FetchOptions};
+
 use crate::{Error, LightClient, Progress, Result};
 
 /// ZIP 324 sweeps spend notes received from someone else: the upstream wallet default
@@ -97,11 +99,36 @@ fn reporter(cb: Option<js_sys::Function>) -> impl FnMut(Progress) {
 
 struct Web(CompactTxStreamerClient<tonic_web_wasm_client::Client>);
 
+/// Most blocks one GetBlockRange call asks for; a longer scan is several calls in a row (G2 review). The site's
+/// proxy ends a block stream after a fixed time (`deploy/envoy.yaml`, `max_stream_duration`) so that none is held open
+/// for long, and a stream lasts as long as this side takes to scan it (the server waits for a slow reader). Measured
+/// 2026-12-13 against the public testnet server: most 5,000-block stretches (about 35 hours of chain) scan in 1-5 s
+/// here, but dense ones took up to 117 s (33.5 MB of compact blocks, which arrive in 4 s; the time is the scan). So
+/// `blocks` also picks up where a stream stopped early, and a slow device on a dense stretch never fails for it.
+/// 5,000 keeps a fast stretch at about 18 calls a minute, inside the proxy's 60 per visitor.
+const BLOCK_RANGE_CHUNK: u32 = 5_000;
+
 impl Web {
     fn new(endpoint: &str) -> Self {
         let base = endpoint.trim_end_matches('/').to_owned();
-        Web(CompactTxStreamerClient::new(tonic_web_wasm_client::Client::new(base)))
+        // Credentials omitted: the light-wallet route is same-origin, so the browser would otherwise attach this
+        // site's cookies (the X sign-in session) to every chain read, and the proxy forwards them to a third-party
+        // server (G2 review). The proxy strips them too; this keeps them from leaving the browser at all.
+        let options = FetchOptions::new().credentials(Credentials::Omit);
+        Web(CompactTxStreamerClient::new(tonic_web_wasm_client::Client::new_with_options(base, options)))
     }
+}
+
+/// `start..=end` as consecutive ranges of at most `chunk` blocks.
+fn block_chunks(start: u32, end: u32, chunk: u32) -> impl Iterator<Item = (u32, u32)> {
+    let chunk = chunk.max(1);
+    let mut next = Some(start).filter(|s| *s <= end);
+    std::iter::from_fn(move || {
+        let s = next?;
+        let e = s.saturating_add(chunk - 1).min(end);
+        next = if e < end { Some(e + 1) } else { None };
+        Some((s, e))
+    })
 }
 
 fn server(what: &str, e: impl std::fmt::Display) -> Error {
@@ -134,14 +161,40 @@ impl LightClient for Web {
         end: u32,
         f: &mut dyn FnMut(CompactBlock) -> Result<()>,
     ) -> Result<()> {
-        let range = BlockRange {
-            start: Some(BlockId { height: u64::from(start), hash: vec![] }),
-            end: Some(BlockId { height: u64::from(end), hash: vec![] }),
-            pool_types: vec![],
-        };
-        let mut stream = self.0.get_block_range(range).await.map_err(|e| server("GetBlockRange", e))?.into_inner();
-        while let Some(block) = stream.message().await.map_err(|e| server("GetBlockRange", e))? {
-            f(block)?;
+        for (s, e) in block_chunks(start, end, BLOCK_RANGE_CHUNK) {
+            let mut from = s;
+            while from <= e {
+                let range = BlockRange {
+                    start: Some(BlockId { height: u64::from(from), hash: vec![] }),
+                    end: Some(BlockId { height: u64::from(e), hash: vec![] }),
+                    pool_types: vec![],
+                };
+                let mut stream = self.0.get_block_range(range).await.map_err(|e| server("GetBlockRange", e))?.into_inner();
+                let mut progressed = false;
+                let ended = loop {
+                    match stream.message().await {
+                        Ok(Some(block)) => {
+                            let next = u32::try_from(block.height).unwrap_or(u32::MAX).saturating_add(1);
+                            f(block)?; // a scan error is final, never a reason to ask again
+                            if next > from {
+                                from = next;
+                                progressed = true;
+                            }
+                        }
+                        Ok(None) => break Ok(()),
+                        Err(err) => break Err(server("GetBlockRange", err)),
+                    }
+                };
+                if from > e {
+                    break; // the whole range arrived (an error after its last block changes nothing)
+                }
+                // Stopped before the end of its range (the proxy's time limit, or a dropped connection). After at least
+                // one new block, ask again from the next one. With nothing new: the error, or for a stream that ended
+                // early with no error, the caller's "server stopped at block" check.
+                if !progressed {
+                    return ended;
+                }
+            }
         }
         Ok(())
     }

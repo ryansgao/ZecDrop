@@ -6,6 +6,9 @@
 #   /d/<id>                         -> attestor (short link: preview tags + refresh to /c; written via /api/attestor/drops)
 #   /health                         -> 200 (the server's health timer)
 # Anything else is 404. Only the six light-wallet methods the claim engine uses are forwarded.
+# The light-wallet server is a third party: a request to it carries only what gRPC needs (content-type, te, grpc-*,
+# x-grpc-web, x-user-agent; the `lwd_allow` Lua filter below), never the visitor's cookies (the X sign-in session) or
+# address. x-forwarded-for is set for the attestor and relayer routes only. Checked by tests/deploy/envoy.test.mjs.
 static_resources:
   listeners:
     - name: front
@@ -19,15 +22,13 @@ static_resources:
                 stat_prefix: front
                 codec_type: AUTO
                 # The tunnel connects from loopback; the visitor's address arrives in cf-connecting-ip. The services
-                # read x-forwarded-for only from this proxy, and it is set here to exactly that one address.
+                # read x-forwarded-for only from this proxy, and their routes set it to exactly that one address
+                # (&our_xff, below); the light-wallet routes never get it.
                 use_remote_address: false
                 skip_xff_append: true
                 common_http_protocol_options: { idle_timeout: 300s }
                 route_config:
                   name: api
-                  request_headers_to_add:
-                    - header: { key: x-forwarded-for, value: "%REQ(cf-connecting-ip)%" }
-                      append_action: OVERWRITE_IF_EXISTS_OR_ADD
                   response_headers_to_add:
                     - header: { key: cache-control, value: no-store }
                       append_action: OVERWRITE_IF_EXISTS_OR_ADD
@@ -47,6 +48,8 @@ static_resources:
                             body: { filename: /etc/envoy/config.json }
                           response_headers_to_add:
                             - header: { key: content-type, value: application/json }
+                        # Unary methods: their own cluster (lightwalletd), so block streams (below) can never use up
+                        # the connections that GetLatestBlock, GetTreeState, SendTransaction and GetTransaction need.
                         - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLightdInfo" }
                           route: &lwd_route
                             cluster: lightwalletd
@@ -54,10 +57,11 @@ static_resources:
                               pattern: { regex: "^/api/lightwalletd" }
                               substitution: ""
                             host_rewrite_literal: testnet.zec.rocks
-                            # Block-range streams can run long: no route timeout, but an idle cap.
-                            timeout: 0s
-                            idle_timeout: 120s
-                          typed_per_filter_config: &lwd_limit
+                            timeout: 30s
+                          typed_per_filter_config: &lwd_filters
+                            envoy.filters.http.lua:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute
+                              name: lwd_allow
                             envoy.filters.http.local_ratelimit:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
                               stat_prefix: lwd_rl
@@ -77,29 +81,68 @@ static_resources:
                               max_dynamic_descriptors: 2000
                         - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock" }
                           route: *lwd_route
-                          typed_per_filter_config: *lwd_limit
-                        - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetBlockRange" }
-                          route: *lwd_route
-                          typed_per_filter_config: *lwd_limit
+                          typed_per_filter_config: *lwd_filters
                         - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetTreeState" }
                           route: *lwd_route
-                          typed_per_filter_config: *lwd_limit
+                          typed_per_filter_config: *lwd_filters
                         - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetTransaction" }
                           route: *lwd_route
-                          typed_per_filter_config: *lwd_limit
+                          typed_per_filter_config: *lwd_filters
                         - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/SendTransaction" }
                           route: *lwd_route
-                          typed_per_filter_config: *lwd_limit
+                          typed_per_filter_config: *lwd_filters
+                        # Block streams: bounded in time and in number (G2 review). A stream lasts as long as the page
+                        # takes to scan it (the server waits for a slow reader), so a slow reader could otherwise hold one
+                        # open for good; the idle cap alone never fires on a trickle. Each stream ends after 120 s, and
+                        # the client's grpc-timeout cannot lift it (grpc_timeout_header_max unset: the header is ignored).
+                        # Honest scans are not cut short by it: the engine asks for at most 5,000 blocks a call and picks
+                        # up where a stream stopped (packages/engine src/wasm.rs). Measured 2026-12-13 on the public
+                        # testnet server: most 5,000-block stretches scan in 1-5 s, dense ones up to 117 s (their 33.5 MB
+                        # arrive in 4 s; the rest is the scan). Their own cluster caps how many are open at once (circuit
+                        # breakers on lightwalletd_stream, 200), and each visitor may start 60 a minute (a fast stretch
+                        # needs about 18): one address holds at most 120, and the unary methods above stay free.
+                        - match: { path: "/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetBlockRange" }
+                          route:
+                            cluster: lightwalletd_stream
+                            regex_rewrite:
+                              pattern: { regex: "^/api/lightwalletd" }
+                              substitution: ""
+                            host_rewrite_literal: testnet.zec.rocks
+                            timeout: 0s
+                            idle_timeout: 120s
+                            max_stream_duration: { max_stream_duration: 120s }
+                          typed_per_filter_config:
+                            envoy.filters.http.lua:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.LuaPerRoute
+                              name: lwd_allow
+                            envoy.filters.http.local_ratelimit:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
+                              stat_prefix: lwd_stream_rl
+                              token_bucket: { max_tokens: 600, tokens_per_fill: 600, fill_interval: 60s }
+                              filter_enabled: { default_value: { numerator: 100, denominator: HUNDRED } }
+                              filter_enforced: { default_value: { numerator: 100, denominator: HUNDRED } }
+                              rate_limits:
+                                - actions:
+                                    - request_headers: { header_name: cf-connecting-ip, descriptor_key: client }
+                              descriptors:
+                                - entries: [{ key: client }]
+                                  token_bucket: { max_tokens: 60, tokens_per_fill: 60, fill_interval: 60s }
+                              max_dynamic_descriptors: 2000
                         - match: { prefix: "/api/attestor/" }
                           route: { cluster: attestor, prefix_rewrite: "/", timeout: 30s }
+                          request_headers_to_add: &our_xff
+                            - header: { key: x-forwarded-for, value: "%REQ(cf-connecting-ip)%" }
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - match: { prefix: "/d/" }
                           # Short links (BACKLOG A3/A4): the attestor answers /d/<id> itself (preview tags for X, then a
                           # same-site refresh to /c#<link>). The pages host forwards /d/* here like /api/*.
                           route: { cluster: attestor, timeout: 10s }
+                          request_headers_to_add: *our_xff
                         - match: { prefix: "/api/near/" }
                           # 90 s stays above the relayer's own 80 s claim budget (near-backend.js claimBudgetMs), so a
                           # slow claim ends with the relayer's near_timeout, not this proxy's bodyless 504.
                           route: { cluster: relayer, prefix_rewrite: "/", timeout: 90s }
+                          request_headers_to_add: *our_xff
                         - match: { prefix: "/" }
                           direct_response: { status: 404, body: { inline_string: "{\"error\":\"not_found\"}\n" } }
                           response_headers_to_add:
@@ -112,12 +155,42 @@ static_resources:
                   - name: envoy.filters.http.grpc_web
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.grpc_web.v3.GrpcWeb
+                  # Runs only on routes that name it (the light-wallet ones); elsewhere it does nothing. After
+                  # grpc_web, so it sees the request as it goes upstream: an allow-list, not a list of headers to drop,
+                  # so a header the edge adds later (cf-*, sec-*, a new one) cannot slip through.
+                  - name: envoy.filters.http.lua
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                      # Removing headers must not re-match the route (with the cache cleared, Envoy v1.40.2 answered
+                      # these requests 404 route_not_found); the route was chosen before, on the request as it came in.
+                      clear_route_cache: false
+                      source_codes:
+                        lwd_allow:
+                          inline_string: |
+                            local keep = { ["content-type"] = true, ["te"] = true, ["x-grpc-web"] = true, ["x-user-agent"] = true }
+                            function envoy_on_request(request_handle)
+                              local headers = request_handle:headers()
+                              local drop = {}
+                              for key, _ in pairs(headers) do
+                                if key:sub(1, 1) ~= ":" and not keep[key] and key:sub(1, 5) ~= "grpc-" then
+                                  drop[#drop + 1] = key
+                                end
+                              end
+                              for _, key in ipairs(drop) do
+                                headers:remove(key)
+                              end
+                            end
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                      # No x-envoy-* headers upstream (the light-wallet server learns nothing about this proxy).
+                      suppress_envoy_headers: true
   clusters:
     - name: lightwalletd
       type: LOGICAL_DNS
+      # Unary calls only: explicit limits (Envoy's default is 1,024), sized far above a busy testnet day.
+      circuit_breakers:
+        thresholds: [{ max_connections: 64, max_pending_requests: 256, max_requests: 512 }]
       dns_lookup_family: V4_ONLY
       connect_timeout: 10s
       typed_extension_protocol_options:
@@ -139,6 +212,38 @@ static_resources:
                   matcher: { exact: testnet.zec.rocks }
       load_assignment:
         cluster_name: lightwalletd
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: testnet.zec.rocks, port_value: 443 }
+    # The same server for GetBlockRange only: at most 200 open block streams, so streams held open (each at most 120 s,
+    # route above) can fill only this cluster and never the one the unary calls use.
+    - name: lightwalletd_stream
+      type: LOGICAL_DNS
+      circuit_breakers:
+        thresholds: [{ max_connections: 16, max_pending_requests: 50, max_requests: 200 }]
+      dns_lookup_family: V4_ONLY
+      connect_timeout: 10s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: testnet.zec.rocks
+          common_tls_context:
+            alpn_protocols: ["h2"]
+            validation_context:
+              trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: { exact: testnet.zec.rocks }
+      load_assignment:
+        cluster_name: lightwalletd_stream
         endpoints:
           - lb_endpoints:
               - endpoint:

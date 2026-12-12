@@ -46,7 +46,8 @@ const grpcWebReply = (msg, status = 0, message = '') =>
     frame(0x80, [...Buffer.from(`grpc-status:${status}\r\n${message ? `grpc-message:${message}\r\n` : ''}`)]),
   ]);
 
-/** A fake light-wallet server: `routes` maps method name -> reply bytes (or a function of the request body). */
+/** A fake light-wallet server: `routes` maps method name -> reply bytes (or a function of the request body). A reply
+ *  `{ cut: bytes }` sends those bytes and then drops the connection, as a stream ended by the proxy's time limit. */
 async function fakeServer(routes) {
   const calls = [];
   const srv = http.createServer((req, res) => {
@@ -58,6 +59,7 @@ async function fakeServer(routes) {
       const r = routes[method];
       const body = typeof r === 'function' ? r(Buffer.concat(chunks)) : r;
       res.writeHead(200, { 'content-type': 'application/grpc-web+proto' });
+      if (body?.cut) return res.write(body.cut, () => res.socket.destroy());
       res.end(body ?? grpcWebReply(null, 12, 'unimplemented'));
     });
   });
@@ -216,4 +218,103 @@ test('scanCard over empty blocks: the tip block\'s time is reported (stale-serve
   } finally {
     ahead.close();
   }
+});
+
+test('G2: chain reads go out with credentials omitted, so this site\'s cookies never ride along to the light-wallet server', async () => {
+  // The browser attaches same-origin cookies unless the fetch says credentials: 'omit' (Node has no cookie jar, so
+  // the test reads the mode the engine asked for, the way a browser would apply it).
+  const real = globalThis.fetch;
+  const modes = [];
+  globalThis.fetch = (input, init) => {
+    modes.push(init?.credentials ?? (input instanceof Request ? input.credentials : undefined) ?? 'same-origin');
+    return real(input, init);
+  };
+  const srv = await fakeServer({ GetLatestBlock: grpcWebReply(fieldVarint(1, 205)), GetTransaction: grpcWebReply(null, 5, 'not found') });
+  try {
+    await txStatus(srv.url, 'ee'.repeat(32));
+  } finally {
+    globalThis.fetch = real;
+    srv.close();
+  }
+  assert.ok(modes.length >= 2);
+  assert.deepEqual([...new Set(modes)], ['omit']);
+});
+
+// ---- a chain of empty blocks served by height, for the range tests ----
+const rangeHash = (h) => [h & 0xff, (h >> 8) & 0xff, ...new Array(30).fill(7)];
+const fieldBytes = (tag, b) => [...varint((tag << 3) | 2), ...varint(b.length), ...b];
+const emptyBlock = (h) => [...fieldVarint(2, h), ...fieldBytes(3, rangeHash(h)), ...fieldBytes(4, rangeHash(h - 1)), ...fieldVarint(5, 1_765_000_000 + h), ...fieldBytes(8, [])];
+const readVarint = (b, i) => {
+  let v = 0, s = 0, x;
+  do {
+    x = b[i++];
+    v += (x & 0x7f) * 2 ** s;
+    s += 7;
+  } while (x & 0x80);
+  return [v, i];
+};
+/** [start, end] of a BlockRange { start: BlockID { height: 1 }, end: BlockID { height: 1 } } in one gRPC-web frame. */
+const rangeOf = (body) => {
+  const m = body.subarray(5);
+  const out = [];
+  for (let i = 0; i < m.length;) {
+    const [, j] = readVarint(m, i);
+    const [len, k] = readVarint(m, j);
+    const [, l] = readVarint(m, k);
+    out.push(readVarint(m, l)[0]);
+    i = k + len;
+  }
+  return out;
+};
+/** A server of empty blocks 120..tip; `reply(s, e, frames)` may cut a stream short. Records every range asked for. */
+async function chainServer(tip, reply = (s, e, frames) => Buffer.concat([...frames, frame(0x80, [...Buffer.from('grpc-status:0\r\n')])])) {
+  const ranges = [];
+  const srv = await fakeServer({
+    GetLatestBlock: grpcWebReply(fieldVarint(1, tip)),
+    GetLightdInfo: grpcWebReply([...fieldString(4, 'test'), ...fieldString(6, '77190ad9')]),
+    GetTreeState: grpcWebReply([...fieldString(1, 'regtest'), ...fieldVarint(2, 119), ...fieldString(3, Buffer.from(rangeHash(119)).reverse().toString('hex'))]),
+    GetBlockRange: (body) => {
+      const [s, e] = rangeOf(body);
+      ranges.push([s, e]);
+      const frames = [];
+      for (let h = s; h <= e; h++) frames.push(frame(0x00, emptyBlock(h)));
+      return reply(s, e, frames);
+    },
+  });
+  return { ...srv, ranges };
+}
+
+test('G2: a long scan asks for its blocks in ranges of at most 5,000 (each stream stays inside the proxy\'s time limit)', async () => {
+  const tip = 120 + 10_500;
+  const srv = await chainServer(tip);
+  try {
+    const w = await scanCard(regtestCard.link, srv.url, null);
+    assert.equal(w.summary(10).tip, tip);
+    w.free();
+  } finally {
+    srv.close();
+  }
+  assert.deepEqual(srv.ranges, [[120, 5119], [5120, 10119], [10120, 10620]]);
+});
+
+test('G2: a stream the proxy ends early (its time limit) is picked up from the next block; one that brings nothing fails as before', async () => {
+  const tip = 120 + 10_500;
+  // The first stream of each 5,000-block range is cut after 1,000 blocks, as a slow device on a dense stretch would be.
+  const cut = await chainServer(tip, (s, e, frames) => ([120, 5120].includes(s) ? { cut: Buffer.concat(frames.slice(0, 1000)) } : Buffer.concat([...frames, frame(0x80, [...Buffer.from('grpc-status:0\r\n')])])));
+  try {
+    const w = await scanCard(regtestCard.link, cut.url, null);
+    assert.equal(w.summary(10).tip, tip);
+    w.free();
+  } finally {
+    cut.close();
+  }
+  assert.deepEqual(cut.ranges, [[120, 5119], [1120, 5119], [5120, 10119], [6120, 10119], [10120, 10620]]);
+  // A stream dropped before its first block: an error, and no loop of retries.
+  const dead = await chainServer(tip, () => ({ cut: Buffer.alloc(0) }));
+  try {
+    await assert.rejects(scanCard(regtestCard.link, dead.url, null), /server: GetBlockRange/);
+  } finally {
+    dead.close();
+  }
+  assert.deepEqual(dead.ranges, [[120, 5119]]);
 });

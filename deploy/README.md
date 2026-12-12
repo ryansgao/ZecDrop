@@ -6,8 +6,8 @@ Three containers behind one loopback port. The static pages (`web/`, `npm run bu
 
 | Service | Image | Serves | State |
 |---|---|---|---|
-| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged), `/health`; anything else 404 | none |
-| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only. Also the short-link store: `POST /api/attestor/drops`, `GET /d/<id>` (`docs/SHORT-LINKS.md`) | Ed25519 key in the `attestor-data` volume, created on first start; short links in `drops.jsonl` in the same volume (public sealed fields only, bounded: `DROPS_MAX`, `DROPS_TTL_DAYS`); kept cards (BACKLOG D4) in `keeps.jsonl` and their HMAC key in `keeps-key.json`, same volume (no expiry, never rewritten, bounded: `KEEPS_MAX`, `KEEPS_PER_ACCOUNT`) |
+| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods; the request goes out with only the headers gRPC needs, never the visitor's cookies or address; block streams end after 120 s, at most 200 open), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged; these three get `X-Forwarded-For` = the visitor's address), `/health`; anything else 404 | none |
+| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only. Also the short-link store: `POST /api/attestor/drops`, `GET /d/<id>` (`docs/SHORT-LINKS.md`) | Ed25519 key in the `attestor-data` volume, created on first start; short links in `drops.jsonl` in the same volume (public sealed fields only, bounded: `DROPS_MAX`, `DROPS_TTL_DAYS`); kept cards (BACKLOG D4) in `keeps.jsonl` and their HMAC key in `keeps-key.json`, same volume (no expiry, never rewritten, bounded: `KEEPS_MAX`, `KEEPS_PER_ACCOUNT`); the month's paid X lookup spend in `lookup-spend.json`, same volume. Signs testnet identities only (`ATTESTOR_NETWORKS: t` in `compose.yml`) |
 | `relayer` | `Dockerfile.service`, `SERVICE=relayer` | `POST /claim` → `gate.claim` on NEAR testnet (`zcard-gate-fd10ef.testnet`), pays the gas | none; reads its NEAR key from `secrets/relayer-key.json` |
 
 All three run read-only, with no capabilities, as a non-root user. They share the `api` network (`172.30.82.0/24`):
@@ -80,7 +80,13 @@ a header the pages host sets from the visitor's `cf-connecting-ip` instead (`doc
 attestor and relayer are in memory and reset on restart. The light-wallet routes have two buckets per method in
 `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a request
 without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their own
-bucket, and the site-wide ceiling still held. A visitor here is an IP, so a room behind one NAT (a demo room, venue
+bucket, and the site-wide ceiling still held. `GetBlockRange` has its own buckets (600 a minute site-wide, 60 per
+visitor; the engine reads at most 5,000 blocks a call, so a month-old card is about 20 calls), its own cluster with at
+most 200 open streams (so held streams can never block the tip, tree-state, send and transaction reads), and each
+stream ends after 120 s; the engine picks up where a cut stream stopped, so a slow phone on a dense stretch still
+finishes (G2 review; `tests/deploy/envoy.test.mjs` runs this config in the same Envoy image against
+local stand-ins: no cookie or client address reaches the light-wallet server, the stream limit and the separate
+breaker hold, and the attestor and relayer still get `X-Forwarded-For`). A visitor here is an IP, so a room behind one NAT (a demo room, venue
 Wi-Fi) shares one 120: a page watching a claim it sent polls about once a block (25 s), roughly 2.4 calls a minute per
 method, so about 50 pages watching at once from one IP fill a method's bucket, sooner when scans come in bursts. Those
 pages then say the connection is busy and keep polling; nothing is lost. Before an event in one room, raise
