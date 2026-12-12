@@ -1,5 +1,5 @@
-:root { color-scheme: light dark; --fg: #1b1b1f; --bg: #fafafa; --muted: #5f6368; --line: #d6d6db; --accent: #c98a00; --err: #b3261e; --ok: #1e7b34; }
-@media (prefers-color-scheme: dark) { :root { --fg: #e6e6ea; --bg: #141417; --muted: #a0a3a8; --line: #34343a; --accent: #f2b632; --err: #ff8a80; --ok: #7bd88f; } }
+:root { color-scheme: light dark; --fg: #1b1b1f; --bg: #fafafa; --muted: #5f6368; --line: #d6d6db; --accent: #c98a00; --accent-line: #ab6400; --err: #b3261e; --ok: #1e7b34; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e6ea; --bg: #141417; --muted: #a0a3a8; --line: #34343a; --accent: #f2b632; --accent-line: #f2b632; --err: #ff8a80; --ok: #7bd88f; } }
 * { box-sizing: border-box; }
 body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
 main { max-width: 34rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
@@ -32,7 +32,8 @@ fieldset.modes { border: 0; padding: 0; margin: 0.5rem 0 0; }
 fieldset.modes legend { font-weight: 600; padding: 0; margin-bottom: 0.25rem; }
 label.mode, label.check { display: flex; gap: 0.6rem; align-items: flex-start; font-weight: normal; }
 label.mode { border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.6rem 0.8rem; margin: 0.5rem 0 0; cursor: pointer; }
-label.mode:has(input:checked) { border-color: var(--accent); }
+/* Borders and indicators use --accent-line: #ab6400 is 4.53:1 on #fafafa (the button amber #c98a00 is 2.83:1, under 3:1). */
+label.mode:has(input:checked) { border-color: var(--accent-line); }
 label.mode b, label.mode .small { display: block; }
 label.mode input, label.check input { width: auto; margin: 0.3rem 0 0; flex: none; }
 label.check { margin: 0.5rem 0 0; }
@@ -45,7 +46,7 @@ ol.steps li[data-state="done"]::after { content: " ✓"; }
 ol.steps li[data-state="failed"] { color: var(--err); }
 /* The key release takes 7-10 s (measured 2026-12-11): a bar that fills to 90% over 9 s, then jumps to full on the answer. */
 .keybar { display: block; height: 0.35rem; margin-top: 0.3rem; border-radius: 0.2rem; background: var(--line); overflow: hidden; }
-.keybar > span { display: block; height: 100%; width: 0; background: var(--accent); }
+.keybar > span { display: block; height: 100%; width: 0; background: var(--accent-line); }
 li[data-state="active"] .keybar > span { animation: keyfill 9s cubic-bezier(0.2, 0.6, 0.4, 1) forwards; }
 li[data-state="done"] .keybar > span { width: 100%; }
 @keyframes keyfill { to { width: 90%; } }
