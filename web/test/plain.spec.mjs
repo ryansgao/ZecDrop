@@ -331,6 +331,43 @@ test('a make that goes ahead after "Replace this card?" swaps the card for the n
   expect(await leaveAsks(page)).toBe(true); // the new card's link was not copied either
 });
 
+test('money that lands on the card on the page while a replace runs: asked again before it goes, and No keeps it and drops the new card', async ({ page }) => {
+  await chainConfig(page);
+  await stubScan(page);
+  const asked = await postCardNotCopied(page);
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    if (asked.length === 1) d.accept(); // "Replace this card?" while it has no money
+    else d.dismiss();
+  });
+  const first = await page.locator('#sealed').inputValue();
+  // The make is past the question and waits for its short link: the money lands on the old card now.
+  await page.route('**/api/attestor/drops', async (route) => {
+    await page.evaluate(() => (window.__sum = { balanceZats: 5_010_000, spendableZats: 5_010_000 }));
+    await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'funded');
+    await route.continue();
+  });
+  await page.locator('#make').click();
+  await expect.poll(() => asked.length).toBe(2);
+  expect(asked).toEqual(['Replace this card? Its link was not copied.', 'The card on the page just got money. Replace it anyway? Keep its link first.']);
+  await expect(page.locator('#make')).toBeEnabled();
+  await expect(page.locator('#make')).toHaveText('Make card');
+  await expect(page.locator('#result')).toHaveAttribute('data-ready', '1');
+  expect(await page.locator('#sealed').inputValue()).toBe(first);
+  await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'funded'); // its watch still runs
+  // Asked with the money already on it: one question, and yes replaces it.
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.accept();
+  });
+  await page.locator('#make').click();
+  await expect(page.locator('#sealed')).not.toHaveValue(first);
+  await waitMade(page, '#result');
+  expect(asked.slice(2)).toEqual(['Replace this card? It has money on it: keep its link before you make another.']);
+});
+
 test('switching mode while a card is being made stops that make: nothing drawn under the new mode, Make card back at once, and a new make is not stopped by the old one', async ({ page }) => {
   const held = []; // each short-link request waits here until the test lets it go
   await page.route('**/api/attestor/drops', async (route) => {
@@ -378,7 +415,6 @@ test('switching mode while a card is being made stops that make: nothing drawn u
   expect(asked).toEqual([]);
 });
 
-
 test('the done mark leaves the card on the page while typed accounts are looked up before "Replace this card?", and comes back on No', async ({ page }) => {
   const asked = await postCardNotCopied(page);
   let release;
@@ -396,7 +432,6 @@ test('the done mark leaves the card on the page while typed accounts are looked 
   await expect(page.locator('#result')).toHaveAttribute('data-ready', '1');
   await expect(page.locator('#result')).toBeVisible();
 });
-
 
 test('Post mode: an unticked confirm (recipient or reclaim copy) is said before "Replace this card?", and the card stays (review round 2, finding 1)', async ({ page }) => {
   const asked = await postCardNotCopied(page);

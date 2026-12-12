@@ -17,7 +17,7 @@ import {
 } from './util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine, RECLAIM_IS_RECIPIENT_TEXT } from './util.js'; // G2, own line: keeps merges small
 import { CARD_MODULE_SLOW_TEXT, CARD_MODULE_WAIT_MS, MAKE_REQUEST_WAIT_MS, MAKE_SLOW_TEXT, makeWaitMs, SENDER_CHECK_FAILED_TEXT, within } from './util.js'; // time limits (util.js), own line: keeps merges small
-import { claimHereLink, replaceCardQuestion, staleCardText } from './util.js'; // H1 fixes, own line: keeps merges small
+import { CARD_GOT_MONEY_QUESTION, claimHereLink, replaceCardQuestion, staleCardText } from './util.js'; // H1 fixes, own line: keeps merges small
 import { markSignedIn, seenSignedIn } from './common.js'; // H1 review, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
@@ -67,8 +67,9 @@ $('network').value = config.network || 't';
 // ---- the card on the page (H1 fix 11): out of date after an edit, never replaced or left without asking ----
 
 // shown: the card on screen ({ amount }), or null. copied: its link (or the post, the long link, the backup) went out
-// of this page. stale: a form field changed since it was made.
-const onPage = { shown: null, copied: false, stale: false };
+// of this page. stale: a form field changed since it was made. moneyAtAnswer: it had money when the sender last said it
+// may be replaced (a make asks again if money lands on it before it goes).
+const onPage = { shown: null, copied: false, stale: false, moneyAtAnswer: false };
 
 function shown(card, f) {
   onPage.shown = { amount: f.amount };
@@ -81,11 +82,19 @@ function cardHasMoney() {
   return ['short', 'seen', 'funded', 'claimed'].includes($('fund-status').dataset.state);
 }
 
+/** Money is on the card on screen and still there (not claimed): replacing it would lose track of that money. */
+function moneyOnCard() {
+  return cardHasMoney() && $('fund-status').dataset.state !== 'claimed';
+}
+
 /** Before the card on screen goes away: true to go on (nothing to lose, or the sender said yes). */
 function mayReplaceCard() {
   if (!onPage.shown) return true;
-  const q = replaceCardQuestion({ copied: onPage.copied, money: cardHasMoney() && $('fund-status').dataset.state !== 'claimed' });
-  return !q || confirm(q);
+  const money = moneyOnCard();
+  const q = replaceCardQuestion({ copied: onPage.copied, money });
+  if (q && !confirm(q)) return false;
+  onPage.moneyAtAnswer = money;
+  return true;
 }
 
 /** Marks the card on screen out of date (or current again): its pay buttons ask for what it was made with. */
@@ -584,7 +593,7 @@ async function makeBearer(live) {
   if (!f) return;
   const card = live(await newCard(f));
   if (!isGiftLink(card.link)) throw new Error('card module gave no gift.zodl.com link');
-  takeDownCard();
+  if (!takeDownCard()) return;
   state.card = card;
   $('bearer-link').value = card.link;
   setText('bearer-here-link', claimHereLink(location.origin, card.link));
@@ -715,7 +724,7 @@ async function makeSealed(live) {
   if (signer && !proof) return; // the reason is on the page
   const sealed = buildSealedLink({ origin: location.origin, ...linkFields, ...(proof ? { proof } : {}) });
   const short = live(await shortLink(sealed));
-  takeDownCard();
+  if (!takeDownCard()) return;
   state.card = card;
   state.sealed = sealed;
   state.postLink = short.url ?? sealed;
@@ -785,14 +794,18 @@ async function mayMakeOverCard() {
 
 /**
  * The card on the page goes, at the moment the new one is drawn (round 4): until then it stays, with its funding watch,
- * its copied state and the leave-page warning, so a make that fails or stops leaves it as it was.
+ * its copied state and the leave-page warning, so a make that fails or stops leaves it as it was. Money that landed on it
+ * since the sender said it may be replaced asks again: false when the sender keeps it (the new card, which nothing was
+ * paid to yet, is dropped).
  */
 function takeDownCard() {
+  if (onPage.shown && !onPage.moneyAtAnswer && moneyOnCard() && !confirm(CARD_GOT_MONEY_QUESTION)) return false;
   stopFunding();
   show('result', false);
   show('bearer-result', false);
   onPage.shown = null;
   setStale(false);
+  return true;
 }
 
 /** "Done" marks (tests wait on them) on the result shown, if any. */

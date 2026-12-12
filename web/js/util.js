@@ -1465,6 +1465,9 @@ export function replaceCardQuestion({ copied, money }) {
   return null;
 }
 
+/** What "Make card" asks just before the card on the page goes, when money landed on it after replaceCardQuestion was answered. */
+export const CARD_GOT_MONEY_QUESTION = 'The card on the page just got money. Replace it anyway? Keep its link first.';
+
 /** The send page's line when the card module did not load within CARD_MODULE_WAIT_MS. */
 export const CARD_MODULE_SLOW_TEXT = 'The part of this page that makes the card key took too long to load (your connection may ' +
   'be slow), so it stopped. No card was made and no money moved. Tap Make card to try again.';
