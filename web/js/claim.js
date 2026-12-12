@@ -27,7 +27,7 @@ import { isKeptCard, keepErrorText, keepId, keptText } from './util.js'; // BACK
 import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
 import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
 import { BAD_LINK_TEXT, engineErrorDetail } from './util.js'; // H1 fixes, own line for the same reason
-import { setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
+import { markSignedIn, setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -1170,6 +1170,7 @@ const isOpened = () => $('opened').dataset.ready === '1';
  */
 function showSession(s, { offerOpen }) {
   state.session = s;
+  if (s) markSignedIn(true); // the send page's check reads it (review 2); a null here may be a failed read, so no clearing
   // Lines written before this page knew the session's @handle use it now (H1 fix 19).
   if (s && state.wrongXId === s.x_id && !$('claim-error').hidden && !isOpened()) {
     setText('claim-error', cannotOpenText(nameFor(s.x_id)));
@@ -1191,6 +1192,7 @@ function showSession(s, { offerOpen }) {
 
 function signedOut() {
   state.session = null;
+  markSignedIn(false);
   show('session', false);
   if (!isOpened()) show('signin', true);
 }

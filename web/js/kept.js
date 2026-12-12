@@ -5,6 +5,7 @@
 // can be sent to an address or passed on. This browser's own copy of what it kept is merged in as a backup.
 import { parseSealedLink } from '/lib/seal.browser.js';
 import { $, loadConfig, postJSON, readSession, setText, show } from './common.js';
+import { markSignedIn } from './common.js'; // H1 review, own line: keeps merges small
 import { isKeptCard, keptRowText, normXId, oauthErrorText, sendSignInReturn } from './util.js';
 
 const KEPT_LIST = 'zecdrop-kept'; // claim.js: this browser's backup, [{ x, f, t }]
@@ -52,6 +53,7 @@ async function refresh() {
   const xId = normXId(s?.x_id);
   if (!xId) return signedOut();
   show('signin', false);
+  markSignedIn(true); // the send page's check reads it (review 2)
   setText('session-name', s.handle ? `@${s.handle} (X account #${xId})` : `X account #${xId}`);
   show('session', true);
   show('loading', true);
@@ -64,6 +66,7 @@ async function refresh() {
     serverOk = true;
   } catch (e) {
     if (e.status === 401) {
+      markSignedIn(false);
       signedOut();
       return showError('Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to see your kept cards.');
     }
@@ -139,6 +142,7 @@ $('mock-go').addEventListener('click', async () => {
 $('signout-btn').addEventListener('click', async () => {
   try {
     await postJSON('/api/attestor/session/end', {});
+    markSignedIn(false);
     $('list').replaceChildren();
     signedOut();
   } catch {

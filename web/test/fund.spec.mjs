@@ -117,7 +117,7 @@ test('payment request: the QR code scans to zcash:<card address>?amount=<face va
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('0.0501');
   await page.locator('#copy-request').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(want);
-  await expect(page.locator('#bearer-result')).toContainText('Zodl on iPhone does not, so scan the code or copy instead');
+  await expect(page.locator('#bearer-result')).toContainText('if yours does not, scan the code or copy instead'); // no store Zodl named on testnet (H1 review 4)
   expect(qrLoads).toEqual([`${baseURL}/lib/qr.js`]);
 
   // The e2e dev server has no light-wallet server: the page says it will not report funding, and never scans.

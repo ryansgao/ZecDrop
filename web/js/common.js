@@ -43,6 +43,30 @@ export function keyNetwork(network, config) {
  * sender_only? }, or null (none, expired, or no attestor). The cookie is HttpOnly; the page only ever asks the attestor.
  * A sender session (the send page's 1-hour sign-in) cannot open cards, so it counts only where `senderOk` (the send page).
  */
+// A mark that this browser was seen signed in with X (any page whose session read said so; removed by a sign-out). The
+// send page stops "Make card" on a failed session read only where it is set (lead 7 R11): an unsigned card then would
+// leave out the sender proof of someone who is signed in.
+const SIGNED_IN_SEEN = 'zecdrop-sender-seen';
+
+/** Sets (`on`) or removes the signed-in mark. Storage blocked: nothing (only a tab back from X sign-in counts then). */
+export function markSignedIn(on) {
+  try {
+    if (on) localStorage.setItem(SIGNED_IN_SEEN, '1');
+    else localStorage.removeItem(SIGNED_IN_SEEN);
+  } catch {
+    // storage blocked
+  }
+}
+
+/** Whether the signed-in mark is set. */
+export function seenSignedIn() {
+  try {
+    return localStorage.getItem(SIGNED_IN_SEEN) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export async function readSession({ senderOk = false, timeoutMs } = {}) {
   try {
     const s = await postJSON('/api/attestor/session', {}, { timeoutMs });

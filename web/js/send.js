@@ -18,13 +18,11 @@ import {
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine, RECLAIM_IS_RECIPIENT_TEXT } from './util.js'; // G2, own line: keeps merges small
 import { CARD_MODULE_SLOW_TEXT, CARD_MODULE_WAIT_MS, MAKE_REQUEST_WAIT_MS, MAKE_SLOW_TEXT, makeWaitMs, SENDER_CHECK_FAILED_TEXT, within } from './util.js'; // time limits (util.js), own line: keeps merges small
 import { claimHereLink, replaceCardQuestion, staleCardText } from './util.js'; // H1 fixes, own line: keeps merges small
+import { markSignedIn, seenSignedIn } from './common.js'; // H1 review, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
 const STASHED_FIELDS = ['to', 'amount', 'from', 'height', 'network'];
-// Set while a send-page session read said "signed in" (this browser), removed when one said "signed out": when the read
-// fails, only a browser with this mark (or a tab just back from X sign-in) is stopped from making an unsigned card.
-const SENDER_SEEN = 'zecdrop-sender-seen';
 
 const config = await loadConfig();
 // sealed: the long link; postLink: what to post (the short link when the site kept one, else the long link).
@@ -357,12 +355,7 @@ function fromNote() {
 /** Shows who is signed in (or the sign-in offer) and points the untouched reclaim field at the signed-in account. */
 function setSender(s) {
   sender = s && normXId(s.x_id) && /^[A-Za-z0-9_]{1,15}$/.test(s.handle || '') ? s : null;
-  try {
-    if (s) localStorage.setItem(SENDER_SEEN, '1');
-    else localStorage.removeItem(SENDER_SEEN);
-  } catch {
-    // storage blocked: a failed session read then stops only a tab back from X sign-in
-  }
+  markSignedIn(!!s); // only an answer from the site, or a sign-out, gets here: never a failed read
   show('sender-session', !!sender);
   show('sender-signin', !sender);
   if (sender) {
@@ -411,12 +404,7 @@ function loadSender() {
  * card made without the proof of someone who is signed in would look like a stranger's.
  */
 function signInSeen() {
-  if (signInReturn) return true;
-  try {
-    return localStorage.getItem(SENDER_SEEN) === '1';
-  } catch {
-    return false;
-  }
+  return !!signInReturn || seenSignedIn();
 }
 
 $('sender-signin-btn').addEventListener('click', () => {
@@ -522,6 +510,7 @@ async function makeBearer(live) {
   state.card = card;
   $('bearer-link').value = card.link;
   setText('bearer-here-link', claimHereLink(location.origin, card.link));
+  show('bearer-zodl-testnet', f.network !== 'm'); // the store Zodl opens main-network cards only (H1 fix 17)
   setText('bearer-address', card.address);
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(f.amount)));
   show('share-link', typeof navigator.share === 'function');
@@ -687,8 +676,10 @@ async function makeSealed(live) {
   // Step 3: the unsealed card, shown, with how to use it. Without a reclaim copy it is the sender's only way back.
   setText('backup-head', s ? '3. Optional: save a reclaim backup' : '3. Save your take-back link (your only way back)');
   setText('copy-backup', s ? 'Copy reclaim backup' : 'Copy take-back link');
-  $('backup-link').value = card.link;
-  setText('backup-here-link', claimHereLink(location.origin, card.link));
+  // The unsealed card is copied, never shown (G2: an unsealed link does not stay on screen; a sender screenshots this
+  // result to post it). Without a reclaim copy, how to take the money back, and its claim-page link to copy (review 1).
+  show('backup-how', !s);
+  show('copy-backup-here', !s);
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(amount)));
   madeBy();
   shown(card, f);
@@ -709,7 +700,12 @@ let makeSeq = 0;
 const STOPPED = Symbol('make stopped');
 
 $('make').addEventListener('click', async () => {
-  if (!mayReplaceCard()) return;
+  if (onPage.shown) {
+    // A form error is said first, with the card left on the page; only a make that can go ahead asks (review 3).
+    show('form-error', false);
+    if (!commonFields()) return;
+    if (!mayReplaceCard()) return;
+  }
   stopFunding();
   show('form-error', false);
   show('result', false);
@@ -935,6 +931,12 @@ $('copy-amount').addEventListener('click', async (ev) => {
 });
 $('copy-request').addEventListener('click', async (ev) => {
   if (funding.request && (await copyText(funding.request, 'clip-fallback'))) flash(ev.target, 'Copied payment request');
+});
+$('copy-backup-here').addEventListener('click', async (ev) => {
+  if (state.card?.link && (await copyText(claimHereLink(location.origin, state.card.link), 'clip-fallback'))) {
+    linkWentOut();
+    flash(ev.target, 'Copied');
+  }
 });
 $('copy-backup').addEventListener('click', async (ev) => {
   if (state.card?.link && (await copyText(state.card.link, 'clip-fallback'))) {

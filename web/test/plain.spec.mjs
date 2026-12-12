@@ -143,18 +143,24 @@ test('phone: the short link wraps instead of being cut off, and link fields are 
   for (const sel of ['#post-link', '#sealed']) expect(parseFloat(await page.locator(sel).evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
 });
 
-test('a card with no reclaim copy: step 3 says the backup is the only way back, shows it and how to use it (item 10)', async ({ page, baseURL }) => {
+test('a card with no reclaim copy: step 3 says the take-back link is the only way back and how to use it, with the unsealed key never on screen (item 10; review 1)', async ({ page, baseURL }) => {
   await page.goto('/s#to=1234&a=0.05');
   await expect(page.locator('#height')).not.toHaveValue('');
   await page.locator('#to-confirm').check();
   await page.locator('#make').click();
   await waitMade(page, '#result');
   await expect(page.locator('#backup-head')).toHaveText('3. Save your take-back link (your only way back)');
-  const backup = await page.locator('#backup-link').inputValue();
-  expect(backup).toMatch(/^https:\/\/gift\.zodl\.com\/#v=1&key=zgifttest/);
-  await expect(page.locator('#result')).toContainText('To take the money back, open this link on this site and use Send to my Zcash address');
-  await expect(page.locator('#backup-here-link')).toHaveText(`${baseURL}/c#${backup.split('#')[1]}`);
-  // With a reclaim copy, the backup stays optional.
+  await expect(page.locator('#backup-how')).toHaveText('To take the money back, copy this link, open it on this site and use Send to my Zcash address.');
+  // The key is copied, never shown (G2: an unsealed link does not stay on screen; a screenshot of the result is safe).
+  expect(await page.locator('#result').evaluate((el) => el.innerText)).not.toMatch(/key=zgift/);
+  await page.locator('#copy-backup-here').click();
+  await expect(page.locator('#copy-backup-here')).toHaveText('Copied');
+  const here = await page.evaluate(() => navigator.clipboard.readText());
+  expect(here).toMatch(new RegExp(`^${baseURL.replace(/[.]/g, '\\.')}/c#v=1&key=zgifttest`));
+  await page.locator('#copy-backup').click();
+  await expect(page.locator('#copy-backup')).toHaveText('Copied backup');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`https://gift.zodl.com/#${here.split('#')[1]}`);
+  // With a reclaim copy, the backup stays optional, and the take-back line and button are not shown.
   await page.goto('/s#to=1234&a=0.05&from=5678');
   await expect(page.locator('#height')).not.toHaveValue('');
   await page.locator('#to-confirm').check();
@@ -162,6 +168,53 @@ test('a card with no reclaim copy: step 3 says the backup is the only way back, 
   await page.locator('#make').click();
   await waitMade(page, '#result');
   await expect(page.locator('#backup-head')).toHaveText('3. Optional: save a reclaim backup');
+  await expect(page.locator('#backup-how')).toBeHidden();
+  await expect(page.locator('#copy-backup-here')).toBeHidden();
+  expect(await page.locator('#result').evaluate((el) => el.innerText)).not.toMatch(/key=zgift/);
+});
+
+test('Make card with a form error does not ask to replace the card on the page, and leaves it there (review 3)', async ({ page }) => {
+  await chainConfig(page);
+  await stubScan(page);
+  await makeBearer(page, '0.05');
+  const asked = [];
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.dismiss();
+  });
+  await page.locator('#amount').fill('abc');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toHaveText('Enter an amount in ZEC, at most 8 decimals.');
+  expect(asked).toEqual([]);
+  await expect(page.locator('#bearer-result')).toBeVisible();
+});
+
+test('the "seen signed in" mark is kept by every page that reads the session: the claim and kept pages set it, signing out there clears it (review 2)', async ({ page, baseURL }) => {
+  const mark = () => page.evaluate(() => localStorage.getItem('zecdrop-sender-seen'));
+  await fullSession(page, baseURL, '1234', 'alice');
+  await page.goto('/k');
+  await expect(page.locator('#session')).toBeVisible();
+  expect(await mark()).toBe('1');
+  await page.locator('#signout-btn').click();
+  await expect(page.locator('#signin')).toBeVisible();
+  expect(await mark()).toBeNull();
+  // The claim page: a sealed card with a 30-day session sets it; Not you? Sign out clears it.
+  await page.evaluate(() => localStorage.removeItem('zecdrop-sender-seen'));
+  const link = await sealedCard(page);
+  await fullSession(page, baseURL, '1234', 'alice');
+  await page.goto(link);
+  await expect(page.locator('#session')).toBeVisible();
+  expect(await mark()).toBe('1');
+  await page.locator('#signout-btn').click();
+  await expect(page.locator('#session')).toBeHidden();
+  expect(await mark()).toBeNull();
+});
+
+test('Send by message on testnet: the recipient line and the payment request do not send anyone to the store Zodl (review 4)', async ({ page }) => {
+  await makeBearer(page);
+  await expect(page.locator('#bearer-zodl-testnet')).toHaveText('Needs a testnet build of Zodl; the App Store and Play Store app opens main-network cards only.');
+  await expect(page.locator('#bearer-zodl-testnet')).toBeVisible();
+  await expect(page.locator('#fund-pay')).not.toContainText('Zodl');
 });
 
 test('missing birthday height: the error opens the folded field and puts the cursor in it (item 13)', async ({ page }) => {
