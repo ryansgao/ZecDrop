@@ -92,8 +92,9 @@ Unlike the short-link store, a write needs a full X sign-in session, so filling 
 ## Separate from the short-link store
 
 Both stores share a design (content-addressed ids, write-once, bounded, append-only JSONL next to the key), but they
-are two files with two parsers: short links are public (anyone with the id reads them), expire, and may be rewritten
-on load to drop expired lines; kept cards are private to one account, never expire and are never rewritten.
+are two files with two parsers: short links are public (anyone with the id reads them), expire, and their file is
+rewritten when a full store prunes expired entries (never on load, since F10); kept cards are private to one account,
+never expire and are never rewritten.
 
 ## Sign-in for the kept-cards page
 

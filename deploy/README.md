@@ -1,19 +1,36 @@
-# deploy/ — the ZecDrop API host (testnet)
+# deploy/ — running ZecDrop (testnet)
 
-Three containers behind one loopback port. The static pages (`web/`, `npm run build`) are served elsewhere at
-`PUBLIC_ORIGIN`; that host forwards `/api/*` and `/d/*` (short links, BACKLOG A3/A4) to `127.0.0.1:8820` here (a tunnel publishes the port; `/health` is reached on the tunnel's own hostname), so the pages stay same-origin
-(`connect-src 'self'`).
+A runbook for a new operator, end to end. The site has two halves on one hostname:
 
-| Service | Image | Serves | State |
+| Half | What | Where it runs today |
+|---|---|---|
+| Pages | `web/dist` (static files, `npm run build`), plus a small forwarder that sends `/api/*` and `/d/*` to the API host | A Cloudflare Worker with static assets on `https://zecdrop.ships.sh` |
+| API host | This folder: three locked containers behind one loopback port, `127.0.0.1:8820` | A test server; a Cloudflare Tunnel publishes the port as `https://zecdrop-api.ships.sh` |
+
+The pages call only their own origin (`connect-src 'self'`), so every API call goes through the forwarder.
+
+| Container | Image | Serves | State |
 |---|---|---|---|
-| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods; the request goes out with only the headers gRPC needs, never the visitor's cookies or address; block streams end after 120 s, at most 200 open), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged; these three get `X-Forwarded-For` = the visitor's address), `/health`; anything else 404 | none |
-| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only. Also the short-link store: `POST /api/attestor/drops`, `GET /d/<id>` (`docs/SHORT-LINKS.md`) | Ed25519 key in the `attestor-data` volume, created on first start; short links in `drops.jsonl` in the same volume (public sealed fields only, bounded: `DROPS_MAX`, `DROPS_TTL_DAYS`); kept cards (BACKLOG D4) in `keeps.jsonl` and their HMAC key in `keeps-key.json`, same volume (no expiry, never rewritten, bounded: `KEEPS_MAX`, `KEEPS_PER_ACCOUNT`); the month's paid X lookup spend in `lookup-spend.json`, same volume. Signs testnet identities only (`ATTESTOR_NETWORKS: t` in `compose.yml`) |
-| `relayer` | `Dockerfile.service`, `SERVICE=relayer` | `POST /claim` → `gate.claim` on NEAR testnet (`zcard-gate-fd10ef.testnet`), pays the gas | none; reads its NEAR key from `secrets/relayer-key.json` |
+| `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/health`, `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods; the request goes out with only the headers gRPC needs, never the visitor's cookies or address; block streams end after 120 s, at most 200 open), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged; these three get `X-Forwarded-For` = the visitor's address); anything else 404 | none |
+| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestations, sign-in sessions, the short-link store (`docs/SHORT-LINKS.md`) and the kept-card store (`docs/KEEP.md`); real mode only. Signs testnet identities only (`ATTESTOR_NETWORKS: t` in `compose.yml`) | the `attestor-data` volume (below) |
+| `relayer` | `Dockerfile.service`, `SERVICE=relayer` | `POST /claim` → `gate.claim` on NEAR testnet (`zcard-gate-fd10ef.testnet`); pays the gas | none; its NEAR key is `secrets/relayer-key.json` |
 
-All three run read-only, with no capabilities, as a non-root user. They share the `api` network (`172.30.82.0/24`):
-Envoy has the fixed address `172.30.82.10`, and the services read `X-Forwarded-For` only from that peer
-(`TRUSTED_PROXY`). If that subnet collides with one on the server, change the subnet and all four addresses in
-`compose.yml` together.
+All three run read-only, with no capabilities, as a non-root user, and restart unless stopped. They share the `api`
+network (`172.30.82.0/24`): Envoy has the fixed address `172.30.82.10`, and the services read `X-Forwarded-For` only
+from that peer (`TRUSTED_PROXY`). Envoy sets `X-Forwarded-For` to the visitor's `cf-connecting-ip`. If the subnet
+collides with one on the server, change the subnet and all four addresses in `compose.yml` together.
+
+## What you need
+
+- A server with Docker and Compose, and a tunnel (or reverse proxy) that publishes `127.0.0.1:8820` over HTTPS at an
+  API hostname. Cloudflare Tunnel is what runs today: it adds `cf-connecting-ip`, which the limits key on.
+- A static host for the pages that can run the forwarder below on the pages' own hostname (Cloudflare Workers today).
+- An X developer app with OAuth 2.0 (scopes `users.read tweet.read`), callback
+  `https://<pages host>/api/attestor/oauth/callback`, and its app-only bearer token for `@handle` lookups.
+- A NEAR testnet account for the relayer, funded with testnet NEAR (a live claim burned about 0.0019 NEAR). The gate
+  contract `zcard-gate-fd10ef.testnet` exists and is pinned in the pages; its account's key signs `set_attestor_public_key`
+  (`contracts/gate/.near-credentials`, not in the repo).
+- For test cards: the testnet funder wallet, `tests/testnet/FUNDER.md`.
 
 ## Files on the server (never committed; `deploy/.gitignore`)
 
@@ -21,71 +38,198 @@ Envoy has the fixed address `172.30.82.10`, and the services read `X-Forwarded-F
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `PUBLIC_ORIGIN` | yes | where the pages are served, e.g. `https://zecdrop.ships.sh`. The X app's callback must be `${PUBLIC_ORIGIN}/api/attestor/oauth/callback` |
+| `PUBLIC_ORIGIN` | yes | where the pages are served, e.g. `https://zecdrop.ships.sh`. Also the only origin the session, short-link and kept-card routes answer, and the X callback is `${PUBLIC_ORIGIN}/api/attestor/oauth/callback` |
 | `X_CLIENT_ID` | for sign-in | the X app's OAuth 2.0 client id. Empty: the stack runs, but `/api/attestor/oauth/*` answers 501, so no sealed card can be opened |
 | `X_CLIENT_SECRET` | no | only for a confidential X client |
-| `X_BEARER_TOKEN` | no | enables `/api/attestor/lookup?handle=` (app-only token) |
+| `X_BEARER_TOKEN` | no | enables `/api/attestor/lookup?handle=` (app-only token). Spend is capped at 2 USD a month (`X_LOOKUP_CAP_USD`, not passed by `compose.yml`) |
 | `RELAYER_ACCOUNT_ID` | yes | the NEAR account that signs claims and pays gas, e.g. `zcard-claim-fd10ef.testnet` |
 | `DROPS_MAX` | no | short links kept at most, default 20000 (~16 MB) |
 | `DROPS_TTL_DAYS` | no | days a short link lives, default 365 (the long link works after) |
-| `KEEPS_MAX` | no | kept cards held at most, default 50000 (~20 MB; `docs/KEEP.md`) |
+| `KEEPS_MAX` | no | kept cards held at most, default 50000 (~20 MB) |
 | `KEEPS_PER_ACCOUNT` | no | kept cards one X account can hold, default 200 |
 | `RELAYER_DAILY_CAP` | no | claims per 24 h, default 300 |
 | `NEAR_RPC_URL` | no | comma list, default FastNEAR then dRPC (testnet) |
 
+`DROPS_*` and `KEEPS_*` must be positive whole numbers, or the attestor does not start.
+
 `deploy/secrets/relayer-key.json`: the relayer's **function-call** key (the relayer refuses a full-access key).
+
+`deploy/config.json` (committed, served as `/api/config`): `"lookup": true` only when `X_BEARER_TOKEN` is set, else the
+send page offers `@handle` lookups that fail; `"lightwalletd": true` while Envoy routes `/api/lightwalletd/*`. Fields:
+`web/README.md`.
+
+### The `attestor-data` volume
+
+Named `zecdrop-attestor-data` whatever the Compose project is called. Everything the attestor keeps is here:
+
+| File | What | If it is lost |
+|---|---|---|
+| `attestor-key.json` | The attestor's Ed25519 seed (0600), made on first start. The gate trusts its public key; the pages pin it for sender proofs; the session cookies' HMAC key is derived from it | The next start makes a new key. Every claim is refused (`401 bad_attestation`) until the gate is told the new key (First deploy, step 4); sender proofs show as unchecked until the pages pin it; every 30-day sign-in session ends. Cards are not affected: they are sealed to the gate, not to this key |
+| `session-cutoffs.json` | Per-X-id sign-out times, so "sign out everywhere" survives a restart | Sessions signed out within the last 30 days work again until they expire |
+| `drops.jsonl` | Short links: public sealed fields only, append-only | Every short link answers 404. Long links still open; a sender whose only copy was the posted short link loses the way to the reclaim copy |
+| `keeps.jsonl` | Kept cards: sealed fields under an HMAC of the X id, append-only, never rewritten | Your kept cards lists nothing. The money stays on chain, sealed to its owner, but the only ways back to it are the copy in the browser that kept it and a keep link the owner copied. **Without those it is lost for good** |
+| `keeps-key.json` | The HMAC key for `keeps.jsonl` (0600) | If `keeps.jsonl` holds cards, the attestor refuses to start: restore this file from the same backup |
+
+The whole volume is as sensitive as the attestor key: with that key anyone can attest any X id and open any sealed card
+whose gate trusts it, kept cards included (`docs/KEEP.md`). Back it up (below), encrypted.
 
 ## First deploy
 
-Run from the repo root.
+Run from the repo root on the server.
 
 1. **Relayer key.** `node services/relayer/scripts/new-key.mjs deploy/secrets/relayer-key.json` prints the public key.
    Then, from a machine that holds the relayer account's full-access key,
-   `CLAIMER=<RELAYER_ACCOUNT_ID> contracts/gate/scripts/add-relayer-key.sh <public key> [allowance NEAR]` adds it as a
-   key that can only call the gate's `claim`. Make the file readable by the container's `node` user (uid 1000) and no
-   one else; this form works with rootful and rootless Docker alike:
+   `CLAIMER=<RELAYER_ACCOUNT_ID> contracts/gate/scripts/add-relayer-key.sh <public key> [allowance NEAR, default 2]`
+   adds it as a key that can only call the gate's `claim`, spending at most the allowance. Make the file readable by
+   the container's `node` user (uid 1000) and no one else; this works with rootful and rootless Docker alike:
    `docker run --rm -v "$PWD/deploy/secrets:/s" node:24-slim sh -c 'chown 1000:1000 /s/relayer-key.json && chmod 600 /s/relayer-key.json'`
 2. **`.env`** as above.
 3. **Start.** `docker compose -f deploy/compose.yml -p zecdrop up -d --build`
-4. **Tell the gate the attestor's key.** The live gate still holds the *test* attestor key, so until this step every
-   real claim is refused with `401 bad_attestation`. Read the deployed key:
-   `curl -s http://127.0.0.1:8820/api/attestor/pubkey` (`{ "pubkey": "<64 hex>" }`). Then, from the machine that
-   holds the gate account's credentials (`contracts/gate/.near-credentials`), run
-   `contracts/gate/scripts/set-attestor-key.sh <pubkey>`. The relayer picks the new key up within 5 minutes, or at the
-   first claim whose signature check fails. The gate account, and so every sealed card, stays the same.
-   Keep the `attestor-data` volume: a new attestor key means running this step again. The volume also holds
-   `keeps.jsonl` and `keeps-key.json` (BACKLOG D4): recipients' kept cards are found only through them, so the volume
-   must be backed up and never recreated empty. A backup is as sensitive as the attestor key itself: with that key
-   anyone can attest any X id and open every kept card listed beside it (`docs/KEEP.md`), so keep backups encrypted
-   and restore the key files with the stores (the attestor refuses to start on `keeps.jsonl` without `keeps-key.json`).
-5. **Check.** `curl -s http://127.0.0.1:8820/health`, `.../api/attestor/health` (`"mode":"real"`),
-   `.../api/near/health` and `.../api/near/config` (the gate, `v1.signer-prod.testnet`, domain 2, and the attestor key
-   from step 4).
+4. **Tell the gate the attestor's key.** The gate accepts attestations from one key. Read yours:
+   `curl -s http://127.0.0.1:8820/api/attestor/pubkey` (`{ "pubkey": "<64 hex>", "mode": "real" }`). If it is not the key
+   the gate holds (`curl -s http://127.0.0.1:8820/api/near/config`, field `attestor_public_key`), run
+   `contracts/gate/scripts/set-attestor-key.sh <pubkey>` from the machine that holds the gate account's credentials.
+   The relayer picks the new key up within 5 minutes, or at the first claim whose signature check fails. The gate
+   account, and so every sealed card, stays the same. Then add the key to `attestors` in `web/js/near-constants.js`
+   (and the key in `docs/NEAR.md`, which a unit test compares) and deploy the pages, so sender proofs show as checked.
+   Today's key is `5cc0874b…bf85`, set on the gate 2026-12-04.
+5. **Pages.** Build and deploy them with the forwarder (next section).
+6. **Check** (Health, below), then run the daily check once by hand.
+
+## The pages and the `/d` forward
+
+```bash
+cd web && npm ci && npm run build      # web/dist: pages, scripts, seal bundle, card and engine WASM, favicon,
+                                       # _headers (CSP, no-referrer, nosniff, no-transform) and _redirects (/s /c /k)
+```
+
+`npm run build` refuses to build unless `js/dev-flag.js` says `false`, so a deploy always uses the NEAR gate and master
+key pinned in `js/near-constants.js`, whatever `/api/config` says. Serve `web/dist` with its `_headers` and `_redirects`
+files, and forward `/api/*` and `/d/*` (path and query unchanged, method, headers and body passed through) to the API
+hostname. `/d/*` carries the short links: X's crawler reads the preview tags in the HTML the attestor returns there.
+Without that forward the send page notices (it checks `HEAD /d/<id>` before posting) and posts long links instead.
+
+The forwarder today is this Worker, deployed with Wrangler:
+
+```js
+// worker.js
+const FORWARD = ["/api", "/d"];
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (FORWARD.some((p) => url.pathname === p || url.pathname.startsWith(p + "/"))) {
+      return fetch(new Request(new URL(url.pathname + url.search, env.API_ORIGIN), request));
+    }
+    return env.ASSETS.fetch(request);
+  },
+};
+```
+
+```jsonc
+// wrangler.jsonc (next to worker.js, with web/dist copied to ./site)
+{
+  "name": "zecdrop", "main": "worker.js", "compatibility_date": "2026-11-01",
+  "workers_dev": false, "preview_urls": false,
+  "routes": [{ "pattern": "zecdrop.ships.sh", "custom_domain": true }],
+  "assets": { "directory": "./site", "binding": "ASSETS", "run_worker_first": ["/api", "/api/*", "/d", "/d/*"] },
+  "vars": { "API_ORIGIN": "https://zecdrop-api.ships.sh" }
+}
+```
+
+On this host `/s`, `/c` and `/k` answer 307 to `/send`, `/claim` and `/kept` (the asset server drops `.html`); the
+browser keeps the `#…` part across the redirect, so posted `/c#…` links open. `Cache-Control: no-transform` in `_headers`
+stops the CDN from adding its analytics script to the pages.
 
 ## Updating
 
-`docker compose -f deploy/compose.yml -p zecdrop up -d --build && docker compose -f deploy/compose.yml -p zecdrop up -d
---force-recreate --no-deps front` rebuilds from the working tree. The second command is needed: `envoy.yaml` is a
-mounted file, so a change to it alone does not make Compose recreate the front, and Envoy keeps serving the old routes
-(seen 2026-12-11; recreating costs about a second of downtime).
-HTTPS only (G2 review): Envoy adds `Strict-Transport-Security: max-age=63072000` to every answer (`/api/*`, `/d/*`), the
+API host, from the repo root on the server:
+
+```bash
+git pull
+docker compose -f deploy/compose.yml -p zecdrop up -d --build
+docker compose -f deploy/compose.yml -p zecdrop up -d --force-recreate --no-deps front
+```
+
+The third command is needed: `envoy.yaml` is a mounted file, so a change to it alone does not make Compose recreate the
+front, and Envoy keeps serving the old routes (seen 2026-12-11; recreating costs about a second of downtime). The
+volume survives rebuilds.
+
+Pages: `cd web && npm ci && npm run build`, then deploy `web/dist` with the Worker as above. Deploy the pages and the API
+host from the same commit, and check the live files afterwards (e.g. `curl -s https://<pages host>/js/claim.js |
+sha256sum` against the commit's `web/js/claim.js`).
+
+## HTTPS only
+
+G2 review: Envoy adds `Strict-Transport-Security: max-age=63072000` to every answer (`/api/*`, `/d/*`), the
 attestor's `/d` pages carry it too, and the pages' `_headers` set it for every static path. The pages host must also
 answer every plain-http request (all paths, `/api` and `/d` included) with a 301 to the same https URL. Check after a
 deploy: `curl -sI http://<site>/claim` and `curl -sI http://<site>/api/config` give 301 with an https `location`, and
 `curl -sI https://<site>/claim`, `/api/config` and a stored `/d/<id>` each carry `strict-transport-security`.
-The kept-cards page `/k` (BACKLOG D4) is a static page of `web/dist` (its `_redirects` maps it to `kept.html`): it needs no
-forward, only the `/api/attestor/*` one it already has. The pages host must forward `/d/*` to this host as it does `/api/*` (since BACKLOG A3/A4); without that, short links
-404 at the pages host; the send page checks that its new short link answers before posting it, so it then falls back
-to long links (and says so) instead of posting dead ones. After the first deploy with short links, check live that
-the visitor's address reaches the attestor through that forward: make one card on `/s` from two different networks
-(e.g. home Wi-Fi and a phone on mobile data), then `docker compose -f deploy/compose.yml -p zecdrop logs attestor |
-grep drop_put`. The two lines must carry two different `ip_tag` values. If they are the same, the forward reaches the
-tunnel with one shared address and every visitor shares one write bucket (and one `/d` read bucket): key the limits on
-a header the pages host sets from the visitor's `cf-connecting-ip` instead (`docs/SHORT-LINKS.md`, Growth bound). Limits in the
-attestor and relayer are in memory and reset on restart. The light-wallet routes have two buckets per method in
-`envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a request
-without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their own
-bucket, and the site-wide ceiling still held. `GetBlockRange` has its own buckets (600 a minute site-wide, 60 per
+
+## Health and the daily check
+
+- `curl -s https://<API hostname>/health` → `{"ok":true}` (Envoy itself; the pages host does not forward `/health`).
+- Through the pages host: `/api/attestor/health` → `{"ok":true,"mode":"real"}`; `/api/near/health` → backend `near`, the
+  gate, network `t`; `/api/near/config` → the gate, signer `v1.signer-prod.testnet`, domain 2 and the attestor key;
+  `/api/config` → `config.json`.
+- Compose restarts a container that exits. It does not restart one that is up but not answering, so run a timer on the
+  server that fetches `/api/near/health` and restarts the stack when it fails (the test server has one).
+
+**Daily live check** (`tests/testnet/smoke.mjs`, from any machine with Node 24, Chromium and `npm ci` in `web/`):
+
+```bash
+node tests/testnet/smoke.mjs --base https://zecdrop.ships.sh --card-file <file with the smoke card's sealed link> \
+  --attest-cmd 'ssh <server> "docker exec zecdrop-attestor-1 node bin/operator-attest.mjs {req}"' --log smoke.log
+```
+
+It checks that the send page seals a card and Sign in with X reaches X, opens the **smoke card** through the real NEAR
+key network with an operator attestation (`services/attestor/README.md`, "Operator attestations"; the image carries
+that tool only because `compose.yml` builds it with `OPERATOR_TOOLS=1`), checks that an edited copy is refused and the
+Amount row reads 0.0101 TAZ from the chain, and that the live tip sits under the send page's ceiling. It also reports
+a notice when a production X iOS app claims X's OAuth page (BACKLOG B4). Exit 0 = all passed, 3 = a check failed,
+1 = the script crashed; the last stdout line is a JSON summary. Run it once a day and send exit 3 to whoever maintains
+the site.
+
+The smoke card is one funded card (0.01 face + 0.0001 reserve) sealed to a made-up X id, made once with
+`tests/testnet/sealed-open-live.mjs --fund-cmd …` and never swept: if it is, the check fails loudly. Each run spends
+two key releases on it, and the relayer allows 6 per card per hour, so at most three runs fit in an hour (other opens
+of the smoke card count too). Each run also costs two NEAR claims' gas from the relayer account.
+
+## Backups
+
+Back up the `attestor-data` volume after the first start (the key) and then daily (the stores grow). Stop the attestor
+for the copy (a few seconds; sign-ins and short links fail meanwhile): a copy cut in the middle of a write ends in a torn
+line, which the kept-card store repairs on load but the short-link store does not (the first short link written after
+such a restore would be glued to it and lost).
+
+```bash
+docker compose -f deploy/compose.yml -p zecdrop stop attestor
+docker run --rm -v zecdrop-attestor-data:/data:ro -v "$PWD":/b node:24-slim \
+  tar -C /data -czf /b/attestor-data-$(date -u +%Y%m%d).tgz .
+docker compose -f deploy/compose.yml -p zecdrop start attestor
+# encrypt it before it leaves the server (it opens every sealed card): e.g. age -r <recipient> -o <file>.age <file>
+```
+
+Restore onto a stopped attestor, all files together (never a store without its key file):
+
+```bash
+docker compose -f deploy/compose.yml -p zecdrop stop attestor
+docker run --rm -v zecdrop-attestor-data:/data -v "$PWD":/b node:24-slim \
+  sh -c 'tar -C /data -xzf /b/<backup>.tgz && chown -R 1000:1000 /data'
+docker compose -f deploy/compose.yml -p zecdrop up -d attestor
+```
+
+What losing the volume means, file by file: the table under "The `attestor-data` volume". In short: a new attestor key
+is a gate transaction and a pages deploy away; lost short links fall back to long links; **lost kept cards can strand
+money**.
+
+## Limits and the visitor's address
+
+Limits in the attestor and relayer are in memory and reset on restart. Values: `services/attestor/README.md`,
+`services/relayer/README.md`, `docs/SHORT-LINKS.md`, `docs/KEEP.md`. The light-wallet routes have two buckets per
+method in `envoy.yaml`: 600 a minute for the whole site and 120 a minute per visitor (keyed on `cf-connecting-ip`; a
+request without it only counts against the 600). Checked on Envoy v1.40.2 with a local copy: two visitors each got their
+own bucket, and the site-wide ceiling still held. `GetBlockRange` has its own buckets (600 a minute site-wide, 60 per
 visitor; the engine reads at most 5,000 blocks a call, so a month-old card is about 20 calls), its own cluster with at
 most 200 open streams (so held streams can never block the tip, tree-state, send and transaction reads), and each
 stream ends after 120 s; the engine picks up where a cut stream stopped, so a slow phone on a dense stretch still
@@ -95,7 +239,18 @@ breaker hold, and the attestor and relayer still get `X-Forwarded-For`). A visit
 Wi-Fi) shares one 120: a page watching a claim it sent polls about once a block (25 s), roughly 2.4 calls a minute per
 method, so about 50 pages watching at once from one IP fill a method's bucket, sooner when scans come in bursts. Those
 pages then say the connection is busy and keep polling; nothing is lost. Before an event in one room, raise
-`max_tokens` / `tokens_per_fill` of the per-visitor bucket (the 600 site-wide ceiling still holds).
+`max_tokens` / `tokens_per_fill` of the per-visitor bucket (the 600 site-wide ceiling still holds), and
+`RELAYER_DAILY_CAP` if more than 300 claims are expected.
+
+**Still to check live:** that the visitor's own address reaches the attestor through the pages forwarder. Make one card
+on `/s` from two different networks (e.g. home Wi-Fi and a phone on mobile data), then
+`docker compose -f deploy/compose.yml -p zecdrop logs attestor | grep drop_put`. The two lines must carry two different
+`ip_tag` values. If they are the same, the forward reaches the tunnel with one shared address and every visitor shares
+one short-link write bucket (and one `/d` read bucket): key the limits on a header the forwarder sets from the visitor's
+`cf-connecting-ip` instead (`docs/SHORT-LINKS.md`, Growth bound).
+
+Envoy passes `cf-connecting-ip` and the `X-Forwarded-For` it sets to the public light-wallet server too, so that server
+can see visitors' addresses (README, "What the site can and cannot see").
 
 ## Checked
 
@@ -105,3 +260,8 @@ function-call key, live testnet gate) started in containers with the same lock-d
 https://zecdrop.ships.sh: every route answers through the site; a live claim through `/api/near/claim` opened a card
 (`docs/NEAR.md`); the gate was then given the deployed attestor's key; in-browser claims through
 `/api/lightwalletd/*` ran on public testnet (STATUS.md).
+
+2026-12-12, deployed `b005ab2`: `/health` on the API hostname, `/api/attestor/health` (real), `/api/near/health` and
+`/api/near/config` (gate, `v1.signer-prod.testnet`, domain 2, attestor key `5cc0874b…bf85`) answer as above; every page,
+script and stylesheet served by the pages host matches the commit byte for byte (the engine WASM included); `/s`, `/c`,
+`/k` answer 307 to `/send`, `/claim`, `/kept`; `/favicon.ico` answered 404 (fixed in the next pages deploy).

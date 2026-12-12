@@ -13,7 +13,7 @@ Plain Node 24 ESM, `node:http`, same patterns as `services/keyservice` and `serv
 
 ```
 npm install
-npm test                                           # 38 tests, offline (see "Tests")
+npm test                                           # 52 tests, offline (see "Tests")
 RELAYER_BACKEND=mock ATTESTOR_PUBKEY=<hex> npm start                   # dev, loopback only, port 8789
 RELAYER_BACKEND=near GATE_ACCOUNT_ID=zcard-gate-fd10ef.testnet \
   RELAYER_ACCOUNT_ID=zcard-claim-fd10ef.testnet RELAYER_KEY_PATH=<key file> npm start

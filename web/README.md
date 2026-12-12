@@ -1,4 +1,4 @@
-# web — send (/s) and claim (/c) pages
+# web — send (/s), claim (/c) and kept-cards (/k) pages
 
 Static pages, strict CSP, no third-party script (FORMAT-v1 sections 1–5; design sections 2 and 2b).
 `web/probe/` is the separate week-0 phone probe and is not part of this: `npm run build` leaves it out of `dist/` (G2
@@ -8,10 +8,10 @@ review: same-origin code beside the claim page's storage), so it runs from anoth
 
 ```bash
 npm install                 # @playwright/test 1.65.2 + @scure/base 2.4.0 (tests) + qr 0.7.2 (the QR encoder the build ships)
-npm test                    # 23 unit tests (node:test) + 21 end-to-end tests (Playwright, system Chromium), ~60 s
+npm test                    # 60 unit tests (node:test) + 104 end-to-end tests, 6 skipped (Playwright, system Chromium), ~2.5 min
 node dev-server.mjs         # starts services/dev.mjs (mock attestor + mock relayer + key service), serves http://127.0.0.1:8790
 LIGHTWALLETD_URL=http://127.0.0.1:<port> node dev-server.mjs   # also claim in the browser (gRPC-web server)
-npm run build               # static deploy in dist/ (pages + seal bundle + card WASM + _headers/_redirects)
+npm run build               # static deploy in dist/ (pages + seal bundle + card and engine WASM + qr.js + favicon.ico + _headers/_redirects)
 ```
 
 Needs `npm install` in `services/attestor`, `services/keyservice` and `services/relayer` first. Chromium: `/usr/bin/chromium`
@@ -22,7 +22,8 @@ CLI-fallback test is skipped with that reason. A send-form error fails an end-to
 ## Deploying `dist/`
 
 `npm run build` writes the static site. The host serves it with the `_headers` / `_redirects` rules (or the same
-CSP header and `/s` → `send.html`, `/c` → `claim.html`) and routes, on the same origin:
+CSP header and `/s` → `send.html`, `/c` → `claim.html`, `/k` → `kept.html`) and routes, on the same origin (the
+deployed forwarder: `deploy/README.md`):
 
 | Path | To | Needed for |
 |---|---|---|
@@ -33,10 +34,10 @@ CSP header and `/s` → `send.html`, `/c` → `claim.html`) and routes, on the s
 | `/api/keyservice/*` | `services/keyservice` | regtest sealed cards only; not deployed for testnet |
 | `/d/*` | `services/attestor` (its `/d/<id>`, path unchanged) | short links and X's preview card (BACKLOG A3/A4, `docs/SHORT-LINKS.md`); without it the send page still works and posts long links |
 
-**Production `/api/config`**, served as a static file, exactly these fields:
+**Production `/api/config`**, served as a static file (`deploy/config.json`), exactly these fields:
 
 ```json
-{"mode":"real","network":"t","lightwalletd":true,"lookup":true}
+{"mode":"real","network":"t","lightwalletd":true,"lookup":true,"confirmPollMs":25000}
 ```
 
 | Field | Meaning | Default when absent |
@@ -45,8 +46,9 @@ CSP header and `/s` → `send.html`, `/c` → `claim.html`) and routes, on the s
 | `network` | the send page's preselected network (`"t"`), and the only network whose cards it watches being funded (the light-wallet server's) | `"t"` |
 | `lightwalletd` | `true` when `/api/lightwalletd/*` is routed; `false` turns "claim it right here" off with a reason | `true` |
 | `lookup` | `true` when the attestor has `X_BEARER_TOKEN`, so `/s` resolves `@handle` through `/api/attestor/lookup`; otherwise only numeric X ids are accepted | `false` |
+| `confirmPollMs` | how often the claim page polls for confirmations and the send page checks funding (25000 = one 25 s block) | `25000` |
 
-Leave out every dev field (`devCardCli`, `devResolver`, `devTip`, `devNear`, `confirmPollMs`). `devNear` and
+Leave out every dev field (`devCardCli`, `devResolver`, `devTip`, `devNear`). `devNear` and
 `devCardCli` would be ignored anyway: the deployed `js/dev-flag.js` says `false`, so the NEAR gate and MPK always come
 from `js/near-constants.js`, and a card WASM that fails to load is an error, never the server-side card CLI (G2 review).
 
@@ -70,10 +72,11 @@ builds sealed links for those origins only. The host should also answer plain ht
 
 ## Mocked / dev only
 
-- **X sign-in**: mock only (`mock:<id>`). The real path (button → attestor `/oauth/start` → X → attestor callback →
+- **X sign-in**: mock only in dev (`mock:<id>`). The real path (button → attestor `/oauth/start` → X → attestor callback →
   `/c#x_id=&expiry=&i0=&a0=[&i1=&a1=]` or `/c#error=<code>`, with the card fragment and the one-time app key kept in
   `sessionStorage` across the redirect: `{frag, kind: 'ckd', a, pk}` for a testnet card, `{frag, appSk, pk}` for regtest;
-  removed the moment the page comes back) has never been run against X. Its start (the `/oauth/start` query) and its
+  removed the moment the page comes back) ran against X on the deployed site once, 2026-12-04, when the owner opened
+  a sealed testnet card with his own X account; not since (the test X account is suspended). Its start (the `/oauth/start` query) and its
   return half are tested end to end with a stash written the way the button writes it.
 - **NEAR key network in dev**: the relayer's mock backend (gate + MPC stand-in with a local msk, gate name
   `zcard-gate-dev.test`) answers `/api/near/claim` in the same shape as testnet. The pages use its MPK only when the
@@ -100,15 +103,18 @@ builds sealed links for those origins only. The host should also answer plain ht
   fallbacks.
 - **X account lookup** (`/api/dev/x-user`): a fixed table (1234 @alice, 5678 @bob, 9999 @mallory, a 5-day-old account).
   Production needs a server-side users lookup (one X API read).
-- **Birthday height** (`/api/dev/tip`): a placeholder (3,900,000 or `ZCARD_TIP_HEIGHT`), not read from a node. Nothing
-  here talks to Zcash: no funding check, no on-chain amount, no claim transaction.
+- **Birthday height** (`/api/dev/tip`): in dev without `LIGHTWALLETD_URL`, a placeholder (3,900,000 or
+  `ZCARD_TIP_HEIGHT`), not read from a node, and nothing talks to Zcash (no funding check, no on-chain amount, no claim
+  transaction). With a light-wallet server (the deployed site, or `LIGHTWALLETD_URL`) the birthday is the live tip
+  minus 5 (`util.js` `tipBirthday`; the clock estimate is the fallback).
 - **Card CLI fallback** (`/api/dev/card`): only when the card WASM fails to load and only on the dev server; the page
   shows a red "dev only: the dev server saw the card key" banner. Secrets go to the CLI over stdin, not argv.
 - Key service (regtest cards only) and attestor are the mocks from `services/` (one msk in a dev file each).
 - ~~"Keep it in this browser" (passkey wallet) is a disabled button.~~ Replaced by **Keep it with my X account** (BACKLOG
   D4, `docs/KEEP.md`): in dev the kept-card store is the mock attestor's, in memory for the run. Prove-by-posting is not built.
-- **Claiming in the browser needs a light-wallet server** routed at `/api/lightwalletd` (gRPC-web). Only regtest
-  (Zebra 7.2.0 behind Envoy) has been used; no testnet or mainnet server is set up for the pages.
+- **Claiming in the browser needs a light-wallet server** routed at `/api/lightwalletd` (gRPC-web). In dev: regtest
+  (Zebra behind Envoy, `tests/regtest`). The deployed site routes it through its Envoy to a public testnet server
+  (`deploy/envoy.yaml`); no mainnet server is set up.
 - ~~After "Pass it on", the new link lives only on the screen~~ (fixed 2026-12-11). "Pass it on" is two taps: the first
   makes the new card and shows its link; **Move the money into the new card** stays off until the link is copied,
   shared, or the "I have saved this link" box is ticked. The new card is also kept in this browser's localStorage under
@@ -162,11 +168,12 @@ text).
    `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self';
    base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (header; the `<meta>` copy omits `frame-ancestors`).
 2. **Services are same-origin** (`/api/attestor/*`, `/api/near/*`, `/api/keyservice/*`, `/api/lightwalletd/*`) so `connect-src 'self'` holds. A deployment
-   needs the same routing (`npm run build` writes `_redirects` only for `/s` and `/c`).
-3. **The claim page drops the advisory amount from the Zodl link.** `a=` and `h=` sit outside the envelope's AEAD
-   (its aad is version‖salt‖U), so `a` is not authenticated; Zodl shows the real balance anyway. `h` is still used,
-   unauthenticated: a tampered `h` can only make the wallet scan from the wrong height. Worth a spec decision
-   (put `h` in the aad or the sealed bytes, with a `v` bump).
+   needs the same routing (`npm run build` writes `_redirects` only for `/s`, `/c` and `/k`).
+3. **The claim page drops the advisory amount from the Zodl link.** Zodl shows the real balance anyway. ~~`a=` and `h=`
+   sit outside the envelope's AEAD … worth a spec decision (put `h` in the aad or the sealed bytes, with a `v` bump).~~
+   Done as `v=2` (FORMAT-v1 rev 3, 2026-12-11): the send page makes `v=2` links, whose envelopes bind `n`, `h`, `a`
+   and `from`. In `v=1` links (still opened) they stay unauthenticated: a tampered `h` can only make the wallet scan
+   from the wrong height.
 4. **`from=` in the sealed link** is the sender's handle when the resolver knows it, otherwise the sender's numeric id.
 5. **Compose intent** is `https://x.com/intent/tweet?text=…`, the form the week-0 probe page tests. The reply text
    follows design §2 and hides the amount.
@@ -192,7 +199,8 @@ text).
 
 ## Files
 
-`send.html`, `claim.html`, `index.html`, `css/pages.css`; `js/send.js`, `js/claim.js`, `js/common.js` (config,
+`send.html`, `claim.html`, `kept.html`, `index.html`, `favicon.ico` (32×32, the icon browsers ask for on every page
+load), `css/pages.css`; `js/send.js`, `js/claim.js`, `js/kept.js`, `js/common.js` (config,
 key network per card network, service calls, card module loader with the dev fallback, clipboard), `js/util.js` (pure
 helpers, unit-tested), `js/near-constants.js` (pinned NEAR gate, signer, domain, MPK), `js/dev-flag.js` (`false`;
 only the dev server answers `true`),

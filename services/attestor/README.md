@@ -25,7 +25,7 @@ Ed25519) and, when `packages/seal/dist` is built, verifies a live attestation wi
 
 ```
 npm install
-npm test                                   # 84 tests (session: test/session.test.mjs; sender proof: test/sender.test.mjs; short links: test/drops.test.mjs; kept cards: test/keeps.test.mjs):
+npm test                                   # 87 tests (session: test/session.test.mjs; sender proof: test/sender.test.mjs; short links: test/drops.test.mjs; kept cards: test/keeps.test.mjs):
                                            # mock, real-mode lockout, OAuth PKCE + state cookie, mode tag,
                                            # bind guard, X id < 2^64, trusted proxy, rate limits, lookup, NEAR app key
                                            # checks + gate/seal byte vector, sender proof vector + route checks,
@@ -109,8 +109,10 @@ open a card on a real-mode key service, even if a signing key were reused.
 
 ## Mocked / not done
 
-- Tested against a fake X (injected `fetch`), never against the live API: no X app exists yet. Endpoint URLs and PKCE
-  parameters checked against docs.x.com on 2026-12-04.
+- The tests use a fake X (injected `fetch`). Against the live API: the site's X app exists since 2026-12-04 (the
+  deployed `/oauth/start` answers 302 to X's authorize page, checked daily by the live smoke), and the owner opened a
+  sealed testnet card through a real X sign-in on the deployed site that day; sessions, sender proofs and kept cards
+  have not been through a real X sign-in yet. Endpoint URLs and PKCE parameters checked against docs.x.com on 2026-12-04.
 - Signing seed is a dev file (`.dev-data/attestor-key.json`, 0600); production wants a TEE/HSM key.
 - OAuth `state` store and rate limits are in memory (single process). One state cookie per browser: starting a second
   sign-in in another tab replaces the first one's cookie, and the first then fails with `state_not_bound_to_browser`.

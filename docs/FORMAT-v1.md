@@ -1,7 +1,22 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11) and the short link (rev 5, 2026-12-12)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12) and kept cards (rev 6, 2026-12-12)
 
 The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
 never needed to open a card.
+
+**What the deployed site uses (testnet, main `b005ab2`):**
+
+| Link | Made by | Form | Section |
+|---|---|---|---|
+| Plain card link (send by message) | send page, Send by message; claim page, Pass it on | `https://gift.zodl.com/#v=1&key=…&height=…[&amount=…]`; our claim page opens the same fragment as `/c#…` | 1, 7 |
+| Sealed link | send page, Post to @handle | `https://<host>/c#v=2&n=t&h=…&r=…[&s=…][&a=…][&from=…][&p=…]` (`v=1` links still open) | 2, 2.1, 3 |
+| Short link | send page, Post to @handle, when the site stores the sealed link | `https://<host>/d/<16-character id>` | 2.2 |
+| Kept card | claim page, Keep it with my X account | a sealed `v=2` link with only `r`: `https://<host>/c#v=2&n=t&h=…&r=…`, also kept by the site | 2.3 |
+
+Testnet sealed cards are opened through the NEAR gate and the claim relayer (sections 3.1, 4); regtest cards through
+the mock key service (section 4); mainnet sealed cards are refused (no gate).
+
+Rev 6 (2026-12-12) changes no bytes on the wire. It writes down the kept card (section 2.3) and its routes and the
+`signin=full` sign-in (section 5), and corrects section 4: the relayer waits for the executed outcome, not finality.
 
 Rev 5 (2026-12-12) adds the **short link** `https://<our host>/d/<id>` (section 2.2): the site keeps a v=2 link's
 public fields under the hash of its fragment and answers `/d/<id>` with link-preview tags for X and a refresh to the
@@ -45,7 +60,7 @@ https://gift.zodl.com/#v=1&key=<zgift bech32m>&height=<birthday>[&amount=<ZEC de
 ## 2. The sealed link (what gets posted on X)
 
 ```
-https://<our host>/c#v=1&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>&s=<envelope for sender>[&a=<ZEC>][&from=<sender display>][&p=<sender proof>]
+https://<our host>/c#v=<1|2>&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>[&s=<envelope for sender>][&a=<ZEC>][&from=<sender display>][&p=<sender proof>]
 ```
 
 - `n`: network (mainnet / testnet / regtest). `h`: birthday height of the card (section 1 `height`). It lives in the
@@ -148,6 +163,31 @@ id       = base64url(SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment))[
 - **What the store holds:** only fields a posted long link already shows. It cannot open a card (that needs the key
   release, which needs the recipient's X sign-in). A changed copy that is served anyway reaches the claim page as the
   fragment of `/c`, where it fails exactly like an edited long link (section 2, v=2 binding).
+
+### 2.3 Kept card (rev 6; BACKLOG D4, design `docs/KEEP.md`)
+
+A kept card is an ordinary `v=2` sealed link (section 2) with the recipient envelope only: no `s` (so nobody can take it
+back), no `a`, `from` or `p`. The claim page makes it when a recipient taps **Keep it with my X account**: a fresh card
+from the claim engine, sealed to the X id that opened the old card (`linkMeta` of `v=2`, `n`, `h` only), and the old
+card swept into it only after the site has stored it.
+
+```
+fragment = "v=2&n=" <t|r> "&h=" <birthday> "&r=" <envelope>            # exactly these keys, in this order
+id       = base64url(SHA-256(utf8("zecdrop-keep-v1") || 0x00 || utf8(fragment))[0..12])        # 16 characters
+owner    = hex(HMAC-SHA256(keep key, utf8("zecdrop-keep-owner-v1") || 0x00 || utf8(<numeric X id>)))
+```
+
+- **Write:** `POST /api/attestor/keeps { link: fragment }` (same origin, a full sign-in session; section 5) →
+  `{ id, x_id, count }`, filed under `owner` of the session's own X id. The page uses the answer only if `x_id` is the
+  account that opened the card and `id` is its own hash of the fragment. Any other key (`key=`, `s=`, `a`, …) or body
+  field is refused (400 `bad_keep`); a fragment is at most 300 characters. Write-once: the same fragment for the same
+  account returns the same id; any other reuse is 409 `keep_id_taken`.
+- **List:** `POST /api/attestor/keeps/list {}` → `{ x_id, keeps: [{ id, link: fragment, t }] }`, the session's own
+  cards, newest first. The kept-cards page `/k` shows them and opens one at `/c#<fragment>`.
+- **Stored:** `keeps.jsonl`, one JSON line `{ id, o: owner, f: fragment, t }` per card (unix ms), append-only, never
+  rewritten, no expiry. The keep key is its own file (`keeps-key.json`, 32 random bytes), not derived from the attestor
+  key. Bounds and failure codes: `docs/KEEP.md`.
+- The claim page recognises a kept card by its shape (`v=2`, no `s`, `a`, `from` or `p`) and does not offer Keep on it.
 
 ## 3. Envelope (identity-based encryption, Boneh–Franklin style over BLS12-381)
 
@@ -263,7 +303,7 @@ responses are kept as `packages/seal/test/vectors/near-testnet-e2e.json`.
 - Privacy: the claim transaction carries the identity string as `derivation_path`. The envelope's salt is public in the
   posted link, so anyone who saw the post can tell that card was claimed, and when.
 
-## 4. Key service interface (mock now, NEAR later)
+## 4. Key service interface (regtest cards; testnet cards use NEAR, below)
 
 ```
 GET  /mpk                                          -> { mpk: hex G2 (96 B compressed) }
@@ -302,7 +342,8 @@ All binary values in JSON are lowercase hex.
   `POST /claim { identity, expiry, attestation, app_public_key }` (the gate's `claim` arguments, `expiry` an integer,
   the rest lowercase hex) and gets `{ big_y, big_c, tx }` (`bls12381g1:` strings and the NEAR transaction hash). The
   relayer repeats the gate's checks before it spends gas, sends `claim` with 300 Tgas from a function-call key limited
-  to the gate's `claim`, and waits for the final outcome. Errors are `{ error }` with the gate's refusals as stable
+  to the gate's `claim`, and waits for the executed outcome (every receipt executed, the MPC answer included; not
+  finality, since 2026-12-11: the gate writes no state and the released key is the same every time, relayer README). Errors are `{ error }` with the gate's refusals as stable
   codes (`attestation_expired`, `bad_attestation`, …; list in its README). The relayer sends one
   `(identity, expiry, app_public_key)` at most once: a repeat of a body (anyone can copy one from the chain) gets the
   first reply and sends no transaction. `GATE` and `MPK` are never taken from the
@@ -340,13 +381,18 @@ All binary values in JSON are lowercase hex.
   copies included. A `P` with any other `sc` is refused. `POST /session/sender {card_hash: hex 32}` → `{x_id, handle, iat,
   signature}`: the section 2.1 signature for the session's id and handle (`iat` = the session's, in seconds; 401
   `no_session`, 409 `no_handle`, 400 `bad_card_hash`); a full session signs too. Mock mode only: `POST /session/mock
-  {x_access_token: "mock:<id>", handle}` sets a sender session with that handle (real mode: 403). All the `/session*` routes answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS`
-  (mock mode: a loopback origin) and `Sec-Fetch-Site`, if sent, is `same-origin`; they send no CORS headers. What a
+  {x_access_token: "mock:<id>", handle}` sets a sender session with that handle (real mode: 403).
+  **Kept cards (rev 6):** `GET /oauth/start?return_to=<page>/k&signin=full` is the same card-less sign-in, but its callback
+  sets a **full** 30-day session (the one a claim's sign-in sets), since the kept-cards page lists and opens cards; it
+  returns `return_to#signed_in=1`. `POST /keeps` and `POST /keeps/list` (section 2.3) take a full session only (401
+  `no_session`, or `sender_only_session` for a sender session). Mock mode: `POST /session/mock {…, full: true}`.
+  All the `/session*`, `/keeps*` and `/drops` routes answer only when `Origin` is one of `OAUTH_RETURN_ORIGINS` or
+  `PUBLIC_ORIGIN` (mock mode: a loopback origin) and `Sec-Fetch-Site`, if sent, is `same-origin`; they send no CORS headers. What a
   session proves: this browser completed X sign-in as that id within 30 days.
 - **Mock mode** (loopback only): `POST /attest { x_access_token: "mock:<id>", x_id, salts, network, app_pk }` signs with
   tag `mock`. A key service accepts only its configured mode's tag, so mock and real attestations never cross.
 
-## 6. Bot interface
+## 6. Bot interface (built and tested against a mock X; not deployed)
 
 Mention `@zecdrop <amount> [@handle]` as a reply. Recipient = the explicit handle, otherwise the author of the replied-to
 post. The bot replies once to the sender's post with `https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>`,
@@ -365,7 +411,9 @@ https://gift.zodl.com/#v=1&key=<zgift bech32m>&height=<birthday>[&amount=<ZEC de
   the first claim transaction mined wins (ZIP 324 has no on-chain expiry).
 - Deliver it over private channels only (an X DM, Signal, in person). Never post it in public, including X replies;
   public delivery is what the sealed link (sections 2-5) is for.
-- The page that shows it states that rule on screen, keeps a reclaim copy only if the sender asks, and, like every page
-  that can see an unsealed key, loads no third-party script.
+- The page that shows it states that rule on screen and tells the sender to keep their own copy of the link, which is
+  their way to take the money back; like every page that can see an unsealed key, it loads no third-party script.
 - Funding is the same as for a sealed card: face value plus the 10,000-zat fee reserve to the card address.
-- The recipient pastes the link into Zodl (copy → paste; tapping it does not redeem).
+- The recipient pastes the link into Zodl (copy → paste; tapping it does not redeem), or opens the same fragment on our
+  claim page, `https://<our host>/c#v=1&key=…&height=…`, which opens it with no sign-in and can send the money to an
+  address or pass it on in the browser. Unknown keys are refused, so a sealed link never parses as a plain one.

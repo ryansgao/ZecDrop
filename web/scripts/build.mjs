@@ -19,7 +19,8 @@ const HSTS = 'max-age=63072000';
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(path.join(OUT, 'lib/card'), { recursive: true });
 mkdirSync(path.join(OUT, 'lib/engine'), { recursive: true });
-for (const f of ['index.html', 'send.html', 'claim.html', 'kept.html']) cpSync(path.join(WEB, f), path.join(OUT, f));
+// favicon.ico: browsers ask for /favicon.ico on every page load; without it each load logs a 404.
+for (const f of ['index.html', 'send.html', 'claim.html', 'kept.html', 'favicon.ico']) cpSync(path.join(WEB, f), path.join(OUT, f));
 cpSync(path.join(WEB, 'js'), path.join(OUT, 'js'), { recursive: true });
 if (!/^export const DEV_SERVER = false;$/m.test(readFileSync(path.join(OUT, 'js/dev-flag.js'), 'utf8'))) {
   rmSync(OUT, { recursive: true, force: true });

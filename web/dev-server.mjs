@@ -13,7 +13,7 @@
 // CONFIRM_POLL_MS (how often the claim page polls for confirmations and the send page for funding, default 5000),
 // WEB_NETWORK (the network /api/config reports, t; r when LIGHTWALLETD_URL is a regtest node, so the send page watches
 // regtest cards being funded).
-// Routes: /s -> send.html, /c -> claim.html, /k -> kept.html, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
+// Routes: /s -> send.html, /c -> claim.html, /k -> kept.html, /favicon.ico, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
 // /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /lib/qr.js -> the pinned `qr` package's
 // encoder (node_modules/qr/index.js), /api/attestor/*, /api/keyservice/* and
 // /api/near/* (the claim relayer) -> the services, /d/* (short links) -> the attestor, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config,
@@ -52,13 +52,14 @@ const SECURITY_HEADERS = {
   'cache-control': 'no-store',
 };
 
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm', '.ico': 'image/x-icon' };
 
 const STATIC = new Map([
   ['/', path.join(WEB, 'index.html')],
   ['/s', path.join(WEB, 'send.html')],
   ['/c', path.join(WEB, 'claim.html')],
   ['/k', path.join(WEB, 'kept.html')],
+  ['/favicon.ico', path.join(WEB, 'favicon.ico')],
   ['/lib/seal.browser.js', path.join(ROOT, 'packages/seal/dist/seal.browser.js')],
   ['/lib/card/zcard.js', path.join(ROOT, 'packages/card/pkg/zcard.js')],
   ['/lib/card/zcard_bg.wasm', path.join(ROOT, 'packages/card/pkg/zcard_bg.wasm')],

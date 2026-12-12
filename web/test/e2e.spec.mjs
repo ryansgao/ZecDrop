@@ -410,6 +410,27 @@ test('pages ship the strict CSP header; a damaged link is refused', async ({ pag
   await expect(page.locator('#card')).toBeHidden();
 });
 
+test('every page loads with no failed request and the site answers /favicon.ico (one 404 per page load before)', async ({ page, request }) => {
+  const ico = await request.get('/favicon.ico');
+  expect(ico.status()).toBe(200);
+  expect(ico.headers()['content-type']).toBe('image/x-icon');
+  expect([...(await ico.body()).subarray(0, 4)]).toEqual([0, 0, 1, 0]);
+  // The browser's own /favicon.ico request is not a page request: it shows only as a console error.
+  const failed = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error' && /Failed to load resource/.test(m.text())) failed.push(`console: ${m.text()}`);
+  });
+  page.on('response', (r) => {
+    if (r.status() >= 400) failed.push(`${r.status()} ${r.url()}`);
+  });
+  page.on('requestfailed', (r) => failed.push(`failed ${r.url()}`));
+  for (const p of ['/', '/s', '/c', '/k']) {
+    await page.goto(p);
+    await page.waitForLoadState('networkidle');
+  }
+  expect(failed).toEqual([]);
+});
+
 // ---- reclaim account from the send link (from=) is never trusted silently ----
 
 test('crafted /s#to=1234&a=0.5&from=9999: reclaim account shown outside <details>, named, and needs an explicit tick', async ({ page, baseURL }) => {

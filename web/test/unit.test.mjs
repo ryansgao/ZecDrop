@@ -103,6 +103,12 @@ test('static build has every page asset, the CSP and the routes', async () => {
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /^\/\*\n(  .+\n)*  Strict-Transport-Security: max-age=63072000\n/);
   assert.ok(!existsSync(`${web}dist/probe`), 'dist/probe is not built');
   assert.match(readFileSync(`${web}dist/_redirects`, 'utf8'), /^\/s \/send\.html 200\n\/c \/claim\.html 200\n\/k \/kept\.html 200\n$/);
+  // The icon browsers ask for on every page load (a missing one logged a 404 per load): shipped byte for byte, an ICO
+  // file (reserved 0, type 1 = icon) holding one 32x32 PNG.
+  const ico = readFileSync(`${web}dist/favicon.ico`);
+  assert.deepEqual(ico, readFileSync(`${web}favicon.ico`));
+  assert.deepEqual([...ico.subarray(0, 8)], [0, 0, 1, 0, 1, 0, 32, 32]);
+  assert.deepEqual([...ico.subarray(22, 26)], [0x89, 0x50, 0x4e, 0x47]);
 });
 
 test('reclaim id from a send link is never trusted silently (crafted /s#to=1234&a=0.5&from=9999)', () => {
