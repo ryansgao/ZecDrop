@@ -27,8 +27,12 @@ ended at balance 0.989 TAZ, all Ironwood. Sends from it pay ZIP 2009 fees (2,000
 migrations: after the first few sends, `sync` failed every run (`no such table: transparent_tx_address_observations`) and
 `balance` showed 0 Ironwood spendable. `./zcash-devtool-nu8.bin wallet -w wallet upgrade -i wallet/age-identity.txt`
 (2026-12-12 07:22Z, wallet copied to `wallet.bak-20261212-pre-upgrade/` first) applied them; `sync` and `balance` work
-again (0.9788 TAZ, all Ironwood spendable). `list-tx` still stops with `Invalid column type Null … expired_unmined` after
-printing most rows (a devtool read of a row written before the upgrade); use `inspect --lookup <txid>` for one tx.
+again (0.9788 TAZ, all Ironwood spendable). `list-tx` still stopped with `Invalid column type Null … expired_unmined`:
+one received note's transaction had no height, expiry or raw data in the database (written around the reorg rewind), and
+`enhance` could not fetch it. `wallet reset -i wallet/age-identity.txt` (rebuilds the database from the seed; copy
+`wallet.bak-20261212-pre-nullfix/` first) plus `sync` rescanned the NU8 chain from the birthday in a few minutes: same
+balance (0.9788 TAZ, so that 0.01 TAZ note is real), `list-tx` completes (12 transactions). Use `reset` + `sync`
+whenever the wallet database looks inconsistent after a network upgrade.
 
 The faucet (fauzec.com) answered `chain_tip_height 4727886` on 2026-12-12 01:xxZ: still on the abandoned branch, so a drip
 from it would not reach the NU8 chain until it upgrades.
