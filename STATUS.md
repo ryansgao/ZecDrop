@@ -14,6 +14,12 @@ none, no console error on /send, / and /kept. The daily check failed twice right
 tick the new recipient check) and was green at 12:51Z once they did (`8ce7a98`); two runs after that hit the relayer's
 6-opens-an-hour limit for the check's identity, as designed.
 
+Money moves on the test network can wait minutes for a block (8-11 minutes for some on 2026-12-12, ~27 blocks once on
+2026-12-11). Cause, checked 2026-12-12 from node source and decoded blocks: since NU8 the test network
+carries a flood of large post-quantum transparent transactions, and blocks take few shielded ones; shielded transactions
+paying 10,000-15,000 zats waited as long as ours (2,000; Zebra 8.0.0-rc.1 `zebra-chain/src/transaction/unmined/zip317.rs` L24 and Zakura 1.9.3
+`crates/zakura-chain/src/transaction/unmined/zip317.rs` L25 price an action at 400 zats in their mempools, below the ZIP 2009 1,000 we pay, so ours has no unpaid actions). The fee is not the cause; the main network has no NU8 and is not affected.
+
 Open: the G2 follow-ups G2-F (d)-(i) (minor); the four before-mainnet items (BACKLOG, Deferred by rule); C4 (deferred,
 reason in BACKLOG); the owner's final review (A2 checked sender, B1 consent screen, B2 one-tap second card, B3 consent
 explainer, D4 keep with a real X sign-in, D5 Zodl app, E3 X's in-app viewer); A5 domain and E1 bot account wait on the owner.
