@@ -48,7 +48,7 @@ if (signInReturn) {
 }
 
 show('dev-banner', config.mode === 'mock');
-show('handle-ok', !!config.devResolver);
+show('handle-ok', !!(config.lookup || config.devResolver)); // the label offers @handle wherever resolveAccount can look one up
 $('network').value = config.network || 't';
 
 // ---- mode switch ----

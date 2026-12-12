@@ -534,6 +534,21 @@ test('crafted /s#to=<id>: the recipient needs "this is the person I mean", with 
   expect(problems).toEqual([]);
 });
 
+test('the recipient label offers "or @handle" only when a handle can be looked up', async ({ page }) => {
+  for (const [cfg, shown] of [[{ devResolver: false, lookup: true }, true], [{ devResolver: false, lookup: false }, false]]) {
+    await page.unroute('**/api/config');
+    await page.route('**/api/config', async (route) => {
+      const body = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...body, ...cfg } });
+    });
+    await page.goto('about:blank'); // a hash-only change would not reload the page or re-read the config
+    await page.goto('/s#to=9999&a=0.5');
+    await expect(page.locator('#to-info')).toHaveText('X account #9999');
+    if (shown) await expect(page.locator('#handle-ok')).toBeVisible();
+    else await expect(page.locator('#handle-ok')).toBeHidden();
+  }
+});
+
 test('production lookup (no dev resolver): a send link\'s numeric id has no handle, so the tick and the profile tap are the check; the post names nobody', async ({ page, baseURL }) => {
   const problems = guard(page, baseURL);
   await page.route('**/api/config', async (route) => {
@@ -544,6 +559,7 @@ test('production lookup (no dev resolver): a send link\'s numeric id has no hand
   await expect(page.locator('#to-info')).toHaveText('X account #9999');
   await expect(page.locator('#to-profile')).toHaveText('See X account #9999 on X');
   await expect(page.locator('#to-handle-hint')).toBeVisible(); // a typed @handle goes through the site's capped lookup
+  await expect(page.locator('#handle-ok')).toBeVisible(); // the field's label offers @handle, as the lookup takes one
   await expect(page.locator('#height')).not.toHaveValue('');
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toContainText('Who gets it: the link you opened chose X account #9999');
