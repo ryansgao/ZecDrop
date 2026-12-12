@@ -34,6 +34,9 @@ static_resources:
                       append_action: OVERWRITE_IF_EXISTS_OR_ADD
                     - header: { key: x-content-type-options, value: nosniff }
                       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                    # HSTS on every API and /d answer (G2 review), as the pages' _headers: two years, https only.
+                    - header: { key: strict-transport-security, value: "max-age=63072000" }
+                      append_action: OVERWRITE_IF_EXISTS_OR_ADD
                   virtual_hosts:
                     - name: api
                       domains: ["*"]

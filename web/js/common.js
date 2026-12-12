@@ -102,7 +102,9 @@ export async function postJSON(url, data) {
 /**
  * The card module (packages/card). Preferred: its WASM build, so the secret never leaves the browser.
  * Fallback (dev server only, labelled on the page): the `zcard` CLI behind /api/dev/card. That sends the
- * secret to the dev server, which is exactly what production must never do.
+ * secret to the dev server, which is exactly what production must never do, so /api/config's devCardCli switches it
+ * on only in a page the dev server served (js/dev-flag.js), as for devNear: a static deploy never takes it from the
+ * backend (G2 review).
  * Returns async functions with the CardInfo shape from packages/card/pkg/zcard.d.ts.
  */
 export async function loadCardModule(config) {
@@ -116,7 +118,7 @@ export async function loadCardModule(config) {
       parseLink: async (link) => m.parseLink(link),
     };
   } catch (e) {
-    if (!config.devCardCli) throw new Error(`card module failed to load: ${e.message}`);
+    if (!(DEV_SERVER && config.devCardCli)) throw new Error(`card module failed to load: ${e.message}`);
     const call = async (body) => postJSON('/api/dev/card', body);
     return {
       kind: 'dev-cli',
@@ -128,7 +130,11 @@ export async function loadCardModule(config) {
   }
 }
 
-/** Copies text. Falls back to a selected read-only field + execCommand where the async clipboard is unavailable. */
+/**
+ * Copies text. Falls back to a selected read-only field + execCommand where the async clipboard is unavailable. The
+ * text is often a card's unsealed link, so the field never keeps it on screen: emptied and hidden at once after a
+ * copy, or (the copy failed, so it stays up to be copied by hand) as soon as it loses focus (G2 review).
+ */
 export async function copyText(text, fieldId) {
   try {
     await navigator.clipboard.writeText(text);
@@ -136,10 +142,27 @@ export async function copyText(text, fieldId) {
   } catch {
     const f = fieldId && $(fieldId);
     if (!f) return false;
+    const clear = () => {
+      f.value = '';
+      f.hidden = true;
+    };
     f.value = text;
     f.hidden = false;
+    f.focus();
     f.select();
-    return document.execCommand && document.execCommand('copy');
+    let ok = false;
+    try {
+      ok = !!(document.execCommand && document.execCommand('copy'));
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      clear();
+      f.blur();
+    } else {
+      f.addEventListener('blur', clear, { once: true });
+    }
+    return ok;
   }
 }
 

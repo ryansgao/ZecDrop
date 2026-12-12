@@ -14,6 +14,7 @@ import { CSP } from '../dev-server.mjs';
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = path.resolve(WEB, '..');
 const OUT = path.join(WEB, 'dist');
+const HSTS = 'max-age=63072000';
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(path.join(OUT, 'lib/card'), { recursive: true });
@@ -36,11 +37,15 @@ if (!existsSync(QR)) {
   throw new Error('node_modules/qr/index.js is missing: run npm ci in web/ first');
 }
 cpSync(QR, path.join(OUT, 'lib/qr.js'));
-cpSync(path.join(WEB, 'probe'), path.join(OUT, 'probe'), { recursive: true });
+// web/probe (the week-0 phone probe) is dev tooling and is not shipped: on this origin it would be same-origin code
+// beside the claim page's localStorage, where pass-on cards' links are kept (G2 review).
 writeFileSync(path.join(OUT, '_redirects'), '/s /send.html 200\n/c /claim.html 200\n/k /kept.html 200\n');
 writeFileSync(
   path.join(OUT, '_headers'),
   `/*\n  Content-Security-Policy: ${CSP}\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n  Cross-Origin-Opener-Policy: same-origin\n` +
+    // HSTS (G2 review): once a browser has seen the site over https it never loads it over plain http again, where
+    // anyone on the network path could rewrite the pages. Two years; the edge also answers http with a 301 to https.
+    `  Strict-Transport-Security: ${HSTS}\n` +
     // no-transform: a CDN must not rewrite the pages (Cloudflare's analytics auto-injection adds a third-party script).
     `  Cache-Control: no-transform\n` +
     `/lib/card/zcard_bg.wasm\n  Content-Type: application/wasm\n/lib/engine/zcard_engine_bg.wasm\n  Content-Type: application/wasm\n`,

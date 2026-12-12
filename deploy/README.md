@@ -68,6 +68,11 @@ Run from the repo root.
 --force-recreate --no-deps front` rebuilds from the working tree. The second command is needed: `envoy.yaml` is a
 mounted file, so a change to it alone does not make Compose recreate the front, and Envoy keeps serving the old routes
 (seen 2026-12-11; recreating costs about a second of downtime).
+HTTPS only (G2 review): Envoy adds `Strict-Transport-Security: max-age=63072000` to every answer (`/api/*`, `/d/*`), the
+attestor's `/d` pages carry it too, and the pages' `_headers` set it for every static path. The pages host must also
+answer every plain-http request (all paths, `/api` and `/d` included) with a 301 to the same https URL. Check after a
+deploy: `curl -sI http://<site>/claim` and `curl -sI http://<site>/api/config` give 301 with an https `location`, and
+`curl -sI https://<site>/claim`, `/api/config` and a stored `/d/<id>` each carry `strict-transport-security`.
 The kept-cards page `/k` (BACKLOG D4) is a static page of `web/dist` (its `_redirects` maps it to `kept.html`): it needs no
 forward, only the `/api/attestor/*` one it already has. The pages host must forward `/d/*` to this host as it does `/api/*` (since BACKLOG A3/A4); without that, short links
 404 at the pages host; the send page checks that its new short link answers before posting it, so it then falls back

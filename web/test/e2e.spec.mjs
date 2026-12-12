@@ -4,6 +4,7 @@
 // must fail. One regtest card goes through the key service instead. X's in-app viewer gets the "Open in Safari" hint.
 import { bech32m } from '@scure/base';
 import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 const IPHONE_X_APP_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Twitter for iPhone/11.20';
@@ -50,8 +51,9 @@ async function waitMade(page, resultSel = '#result') {
 }
 
 /**
- * Makes a card on /s from a bot-style send link (Post mode). A reclaim id that came from the link must be confirmed
- * with the "This is my own X account" tick. Returns the sealed link, the backup's secret, and the card address.
+ * Makes a card on /s from a bot-style send link (Post mode). The recipient and a reclaim id that came from the link
+ * must be confirmed with their ticks ("This is the person I mean", "This is my own X account"). Returns the sealed
+ * link, the backup's secret, and the card address.
  */
 async function makeCard(page, { to = '1234', amount = '0.05', from = '5678', network = null } = {}) {
   await page.goto(`/s#to=${to}&a=${amount}&from=${from}`);
@@ -62,6 +64,7 @@ async function makeCard(page, { to = '1234', amount = '0.05', from = '5678', net
     await page.locator('details:has(#network) summary').click();
     await page.locator('#network').selectOption(network);
   }
+  await page.locator('#to-confirm').check();
   if (from) await page.locator('#from-confirm').check();
   await page.locator('#make').click();
   await waitMade(page);
@@ -420,6 +423,7 @@ test('crafted /s#to=1234&a=0.5&from=9999: reclaim account shown outside <details
   await expect(page.locator('#from-info')).toContainText('new account (under 30 days)');
   await expect(page.locator('#from-confirm-row')).toBeVisible();
   await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#to-confirm').check(); // the recipient from the link (its own test below)
 
   // Without the tick: refused, nothing made.
   await page.locator('#make').click();
@@ -458,6 +462,226 @@ test('crafted /s#to=1234&a=0.5&from=9999: reclaim account shown outside <details
   expect(problems).toEqual([]);
 });
 
+// ---- the recipient from the send link (to=) is never trusted silently either (G2 review) ----
+
+test('crafted /s#to=<id>: the recipient needs "this is the person I mean", with a same-tab tap to the account on X; a typed @handle needs none and is named in the post', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const api = apiCalls(page);
+  await page.goto('/s#to=9999&a=0.5');
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#to-info')).toContainText('X account #9999');
+  await expect(page.locator('#to-confirm-row')).toBeVisible();
+  await expect(page.locator('#to-confirm')).not.toBeChecked();
+  // The account's X profile by its number: a plain link, same tab (no target), opened only by the sender's tap.
+  const profile = page.locator('#to-profile');
+  await expect(profile).toHaveAttribute('href', 'https://x.com/i/user/9999');
+  expect(await profile.getAttribute('target')).toBeNull();
+  await expect(profile).toHaveText('See @mallory (X account #9999) on X'); // the dev resolver knows the handle
+  await expect(page.locator('#height')).not.toHaveValue('');
+
+  // Without the tick: refused, nothing made, no card asked of anyone.
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Who gets it: the link you opened chose @mallory (X account #9999), and anyone can write such a link.');
+  await expect(page.locator('#form-error')).toContainText('tick "This is the person I mean"');
+  await expect(page.locator('#result')).toBeHidden();
+  expect(api.filter((p) => p.startsWith('/api/attestor/drops'))).toEqual([]);
+
+  // Ticked: made, and the post names the recipient (the handle is known here).
+  await page.locator('#to-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post to @mallory');
+  expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toMatch(/^@mallory I sent you some ZEC/);
+
+  // Editing the field drops the tick; a @handle the sender typed is their own choice: no tick, and named in the post.
+  await page.locator('#to').fill('@alice');
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-confirm')).not.toBeChecked();
+  await expect(page.locator('#to-info')).toContainText('X account #1234 · @alice');
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post to @alice');
+
+  // Back to the link's id: the tick is needed again.
+  await page.locator('#to').fill('9999');
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-confirm-row')).toBeVisible();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Who gets it: the link you opened chose');
+  expect(problems).toEqual([]);
+});
+
+test('production lookup (no dev resolver): a send link\'s numeric id has no handle, so the tick and the profile tap are the check; the post names nobody', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devResolver: false, lookup: true } });
+  });
+  await page.goto('/s#to=9999&a=0.5');
+  await expect(page.locator('#to-info')).toHaveText('X account #9999');
+  await expect(page.locator('#to-profile')).toHaveText('See X account #9999 on X');
+  await expect(page.locator('#to-handle-hint')).toBeVisible(); // a typed @handle goes through the site's capped lookup
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Who gets it: the link you opened chose X account #9999');
+  await page.locator('#to-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post on X');
+  expect(problems).toEqual([]);
+});
+
+// ---- G2 review: storage blocked, the copy fallback, the dev card fallback, plain http ----
+
+/** Makes a page's sessionStorage and localStorage throw on any use, as a browser that blocks site data does. */
+async function blockStorage(page) {
+  await page.addInitScript(() => {
+    for (const name of ['sessionStorage', 'localStorage']) {
+      Object.defineProperty(window, name, { configurable: true, get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });
+    }
+  });
+}
+
+test('storage blocked: Sign in with X on /c and /s says so in words and stays on the page; a sign-in return still shows a page', async ({ page, context, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await context.newPage();
+  await blockStorage(claim);
+  const problems = guard(claim, baseURL);
+  await claim.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, mode: 'real' } });
+  });
+  let starts = 0;
+  await context.route('**/api/attestor/oauth/start?*', (route) => {
+    starts++;
+    return route.fulfill({ status: 200, contentType: 'text/plain', body: 'stop here' });
+  });
+  await claim.goto(card.sealed);
+  await expect(claim.locator('#signin-btn')).toBeVisible();
+  await claim.locator('#signin-btn').click();
+  await expect(claim.locator('#claim-error')).toHaveText('This browser blocks storage for this site, which X sign-in needs: allow site data for this site, or use another browser.');
+  expect(new URL(claim.url()).pathname).toBe('/c');
+  // Back from X in a browser like this: the page says why the card is not here, instead of a blank page.
+  await claim.goto(`${baseURL}/`); // a real return is a full page load; a hash-only change would not reload /c
+  await claim.goto(`${baseURL}/c#x_id=1234&expiry=9999999999&i0=x&a0=y`);
+  await expect(claim.locator('#bad-link')).toContainText('You came back from X sign-in, but the card is not here. This browser blocks storage for this site');
+  expect(new URL(claim.url()).hash).toBe('');
+
+  const send = await context.newPage();
+  await blockStorage(send);
+  const sendProblems = guard(send, baseURL);
+  await send.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, mode: 'real' } });
+  });
+  await send.goto('/s#to=1234&a=0.5');
+  await send.locator('#sender-signin-btn').click();
+  await expect(send.locator('#sender-error')).toHaveText('This browser blocks storage for this site, which X sign-in needs: allow site data for this site, or use another browser.');
+  expect(new URL(send.url()).pathname).toBe('/s');
+  // A sign-in return on /s with storage blocked: the page still loads (the form is there), the fragment is dropped.
+  await send.goto(`${baseURL}/`);
+  await send.goto(`${baseURL}/s#signed_in=1`);
+  await expect(send.locator('#make')).toBeVisible();
+  await expect(send.locator('#mode-bearer')).toBeChecked();
+  expect(new URL(send.url()).hash).toBe('');
+  expect(starts).toBe(0);
+  expect(problems).toEqual([]);
+  expect(sendProblems).toEqual([]);
+});
+
+test('copy fallback (no async clipboard): the field that held the unsealed link is emptied and hidden after the copy, or on blur when the copy failed', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get: () => ({ writeText: () => Promise.reject(new Error('blocked')) }) });
+  });
+  const frag = bearerFragment('t', 21);
+  await page.goto(`/c#${frag}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await page.locator('#copy-gift').click();
+  await expect(page.locator('#copy-gift')).toHaveText('Copied: now paste it in Zodl');
+  await expect(page.locator('#clip-fallback')).toBeHidden();
+  await expect(page.locator('#clip-fallback')).toHaveValue('');
+  // The copy itself failing too: the field stays to be copied by hand, then goes once it loses focus.
+  await page.evaluate(() => { document.execCommand = () => false; });
+  await page.locator('#copy-gift').click();
+  await expect(page.locator('#clip-fallback')).toBeVisible();
+  await expect(page.locator('#clip-fallback')).toHaveValue(/^https:\/\/gift\.zodl\.com\/#v=1&key=/);
+  await page.locator('h1').first().click();
+  await expect(page.locator('#clip-fallback')).toBeHidden();
+  await expect(page.locator('#clip-fallback')).toHaveValue('');
+  expect(problems).toEqual([]);
+});
+
+test('a static deploy ignores /api/config devCardCli: with the card WASM failing, no card secret or link is sent to the server', async ({ context, page, baseURL }) => {
+  const { readFileSync } = await import('node:fs');
+  const shipped = readFileSync(new URL('../js/dev-flag.js', import.meta.url), 'utf8');
+  expect(shipped).toMatch(/^export const DEV_SERVER = false;$/m);
+  await context.route('**/js/dev-flag.js', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: shipped }));
+  await context.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devCardCli: true } }); // a compromised or misconfigured API host
+  });
+  await context.route('**/lib/card/zcard_bg.wasm', (r) => r.abort());
+  const devCard = [];
+  await context.route('**/api/dev/card', (route) => {
+    devCard.push(route.request().postData());
+    return route.fulfill({ status: 500, json: { error: 'should not be called' } });
+  });
+  const problems = guard(page, baseURL);
+  await page.goto('/s');
+  await page.locator('#amount').fill('0.05');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('Could not make the card: card module failed to load');
+  await expect(page.locator('#bearer-result')).toBeHidden();
+  const claim = await context.newPage();
+  await claim.goto(`/c#${bearerFragment('t', 22)}`);
+  await expect(claim.locator('#bad-link')).toContainText('card module failed to load');
+  expect(devCard).toEqual([]);
+  expect(problems).toEqual([]);
+});
+
+test('plain http on a real host name: the send page makes no card, and the claim page does not pass on or keep one (G2 review)', async ({ baseURL }) => {
+  const { chromium } = await import('@playwright/test');
+  const port = new URL(baseURL).port;
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
+    args: ['--host-resolver-rules=MAP plain-http.test 127.0.0.1'],
+  });
+  try {
+    const page = await browser.newPage();
+    const origin = `http://plain-http.test:${port}`;
+    const problems = guard(page, origin);
+    const api = apiCalls(page);
+    await page.goto(`${origin}/s`);
+    await page.locator('#amount').fill('0.05');
+    await expect(page.locator('#height')).not.toHaveValue('');
+    await page.locator('#make').click();
+    await expect(page.locator('#form-error')).toHaveText(/^This page was opened over plain http:\/\/, which anyone on the network can change, so it does not make or pass on cards here\./);
+    await expect(page.locator('#bearer-result')).toBeHidden();
+    await page.locator('#mode-x').check();
+    await page.locator('#to').fill('1234');
+    await page.locator('#make').click();
+    await expect(page.locator('#form-error')).toHaveText(/^This page was opened over plain http:\/\//);
+    await expect(page.locator('#result')).toBeHidden();
+    expect(api.filter((p) => p.startsWith('/api/attestor/drops') || p.startsWith('/api/attestor/session/sender'))).toEqual([]);
+
+    await page.route('**/api/config', async (route) => {
+      const body = await (await route.fetch({ url: `${baseURL}/api/config` })).json(); // the name resolves in the browser only
+      await route.fulfill({ json: { ...body, lightwalletd: true } });
+    });
+    await page.goto(`${origin}/c#${bearerFragment('t', 23)}`);
+    await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+    await page.locator('#pass-start').click();
+    await expect(page.locator('#here-error')).toHaveText(/^This page was opened over plain http:\/\//);
+    await expect(page.locator('#new-card')).toBeHidden();
+    expect(problems.filter((p) => !p.includes('/api/lightwalletd/'))).toEqual([]);
+  } finally {
+    await browser.close();
+  }
+});
+
 /** The send page's sign-in (mock mode: POST /api/attestor/session/mock); the real one goes to X (tested below). */
 async function senderSignIn(page, xId = '5678', handle = 'bob') {
   await page.locator('#sender-signin-btn').click();
@@ -476,6 +700,7 @@ test('signed-in sender: the reclaim account defaults to them, not to the link\'s
   await expect(page.locator('#from-info')).toContainText('@bob (X account #5678), the account you are signed in with');
   await expect(page.locator('#from-note')).toContainText('asked for the reclaim copy to go to @mallory (X account #9999)');
   await expect(page.locator('#from-confirm-row')).toBeHidden();
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await page.locator('#make').click();
   await waitMade(page);
   expect(await page.locator('#sealed').inputValue()).toMatch(/&s=[A-Za-z0-9_-]{247}&a=0\.5&from=bob&p=5678\.\d+\.[A-Za-z0-9_-]{86}$/);
@@ -495,6 +720,7 @@ test('signed-in sender: the reclaim account defaults to them, not to the link\'s
 test('signed-in sender (A2): the link carries a sender proof, and the claim page shows "@bob — checked with X" before anyone signs in', async ({ browser, page, baseURL }) => {
   const problems = guard(page, baseURL);
   await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await expect(page.locator('#sender-signin')).toContainText('Recommended: sign in with X.');
   await expect(page.locator('#sender-signin')).toContainText('It lasts one hour on this browser and cannot open any card, your reclaim copies included.');
   await senderSignIn(page);
@@ -520,7 +746,7 @@ test('signed-in sender (A2): the link carries a sender proof, and the claim page
   await expect(claim.locator('#from')).toHaveAttribute('data-checked', '1');
   await expect(claim.locator('#fields-note')).toContainText('signed in with X as @bob (X account #5678)');
   await expect(claim.locator('#fields-note')).toContainText('A link changed after it was made does not open'); // a v=2 link
-  await expect(claim.locator('#fields-note')).toContainText('@bob made it for one X account. Only that account can open it, and @bob too, through the copy kept for taking it back'); // s= present
+  await expect(claim.locator('#fields-note')).toContainText('@bob made it for one X account. Only that account can open it, and also the X account the sender chose for a copy to take it back'); // s= present
   await expect(claim.locator('#signin-btn')).toBeVisible(); // shown before the recipient signs in
   await expect(claim.locator('#session')).toBeHidden();
   expect(calls).toContain('/api/near/config'); // the attestor key, as the gate holds it
@@ -537,6 +763,7 @@ test('signed-in sender (A2): the link carries a sender proof, and the claim page
 test('the send page\'s sign-in cannot open cards on that browser, not even the sender\'s own reclaim copy (review A2)', async ({ page, baseURL }) => {
   const problems = guard(page, baseURL);
   await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await senderSignIn(page);
   await page.locator('#make').click();
   await waitMade(page);
@@ -565,6 +792,7 @@ test('the send page\'s sign-in cannot open cards on that browser, not even the s
 
 test('sender check uses the pinned attestor key: the relayer\'s config is only a cross-check (review A2)', async ({ browser, page, baseURL }) => {
   await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await senderSignIn(page);
   await page.locator('#make').click();
   await waitMade(page);
@@ -594,6 +822,7 @@ test('sender check uses the pinned attestor key: the relayer\'s config is only a
 
 test('sender proof tampered, moved to another card or removed: the claim page falls back to "the link says"', async ({ browser, page, baseURL }) => {
   await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await senderSignIn(page);
   await page.locator('#make').click();
   await waitMade(page);
@@ -1360,6 +1589,16 @@ test('Send by message: native share sheet gets the link; switching modes hides t
 // ---- plain card links on /c and claiming in the browser (packages/engine) ----
 
 /** A plain card link for 32 known bytes, built with @scure/base (independently of packages/card). */
+/**
+ * The address a gift link's key pays to, read by packages/card's WASM here in the test: a stand-in engine's new card must
+ * carry its real address, because the claim page checks it against the link before money moves (G2 review).
+ */
+function cardAddress(link) {
+  return cardWasm.parseLink(link).address;
+}
+const cardWasm = await import('../../packages/card/pkg/zcard.js');
+await cardWasm.default({ module_or_path: readFileSync(new URL('../../packages/card/pkg/zcard_bg.wasm', import.meta.url)) });
+
 function bearerFragment(network, byte = 7, amount = '0.25') {
   const key = bech32m.encode(HRP[network], bech32m.toWords(new Uint8Array(32).fill(byte)), 1000);
   return `v=1&key=${key}&height=3700000&amount=${amount}`;
@@ -1633,7 +1872,7 @@ test('send page, live tip slower than 5 s: "Making card…" shows while waiting,
 // ---- Pass it on: the new card's link is saved before money moves into it (stubbed claim engine) ----
 
 test('Pass it on: no money moves until the new link is copied, shared or ticked; the new card survives a closed tab', async ({ context, page, baseURL }) => {
-  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 12, '0.4999')}`, address: 'utest1stubnewcardaddress', amount: '0.4999' };
+  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 12, '0.4999')}`, address: cardAddress(`https://gift.zodl.com/#${bearerFragment('t', 12, '0.4999')}`), amount: '0.4999' };
   const TXID = 'ab'.repeat(32);
   // A stand-in for the claim engine's Web Worker: same messages, no chain. Every op is reported to /api/lightwalletd/stub/.
   const worker = `
@@ -1712,7 +1951,7 @@ test('Pass it on: no money moves until the new link is copied, shared or ticked;
 });
 
 test('Pass it on: the native share sheet also counts as saving the new link', async ({ context, page, baseURL }) => {
-  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 14, '0.1')}`, address: 'utest1stubsharedcard', amount: '0.1' };
+  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 14, '0.1')}`, address: cardAddress(`https://gift.zodl.com/#${bearerFragment('t', 14, '0.1')}`), amount: '0.1' };
   const worker = `
     self.onmessage = ({ data: m }) => {
       const reply = (o) => self.postMessage({ id: m.id, ...o });
@@ -1753,7 +1992,7 @@ test('Pass it on: the native share sheet also counts as saving the new link', as
 });
 
 test('Pass it on, then Send to my address: the unused new card is not shown as holding money, and a failed send does not point at it', async ({ context, page, baseURL }) => {
-  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 16, '0.4999')}`, address: 'utest1stubunusedcard', amount: '0.4999' };
+  const NEW = { link: `https://gift.zodl.com/#${bearerFragment('t', 16, '0.4999')}`, address: cardAddress(`https://gift.zodl.com/#${bearerFragment('t', 16, '0.4999')}`), amount: '0.4999' };
   const TXID = 'cd'.repeat(32);
   // Stand-in engine worker; a send to an address containing "fail" is refused by the network.
   const worker = `
@@ -1858,7 +2097,7 @@ const summary = (o = {}) => ({
 });
 const CLAIMED = summary({ balanceZats: 0, spendableZats: 0, spendableNotes: 0, notes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null,
   spentZats: 25_010_000, lastSpentHeight: TIP - 2, spentBy: [{ txid: 'ff'.repeat(32), height: TIP - 2 }] });
-const NEW_CARD = { link: `https://gift.zodl.com/#${bearerFragment('t', 3, '0.2499')}`, address: 'utest1newcardaddress', amount: '0.2499' };
+const NEW_CARD = { link: `https://gift.zodl.com/#${bearerFragment('t', 3, '0.2499')}`, address: cardAddress(`https://gift.zodl.com/#${bearerFragment('t', 3, '0.2499')}`), amount: '0.2499' };
 const TX_A = 'aa'.repeat(32);
 const TX_B = 'bb'.repeat(32);
 /** A sweep's events up to the broadcast, then `end` ({ error } or nothing for a result). */
@@ -2137,7 +2376,7 @@ test('two tabs on one card: a tab with no new card yet takes up the card the oth
   const b = await context.newPage();
   const problems = guard(b, baseURL);
   await claimConfig(b);
-  const OTHER = { ...NEW_CARD, link: `https://gift.zodl.com/#${bearerFragment('t', 4, '0.2499')}`, address: 'utest1othercard' };
+  const OTHER = { ...NEW_CARD, link: `https://gift.zodl.com/#${bearerFragment('t', 4, '0.2499')}`, address: cardAddress(`https://gift.zodl.com/#${bearerFragment('t', 4, '0.2499')}`) };
   await stubEngine(b, { scan: [{ result: summary() }], passOnCard: [{ result: OTHER }], sweep: [sweepAnswer(TX_B, { error: SPEND_CONFLICT })] });
   await openStubbedCard(b, 52);
   await expect(b.locator('#new-card')).toBeHidden();
@@ -2188,7 +2427,7 @@ test('two tabs on one card: Pass it on takes up the new card the other tab made 
 test('two tabs on one card: a card the other tab keeps while this tab is making its own is taken up after the mint, never overwritten (F10 review)', async ({ page, baseURL }) => {
   const problems = guard(page, baseURL);
   await claimConfig(page);
-  const OTHER = { ...NEW_CARD, link: `https://gift.zodl.com/#${bearerFragment('t', 5, '0.2499')}`, address: 'utest1othertab' };
+  const OTHER = { ...NEW_CARD, link: `https://gift.zodl.com/#${bearerFragment('t', 5, '0.2499')}`, address: cardAddress(`https://gift.zodl.com/#${bearerFragment('t', 5, '0.2499')}`) };
   await stubEngine(page, { scan: [{ result: summary() }], passOnCard: [{ result: NEW_CARD, delay: 1500 }] });
   await openStubbedCard(page, 57);
   await page.locator('#pass-start').click();
@@ -2205,6 +2444,34 @@ test('two tabs on one card: a card the other tab keeps while this tab is making 
   const kept = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('zecdrop-pass-on:')).map(([, v]) => JSON.parse(v)));
   expect(kept.map((k) => [k.link, k.moveStarted])).toEqual([[OTHER.link, true]]);
   expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'sweep')).toEqual([]);
+  expect(problems).toEqual([]);
+});
+
+test('Pass it on checks the new card\'s address against its key before money moves, as Keep does: an engine answer or a kept entry that pairs another address is refused (G2 review)', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await claimConfig(page);
+  const OTHER_ADDRESS = cardAddress(`https://gift.zodl.com/#${bearerFragment('t', 31, '0.2499')}`);
+  // The engine's new card: its link, but another card's address.
+  await stubEngine(page, { scan: [{ result: summary() }], passOnCard: [{ result: { ...NEW_CARD, address: OTHER_ADDRESS } }] });
+  await openStubbedCard(page, 58);
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#here-error')).toContainText('the new card does not match its key');
+  await expect(page.locator('#new-card')).toBeHidden();
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('zecdrop-pass-on:')))).toEqual([]);
+
+  // A kept entry (another tab, or anything else that writes this site's storage) pairing the link with another address:
+  // shown as kept, but the money never moves into it.
+  await page.evaluate(([link, address]) => {
+    const key = `zecdrop-pass-on:${document.getElementById('card-address').textContent.trim()}`;
+    localStorage.setItem(key, JSON.stringify({ link, address, amount: '0.2499', saved: true, moveStarted: false }));
+  }, [NEW_CARD.link, OTHER_ADDRESS]);
+  await page.reload();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#here-error')).toContainText('the new card does not match its key');
+  expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'sweep')).toEqual([]);
+  expect(await page.evaluate(() => Object.values(localStorage).filter((v) => v.includes('moveStarted":true')))).toEqual([]);
   expect(problems).toEqual([]);
 });
 
@@ -2394,6 +2661,7 @@ async function previewTags(request, url) {
 test('short link (A3/A4): the post carries /d/<id>; X\'s crawler sees "@bob … says 0.05"; the short link opens the same card', async ({ browser, page, baseURL, request }) => {
   const problems = guard(page, baseURL);
   await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await senderSignIn(page);
   await page.locator('#make').click();
   await waitMade(page);

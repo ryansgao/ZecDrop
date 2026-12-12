@@ -129,9 +129,10 @@ export function dropPreview(link, sender) {
   // "made", not "sent you": the crawler and anyone who sees the post read this title, not only the recipient.
   if (who) title = amount ? `${who} made a ZecDrop that says ${amount}` : `${who} made a ZecDrop`;
   else title = amount ? `A ZecDrop: the link says ${amount}` : 'A ZecDrop for one X account';
-  // A link with a reclaim copy (s) has a second reader: the account the sender sealed it to for themselves.
+  // A link with a reclaim copy (s) has a second reader: the account the sender chose for it. Nothing in the link proves
+  // that account is the sender's own (a sender proof binds the copy's bytes, not whose it is), so it is not said (G2).
   const readers = link.s !== undefined
-    ? "Only the X account it was sealed to, and the sender's own account (to take it back), can open it"
+    ? 'Only the X account it was sealed to, and the X account the sender chose for a copy to take it back, can open it'
     : 'Only the X account it was sealed to can open it';
   const description = (who
     ? `${who} (X account #${sender.xId}) was signed in with X when making this link. `
@@ -149,6 +150,8 @@ export const DROP_PAGE_HEADERS = Object.freeze({
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'cache-control': 'no-store',
+  // HSTS (G2 review), as the pages' _headers: a browser that saw the site over https never loads it over plain http.
+  'strict-transport-security': 'max-age=63072000',
 });
 
 /** The page at /d/<id>: preview tags for X (Twitterbot reads the HTML it is sent), then a same-site refresh to /c. */

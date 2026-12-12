@@ -79,6 +79,8 @@ export function linkMeta(x: { network: Network; height: number; amount?: string;
   return parts.join('&');
 }
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 function checkOrigin(origin: string): string {
   let u: URL;
   try {
@@ -88,6 +90,10 @@ function checkOrigin(origin: string): string {
   }
   if (u.origin !== origin || (u.protocol !== 'https:' && u.protocol !== 'http:'))
     throw new SealError('bad-link', `origin must be a bare http(s) origin like https://host, got ${JSON.stringify(origin)}`);
+  // Plain http only for a dev server on this machine: a link to an http page can be rewritten by anyone on the network
+  // path, who then reads the card from the fragment (G2 review).
+  if (u.protocol === 'http:' && !LOCAL_HOSTS.has(u.hostname))
+    throw new SealError('bad-link', `origin must be https (plain http only for localhost), got ${JSON.stringify(origin)}`);
   return u.origin;
 }
 

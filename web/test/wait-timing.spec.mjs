@@ -24,6 +24,7 @@ for (let run = 0; run < RUNS; run++) {
     test.setTimeout(120_000);
     await page.goto('/s#to=1234&a=0.05&from=5678');
     await expect(page.locator('#height')).not.toHaveValue('');
+    await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
     await page.locator('#from-confirm').check();
     await page.locator('#make').click();
     await page.locator('#result[data-ready="1"]').waitFor({ timeout: 30_000 });

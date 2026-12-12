@@ -15,6 +15,7 @@ import {
   keepDaysOf, normHandle, normXId, parseSendFragment, postFirstText, reclaimNeedsConfirm, replyText, sendModeFor, shortLinkNote, sendSignInErrorText, sendSignInReturn, senderScopeText, shownHandle, toHex,
   FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
+import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from './util.js'; // G2, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
@@ -37,7 +38,11 @@ if (signInReturn) {
   } catch {
     restored = null;
   }
-  sessionStorage.removeItem(SEND_STASH);
+  try {
+    sessionStorage.removeItem(SEND_STASH);
+  } catch {
+    // storage blocked: nothing was stashed either (the sign-in tap says so before leaving)
+  }
   const hash = typeof restored?.hash === 'string' && !sendSignInReturn(restored.hash) ? restored.hash : '';
   history.replaceState(null, '', `/s${hash}`);
 }
@@ -64,8 +69,9 @@ $('mode-x').addEventListener('change', applyMode);
 $('mode-bearer').addEventListener('change', applyMode);
 
 // Bot send link: #to=<recipient id>&a=<amount>&from=<sender id> (FORMAT-v1 §6). The page shows each value and lets
-// the user correct it; nothing is acted on until "Make card" is tapped. from= is never trusted silently: anyone can
-// write a send link, so a reclaim account taken from it needs an explicit tick (see reclaimNeedsConfirm).
+// the user correct it; nothing is acted on until "Make card" is tapped. Neither to= nor from= is trusted silently:
+// anyone can write a send link, so a recipient or a reclaim account taken from it needs an explicit tick
+// (recipientNeedsConfirm, reclaimNeedsConfirm).
 const frag = parseSendFragment(location.hash);
 if (frag.to) $('to').value = frag.to;
 if (frag.amount) $('amount').value = frag.amount;
@@ -194,7 +200,23 @@ async function lookup() {
   state.recipientLookupDown = !!u?.error;
   setText('to-info', u?.error ? LOOKUP_DOWN : u ? describe(u) : unknownText());
   show('to-info', true);
+  toConfirmRow();
 }
+/** The recipient came from the link: a tap to see the account on X, and the tick that says it is the person meant. */
+function toConfirmRow() {
+  const need = !!state.recipient && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to });
+  if (need) {
+    $('to-profile').href = xProfileLink(state.recipient.id); // same tab, only on the sender's tap
+    setText('to-profile', `See ${accountName(state.recipient)} on X`);
+    show('to-handle-hint', !!(config.lookup || config.devResolver));
+  }
+  show('to-confirm-row', need);
+}
+$('to').addEventListener('input', () => {
+  $('to-confirm').checked = false; // a tick belongs to the value it was given for
+  state.recipient = null;
+  show('to-confirm-row', false);
+});
 $('to').addEventListener('change', lookup);
 if ($('to').value) lookup();
 
@@ -289,7 +311,13 @@ $('sender-signin-btn').addEventListener('click', () => {
   // Real X sign-in through the attestor, session only (no card yet). Runs only inside this tap.
   const stash = { hash: location.hash, mode: mode(), fromTyped };
   for (const k of STASHED_FIELDS) stash[k] = $(k).value;
-  sessionStorage.setItem(SEND_STASH, JSON.stringify(stash));
+  try {
+    sessionStorage.setItem(SEND_STASH, JSON.stringify(stash));
+  } catch {
+    // storage blocked (it can throw on any use): the sign-in's cookie is refused too, so stay on the page and say so
+    setText('sender-error', STORAGE_BLOCKED_TEXT);
+    return show('sender-error', true);
+  }
   location.assign(`/api/attestor/oauth/start?${new URLSearchParams({ return_to: `${location.origin}/s`, signin: '1' })}`);
 });
 
@@ -357,6 +385,8 @@ async function newCard({ network, height, amount }) {
 
 /** "Send by message": the card itself is the message. No X, no key service, no sign-in. */
 async function makeBearer() {
+  const insecure = insecurePageText(location);
+  if (insecure) return fail(insecure);
   const f = commonFields();
   if (!f) return;
   const card = await newCard(f);
@@ -444,15 +474,22 @@ async function shortLink(sealed) {
     };
     return await Promise.race([made(), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), SHORT_WAIT_MS))]);
   } catch (e) {
-    return { error: e?.body?.error || e?.message || 'error' };
+    return { error: siteFailCode(e) };
   }
 }
 
 /** "Post to @handle": seal to the recipient's X id (and the sender's, for reclaim), post the sealed link. */
 async function makeSealed() {
+  const insecure = insecurePageText(location);
+  if (insecure) return fail(insecure);
   if (!state.recipient) await lookup();
   const rec = state.recipient;
   if (!rec) return fail(state.recipientLookupDown ? LOOKUP_DOWN : 'Enter who gets it: a numeric X id.');
+  if (recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
+    toConfirmRow();
+    return fail(`Who gets it: the link you opened chose ${accountName(rec)}, and anyone can write such a link. ` +
+      'Tap "See … on X" to check who it is, then tick "This is the person I mean". Otherwise change it.');
+  }
   const f = commonFields();
   if (!f) return;
   const { amount, network, height } = f;

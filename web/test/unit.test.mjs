@@ -17,6 +17,7 @@ import {
 } from '../js/util.js';
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
+import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from '../js/util.js';
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
   assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
@@ -98,6 +99,9 @@ test('static build has every page asset, the CSP and the routes', async () => {
   assert.match(readFileSync(`${web}dist/js/dev-flag.js`, 'utf8'), /^export const DEV_SERVER = false;$/m); // no override in a deploy
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /script-src 'self' 'wasm-unsafe-eval'/);
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /Cache-Control: no-transform/);
+  // G2 review: HSTS on every path (two years), and the week-0 phone probe is not shipped on the site's origin.
+  assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /^\/\*\n(  .+\n)*  Strict-Transport-Security: max-age=63072000\n/);
+  assert.ok(!existsSync(`${web}dist/probe`), 'dist/probe is not built');
   assert.match(readFileSync(`${web}dist/_redirects`, 'utf8'), /^\/s \/send\.html 200\n\/c \/claim\.html 200\n\/k \/kept\.html 200\n$/);
 });
 
@@ -1088,10 +1092,12 @@ test('sender display: handles lowercased; the note says what an edit does for th
   for (const n of [v1, v2]) {
     assert.match(n, /@eionmusk made it for one X account, and only that account can open it: a checked sender does not mean the card was meant for you/);
   }
-  // With a reclaim copy (s=) the sender's own account can open it too: "only that account" would be untrue (F9).
+  // With a reclaim copy (s=) a second account can open it too: "only that account" would be untrue (F9). Which account
+  // is not bound by the proof (it covers the copy's bytes, not whose it is), so it is not named as the sender's (G2).
   const reclaim = senderCheckedNote(who, 2, true);
   assert.doesNotMatch(reclaim, /only that account can open it/);
-  assert.match(reclaim, /@eionmusk made it for one X account\. Only that account can open it, and @eionmusk too, through the copy kept for taking it back: a checked sender does not mean the card was meant for you/);
+  assert.doesNotMatch(reclaim, /@eionmusk too/);
+  assert.match(reclaim, /@eionmusk made it for one X account\. Only that account can open it, and also the X account the sender chose for a copy to take it back: a checked sender does not mean the card was meant for you/);
 });
 
 test('send page: a failed X sign-in in plain words with a next step, never a raw code; the way on without signing in', () => {
@@ -1341,4 +1347,46 @@ test('kept cards: words for keeping, a failed keep (nothing moved), the list row
   // A failure before the site held the kept card: only the reason (nothing about a kept card that does not exist).
   assert.equal(sweepFailureText({ message: 'x', kind: 'keep', refusal: keepErrorText('store_full') }).text, keepErrorText('store_full'));
   assert.match(sweepFailureText({ message: 'x', kind: 'keep', kept: true, refusal: 'Wait for confirmations.' }).text, /stays listed .* the next try moves the money into it\.$/);
+});
+
+test('G2: a send link\'s recipient needs the "this is the person I mean" tick while the field holds the link\'s id', () => {
+  assert.equal(recipientNeedsConfirm({ toValue: '1234', linkTo: '1234' }), true);
+  assert.equal(recipientNeedsConfirm({ toValue: ' 1234 ', linkTo: '1234' }), true); // the same id, spaces aside
+  assert.equal(recipientNeedsConfirm({ toValue: '4242', linkTo: '1234' }), false); // typed by the sender
+  assert.equal(recipientNeedsConfirm({ toValue: '@bob', linkTo: '1234' }), false); // a handle the sender typed
+  assert.equal(recipientNeedsConfirm({ toValue: '1234', linkTo: null }), false); // no send link
+  assert.equal(recipientNeedsConfirm({ toValue: '', linkTo: '1234' }), false);
+  assert.equal(xProfileLink('1234'), 'https://x.com/i/user/1234');
+  assert.equal(xProfileLink('12a'), null);
+  // The post names the recipient when the handle is known, and nobody otherwise.
+  assert.match(replyText('bob', 'https://z.example/d/x'), /^@bob I sent you/);
+  assert.doesNotMatch(replyText(null, 'https://z.example/d/x'), /@/);
+});
+
+test('G2: cards are made or passed on only over https (or plain http on this machine)', () => {
+  for (const loc of [
+    { protocol: 'https:', hostname: 'zecdrop.ships.sh' },
+    { protocol: 'http:', hostname: '127.0.0.1' },
+    { protocol: 'http:', hostname: 'localhost' },
+    { protocol: 'http:', hostname: '[::1]' },
+  ]) assert.equal(insecurePageText(loc), null, JSON.stringify(loc));
+  for (const loc of [{ protocol: 'http:', hostname: 'zecdrop.ships.sh' }, { protocol: 'http:', hostname: '192.168.1.5' }, { protocol: 'file:', hostname: '' }]) {
+    const t = insecurePageText(loc);
+    assert.match(t, /^This page was opened over plain http:\/\/, which anyone on the network can change, so it does not make or pass on cards here\. Open the same address with https:\/\/ at the start instead/);
+  }
+  assert.match(STORAGE_BLOCKED_TEXT, /^This browser blocks storage for this site, which X sign-in needs: allow site data for this site, or use another browser\.$/);
+});
+
+test('d5fa602 review: an answer with a code the page has no words for is an answer, not "did not answer"', () => {
+  const err = (status, body = {}) => Object.assign(new Error('x'), status === undefined ? {} : { status, body });
+  assert.equal(siteFailCode(err(503)), 'HTTP 503');
+  assert.equal(siteFailCode(err(403, { error: 'cross_site' })), 'HTTP 403'); // a code with no words: still an answer
+  assert.equal(siteFailCode(err(429, { error: 'keep_rate_limited' })), 'keep_rate_limited');
+  assert.equal(siteFailCode(err(429, { error: 'drop_rate_limited' })), 'drop_rate_limited');
+  assert.equal(siteFailCode(err(400, { error: '__proto__' })), 'HTTP 400');
+  assert.equal(siteFailCode(err(undefined)), 'unreachable'); // fetch failed: nothing answered
+  assert.equal(siteFailCode(new Error('timeout')), 'unreachable');
+  assert.match(keepErrorText(siteFailCode(err(403, { error: 'cross_site' }))), /the site answered with an error \(HTTP 403\)/);
+  assert.match(shortLinkFailText(siteFailCode(err(500, { error: 'internal' }))), /\(the site answered with an error \(HTTP 500\); try again in a minute\)/);
+  assert.match(shortLinkFailText(siteFailCode(new TypeError('Failed to fetch'))), /\(the site did not answer\)/);
 });

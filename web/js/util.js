@@ -104,6 +104,38 @@ export function reclaimNeedsConfirm({ reclaimId, linkFrom, signedIn }) {
   return !!linkFrom && reclaimId === linkFrom;
 }
 
+/**
+ * Whether the recipient needs an explicit "this is the person I mean" tick before the card is made (G2 review): a send
+ * link's to= (FORMAT-v1 §6) can be written by anyone, and in production a numeric id is shown with no handle, so the
+ * sender must look at the account first. Needed while the field still holds the link's id; a @handle the sender typed
+ * (resolved to an account) or another id the sender typed is their own choice. `toValue` is the field as it stands.
+ */
+export function recipientNeedsConfirm({ toValue, linkTo }) {
+  return !!linkTo && normXId(toValue) === linkTo;
+}
+
+/** The account's X profile by its number (no handle needed, and it follows renames): opened only by a user tap. */
+export function xProfileLink(id) {
+  const n = normXId(id);
+  return n ? `https://x.com/i/user/${n}` : null;
+}
+
+/**
+ * Null when this page may make or share a card, else why not (G2 review): only over https (or a local dev server on
+ * this machine). Over plain http anyone on the network path can rewrite the page, and every link the page makes would
+ * start with http:// too.
+ */
+export function insecurePageText(loc) {
+  if (loc.protocol === 'https:') return null;
+  if (loc.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(loc.hostname)) return null;
+  return 'This page was opened over plain http://, which anyone on the network can change, so it does not make or pass ' +
+    'on cards here. Open the same address with https:// at the start instead, then try again.';
+}
+
+/** Said where the browser refuses this site's storage (it can throw on any use): X sign-in needs it. */
+export const STORAGE_BLOCKED_TEXT = 'This browser blocks storage for this site, which X sign-in needs: allow site data ' +
+  'for this site, or use another browser.';
+
 /** Claim page: the sealed link's from= is advisory (outside the envelope), so it is shown as the link's claim only. */
 export function fromClaimText(from) {
   if (!from) return 'not given';
@@ -141,9 +173,11 @@ export function senderCheckedNote(who, version, hasReclaim = false) {
   const edited = version === 2
     ? 'A link changed after it was made does not open, and its sender no longer shows as checked. '
     : 'A link changed after it was made no longer shows its sender as checked. ';
-  // A link with a reclaim copy (s=) is also sealed to the sender's own account.
+  // A link with a reclaim copy (s=) is also sealed to the account the sender chose for it. The proof binds that copy's
+  // bytes, not whose it is, so the page does not say it is @h's (G2 review).
   const who2 = hasReclaim
-    ? `@${h} made it for one X account. Only that account can open it, and @${h} too, through the copy kept for taking it back`
+    ? `@${h} made it for one X account. Only that account can open it, and also the X account the sender chose for a ` +
+      'copy to take it back'
     : `@${h} made it for one X account, and only that account can open it`;
   return `Whoever made this link was signed in with X as @${h} (X account #${who.xId}); X confirmed that ` +
     `handle on ${dayText(who.iat)}. Handles can change; the account number does not. Anyone can state any amount in a ` +
@@ -1119,6 +1153,17 @@ function failWhy(table, code) {
   if (Object.hasOwn(table, code)) return table[code];
   const m = /^HTTP (\d{3})$/.exec(String(code));
   return m ? `the site answered with an error (HTTP ${m[1]}); try again in a minute` : 'the site did not answer';
+}
+
+/**
+ * The failure code to word for a postJSON error `e` (common.js): the site's own code when the page has words for it,
+ * 'HTTP <status>' for any other answer (an error code the page does not know is still an answer), and 'unreachable'
+ * when nothing answered (no status: the request failed, or timed out).
+ */
+export function siteFailCode(e) {
+  if (!Number.isSafeInteger(e?.status)) return 'unreachable';
+  const code = e.body?.error;
+  return typeof code === 'string' && (Object.hasOwn(SHORT_FAILS, code) || Object.hasOwn(KEEP_FAILS, code)) ? code : `HTTP ${e.status}`;
 }
 
 const SHORT_FAILS = {

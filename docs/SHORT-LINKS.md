@@ -85,8 +85,10 @@ unchanged). A refresh within the same site is not a jump to another app, and not
 | no amount in the link | `@bob made a ZecDrop` / `A ZecDrop for one X account` | as above |
 
 Both end: "Only the X account it was sealed to can open it; the amount is read from the Zcash network when it opens."
-With a reclaim copy (`s`) in the link, the sender's own account can open it too, so that sentence reads "Only the X
-account it was sealed to, and the sender's own account (to take it back), can open it; …".
+With a reclaim copy (`s`) in the link, a second account can open it too, so that sentence reads "Only the X account it
+was sealed to, and the X account the sender chose for a copy to take it back, can open it; …". ~~"…and the sender's own
+account (to take it back)…"~~ (G2 review: nothing in the link binds whose the reclaim copy is; a sender proof covers the
+copy's bytes, not the id it is sealed to, so the page and the preview name it as the account the sender chose).
 
 - **Sender:** named only when the sender proof (FORMAT §2.1) verifies on the server, with the attestor's own key and
   mode, for a testnet link, which is the claim page's own rule (it pins the same key). Without that, no sender at all:

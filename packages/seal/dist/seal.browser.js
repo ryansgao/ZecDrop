@@ -5851,6 +5851,7 @@ function linkMeta(x) {
   if (x.from !== void 0) parts.push(`from=${x.from}`);
   return parts.join("&");
 }
+var LOCAL_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 function checkOrigin(origin) {
   let u;
   try {
@@ -5860,6 +5861,8 @@ function checkOrigin(origin) {
   }
   if (u.origin !== origin || u.protocol !== "https:" && u.protocol !== "http:")
     throw new SealError("bad-link", `origin must be a bare http(s) origin like https://host, got ${JSON.stringify(origin)}`);
+  if (u.protocol === "http:" && !LOCAL_HOSTS.has(u.hostname))
+    throw new SealError("bad-link", `origin must be https (plain http only for localhost), got ${JSON.stringify(origin)}`);
   return u.origin;
 }
 function checkFields(x) {

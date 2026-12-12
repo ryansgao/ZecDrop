@@ -24,6 +24,7 @@ import {
 import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
 import { isKeptCard, keepErrorText, keepId, keptText } from './util.js'; // BACKLOG D4, own line for the same reason
+import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -69,8 +70,14 @@ let oauthError = null;
 let restored = false; // a sign-in that came back in another tab: the card is shown again from CARD_KEPT
 const returned = oauthReturn(location.hash);
 if (returned) {
-  const pending = sessionStorage.getItem(STASH);
-  sessionStorage.removeItem(STASH);
+  let pending = null;
+  let storageBlocked = false; // a browser that blocks site storage throws on any use of it
+  try {
+    pending = sessionStorage.getItem(STASH);
+    sessionStorage.removeItem(STASH);
+  } catch {
+    storageBlocked = true;
+  }
   const kept = takeKeptCard(); // read once on every return, then gone
   let stash = null;
   try {
@@ -87,6 +94,10 @@ if (returned) {
     // "Open the card as …" (one tap, no second trip to X).
     restored = true;
     if (returned.kind === 'error') oauthError = oauthErrorText(returned.error);
+  } else if (!stash && storageBlocked) {
+    // Nothing could have been stashed (the sign-in button says so before leaving): say why, not that a tab lost it.
+    setText('bad-link', `You came back from X sign-in, but the card is not here. ${STORAGE_BLOCKED_TEXT} Then open the card link again.`);
+    show('bad-link', true);
   } else if (!stash && returned.kind === 'error') {
     // Not necessarily a card: an expired send-page sign-in also comes back here (the attestor no longer knows where
     // it started), so say what went wrong and both ways back, without claiming a card was in this tab.
@@ -611,6 +622,12 @@ function onEngineProgress(p) {
 
 async function claimHere(kind, to) {
   if (here.busy || here.done) return;
+  // Pass it on and Keep make a card and hand out a link built from this page's address: never over plain http (G2).
+  const insecure = kind !== 'send' ? insecurePageText(location) : null;
+  if (insecure) {
+    setText('here-error', insecure);
+    return show('here-error', true);
+  }
   const clickedAt = Date.now();
   here.busy = true;
   here.kind = kind;
@@ -666,14 +683,19 @@ async function claimHere(kind, to) {
       if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee);
       if (!here.newCard) {
         const minted = await here.engine.call('passOnCard', {});
+        const matches = await newCardMatches(minted); // its address is the one its key pays to (G2), before it is kept
         // Read again after the mint: another tab may have kept its card meanwhile (this tab ignores storage events while
         // busy). Its entry may be the only copy of a card money is moving into, so it is taken up, never overwritten.
         if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee);
+        if (!here.newCard && !matches) throw new Error('the new card does not match its key');
         here.newCard ??= minted;
       }
       keepPassOn(here.newCard);
       showNewCard(here.newCard);
       if (!$('new-saved').checked) return passOnShown(holds, moving, fee);
+      // The money goes to the address of the key in the saved link, checked here rather than taken from the engine's
+      // word or from this browser's storage (another tab, or any page of this site, can write it), as Keep does (G2).
+      if (!(await newCardMatches(here.newCard))) throw new Error('the new card does not match its key');
       to = here.newCard.address;
       // Recorded before the broadcast, so a closed tab or a later failure knows the money may be in the new card.
       here.moveStarted = true;
@@ -748,6 +770,15 @@ async function claimHere(kind, to) {
     if (here.newCard && !$('new-card').hidden) passOnGate();
   } finally {
     here.busy = false;
+  }
+}
+
+/** Whether a new card's address is the one its link's key pays to (the card module reads the link here). */
+async function newCardMatches(card) {
+  try {
+    return (await (await cardModule()).parseLink(card.link)).address === card.address;
+  } catch {
+    return false;
   }
 }
 
@@ -1264,7 +1295,13 @@ async function startOAuth() {
   }
   const app = newAppKey(kn);
   const salts = envelopes().map(({ env }) => toHex(envelopeSalt(env)));
-  sessionStorage.setItem(STASH, JSON.stringify({ frag: state.frag, ...app.stash() }));
+  try {
+    sessionStorage.setItem(STASH, JSON.stringify({ frag: state.frag, ...app.stash() }));
+  } catch {
+    // storage blocked: the sign-in could not come back to this card (and its cookie is refused too), so stay here
+    app.wipe();
+    return showClaimError(STORAGE_BLOCKED_TEXT);
+  }
   try {
     localStorage.setItem(CARD_KEPT, JSON.stringify({ frag: state.frag, t: Date.now() }));
   } catch {
@@ -1535,7 +1572,7 @@ async function makeKeptCard() {
   try {
     s = await postJSON('/api/attestor/session', {});
   } catch (e) {
-    throw fail(e.body?.error || (e.status ? `HTTP ${e.status}` : 'unreachable')); // a known code, an error answer, or none
+    throw fail(siteFailCode(e)); // a code the page has words for, any other answer, or none
   }
   if (!s?.signed_in || !normXId(s.x_id)) throw fail('no_session');
   if (s.sender_only) throw fail('sender_only_session');
@@ -1569,7 +1606,7 @@ async function makeKeptCard() {
   try {
     j = await postJSON('/api/attestor/keeps', { link: kept.frag });
   } catch (e) {
-    throw fail(e.body?.error || (e.status ? `HTTP ${e.status}` : 'unreachable')); // a known code, an error answer, or none
+    throw fail(siteFailCode(e)); // a code the page has words for, any other answer, or none
   }
   if (normXId(j.x_id) !== xId || j.id !== (await keepId(kept.frag))) throw fail('mismatch');
   kept = { frag: kept.frag, address: kept.address, xId, stored: true };

@@ -27,6 +27,10 @@
       <label for="to">Who gets it: numeric X id<span id="handle-ok"> or @handle</span></label>
       <input id="to" inputmode="text" autocomplete="off" spellcheck="false" placeholder="1234">
       <div id="to-info" class="info" hidden></div>
+      <div id="to-confirm-row" hidden>
+        <p class="small">The link you opened chose who gets it, and anyone can write such a link. Check this account is the person you mean: <a id="to-profile" rel="noopener noreferrer"></a><span id="to-handle-hint" hidden> (or type their @handle instead)</span>.</p>
+        <label class="check"><input type="checkbox" id="to-confirm"><span>This is the person I mean.</span></label>
+      </div>
 
       <div id="sender-signin" hidden>
         <p class="small"><b>Recommended: sign in with X.</b> The claim page then shows "@you — checked with X" before the recipient signs in, so your link does not look like a stranger's. Optional: without it, the claim page shows your name only as "the link says".</p>

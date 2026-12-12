@@ -85,6 +85,14 @@ test('rejects malformed links', () => {
   assert.throws(() => buildSealedLink({ origin: 'https://zcard.example/path', network: 't', height: 1, recipient: envR.bytes }), isCode('bad-link'));
 });
 
+test('a sealed link is built only for an https origin, or plain http on this machine (G2 review)', () => {
+  const mk = (origin: string) => buildSealedLink({ origin, network: 't', height: 1, recipient: envR.bytes });
+  for (const o of ['http://zcard.example', 'http://zecdrop.ships.sh', 'http://10.0.0.5:8790', 'ftp://zcard.example'])
+    assert.throws(() => mk(o), isCode('bad-link'), o);
+  for (const o of ['https://zcard.example', 'http://localhost:8790', 'http://127.0.0.1:18790', 'http://[::1]:8790'])
+    assert.ok(mk(o).startsWith(`${o}/c#v=1&`), o);
+});
+
 test('property: parse(build(x)) == x over random fields', () => {
   fc.assert(
     fc.property(

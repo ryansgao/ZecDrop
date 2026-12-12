@@ -29,6 +29,7 @@ function guard(page, origin) {
 async function makeCard(page, { to = '1234', from = '5678' } = {}) {
   await page.goto(`/s#to=${to}&a=0.05&from=${from}`);
   await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await page.locator('#from-confirm').check();
   await page.locator('#make').click();
   await page.locator('#result[data-ready="1"]:visible, #form-error:visible').first().waitFor({ timeout: 30_000 });

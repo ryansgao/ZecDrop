@@ -193,6 +193,7 @@ test('Post to @handle: the same request and watch under the sealed result; a fai
     scan({ spentZats: 5_010_000, lastSpentHeight: TIP - 1, spentBy: [{ txid: 'ff'.repeat(32), height: TIP - 1 }] }),
   ]);
   await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await page.locator('#make').click();
   await page.locator('#result[data-ready="1"]:visible, #form-error:visible').first().waitFor({ timeout: 30_000 });
   const address = (await page.locator('#address').textContent()).trim();
@@ -284,6 +285,7 @@ test('a card already claimed under the sealed result: nothing more to send, no C
   await chainConfig(page);
   await stubScans(page, [scan({ spentZats: 5_010_000, lastSpentHeight: TIP - 1, spentBy: [{ txid: 'ff'.repeat(32), height: TIP - 1 }] })]);
   await page.goto('/s#to=1234&a=0.05');
+  await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await page.locator('#make').click();
   await page.locator('#result[data-ready="1"]:visible, #form-error:visible').first().waitFor({ timeout: 30_000 });
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'claimed');

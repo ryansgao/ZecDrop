@@ -105,6 +105,7 @@ test('POST /drops stores the public fields under the content id; the same link a
   assert.equal(page.status, 200);
   assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.match(page.headers.get('content-security-policy'), /^default-src 'none';/);
+  assert.equal(page.headers.get('strict-transport-security'), 'max-age=63072000'); // G2: https only, two years
   const html = await page.text();
   assert.doesNotMatch(html, /<script/i);
   assert.equal(meta(html, 'twitter:card'), 'summary');
@@ -234,10 +235,12 @@ test('review fixes: keep_days follows the store, the reclaim reader is named, a 
   const { id, keep_days } = await r.json();
   assert.equal(keep_days, 30);
 
-  // The reclaim copy (s) is a second reader: the preview says so; without it, only the recipient.
+  // The reclaim copy (s) is a second reader: the preview says so; without it, only the recipient. It names the account
+  // the sender chose, never "the sender's own": nothing in the link binds whose that copy is (G2 review).
   const html = await (await fetch(`${s.base}/d/${id}`)).text();
   assert.equal(meta(html, 'og:description'),
-    'The sender is not checked. Only the X account it was sealed to, and the sender\'s own account (to take it back), can open it; the amount is read from the Zcash network when it opens.');
+    'The sender is not checked. Only the X account it was sealed to, and the X account the sender chose for a copy to take it back, can open it; the amount is read from the Zcash network when it opens.');
+  assert.doesNotMatch(dropPreview({ n: 't', s: 'x' }, { xId: '5678', handle: 'bob' }).description, /sender's own|@bob too/);
   assert.match(dropPreview({ n: 't' }, null).description, /Only the X account it was sealed to can open it;/);
 
   // Two visitors (as the proxy reports them) land in two write buckets, and the log tells them apart without the address.
@@ -257,6 +260,7 @@ test('review fixes: keep_days follows the store, the reclaim reader is named, a 
   assert.equal(last.status, 429);
   assert.equal(last.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.match(last.headers.get('content-security-policy'), /^default-src 'none';/);
+  assert.equal(last.headers.get('strict-transport-security'), 'max-age=63072000');
   assert.equal(last.headers.get('retry-after'), '60');
   const busy = await last.text();
   assert.match(busy, /too many requests/i);
@@ -480,4 +484,12 @@ test('packages/seal interop: a link from buildSealedLink is stored as written, a
   const html = await (await fetch(`${s.base}/d/${id}`)).text();
   assert.equal(meta(html, 'og:title'), '@alice made a ZecDrop that says 0.05 testnet ZEC');
   assert.ok(html.includes(`url=/c#${fragment.replace(/&/g, '&amp;')}`));
+});
+
+test('the API host adds HSTS to every answer it gives, /d and /api alike (G2 review: deploy/envoy.yaml)', () => {
+  const yaml = readFileSync(new URL('../../../deploy/envoy.yaml', import.meta.url), 'utf8');
+  // The route_config-level list (before virtual_hosts) applies to every route, direct answers included.
+  const top = /route_config:[\s\S]*?response_headers_to_add:([\s\S]*?)virtual_hosts:/.exec(yaml);
+  assert.ok(top, 'route_config has its own response_headers_to_add');
+  assert.match(top[1], /key: strict-transport-security, value: "max-age=63072000"/);
 });
