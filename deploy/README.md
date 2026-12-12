@@ -317,6 +317,8 @@ on `/s` from two different networks (e.g. home Wi-Fi and a phone on mobile data)
 one short-link write bucket (and one `/d` read bucket): key the limits on a header the forwarder sets from the visitor's
 `cf-connecting-ip` instead (`docs/SHORT-LINKS.md`, Growth bound). The same check tells whether the pending-sign-in
 bound (100 per address) is per visitor or, if the forward collapses addresses, 100 for the whole site.
+Run 2026-12-12 12:54Z on the live site: two new short links from two networks logged `ip_tag` 4014fb07 and d9258703
+(both hosts resolved the site to Cloudflare), so the forward delivers each visitor's own address.
 
 ~~Envoy passes `cf-connecting-ip` and the `X-Forwarded-For` it sets to the public light-wallet server too, so that server
 can see visitors' addresses.~~ Fixed by G2: the light-wallet routes pass on only the headers gRPC needs (pseudo-headers,
