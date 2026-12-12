@@ -10,7 +10,9 @@ sign-ins; the X lookup cap reserved before each call; https only with HSTS; a se
 `devCardCli` dev-only; the gate's `new` is `#[private]` in code only, the live gate is not redeployed) and the G3 docs.
 The deploy rotated the session key (v2), so every earlier 30-day session ended once. Checked live after the deploy:
 http answers 301 to https, HSTS on every response, favicon 200, `/probe/` 404, a chain read with a cookie set carries
-none, no console error on /send, / and /kept, the daily check green 3 times.
+none, no console error on /send, / and /kept. The daily check failed twice right after the deploy (its live scripts did not
+tick the new recipient check) and was green at 12:51Z once they did (`8ce7a98`); two runs after that hit the relayer's
+6-opens-an-hour limit for the check's identity, as designed.
 
 Open: the G2 follow-ups G2-F (d)-(i) (minor); the four before-mainnet items (BACKLOG, Deferred by rule); C4 (deferred,
 reason in BACKLOG); the owner's final review (A2 checked sender, B1 consent screen, B2 one-tap second card, B3 consent
