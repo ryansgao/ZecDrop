@@ -14,8 +14,9 @@ abandoned pre-NU8 branch: on the NU8 chain the 12-11 sends (`21ec533e…`, `da3a
 `zcash-devtool-nu8/` (12 min 41 s, same `docker run` as `build.sh` with target volume `passnote-funder-target-nu8`). The
 wallet was copied to `wallet.bak-20261212-pre-nu8/` first (the new binary may migrate the wallet database); its first
 `sync` found the split itself ("Chain reorg detected at 4726157", rewinding 10 blocks at a time to 4,725,659) and
-ended at balance 0.989 TAZ, all Ironwood. Sends from it pay ZIP 2009 fees (2,000 zats for 2 actions). Use it in every
-command below in place of `zcash-devtool.bin` (`./zdt` still runs the old one):
+ended at balance 0.989 TAZ, all Ironwood. Sends from it pay ZIP 2009 fees (2,000 zats for 2 actions). Since 2026-12-12
+`zcash-devtool.bin` is a link to it (so `./zdt` and the commands further down use it); the old NU7 build is kept as
+`zcash-devtool-nu7.bin` and must not be used for sends (they would be built for the abandoned branch):
 
 ```bash
 ./zcash-devtool-nu8.bin wallet -w wallet sync

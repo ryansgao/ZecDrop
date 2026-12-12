@@ -28,8 +28,10 @@ export function normXId(v) {
   return s;
 }
 
-/** Smallest card face value, in ZEC. At or below 5,000 zats a card arrives as dust: the claimant's wallet counts it
- *  as uneconomic and shows 0 (regtest finding, tests/regtest README). */
+/** Smallest card face value, in ZEC. Found on regtest before ZIP 2009 (tests/regtest README): at or below 5,000 zats
+ *  the claimant's wallet counted a note as uneconomic and showed 0. Under ZIP 2009 (testnet since 4,465,026) wallets
+ *  use a 1,000-zat marginal fee, so the 5,000-zat floor is now a margin, kept so a card is worth claiming in any
+ *  wallet. */
 export const MIN_CARD_ZEC = '0.0001';
 export function aboveDust(amount) {
   const [w, f = ''] = String(amount).split('.');

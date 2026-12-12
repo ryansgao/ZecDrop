@@ -330,7 +330,7 @@ function fail(msg) {
 function commonFields() {
   const amount = normAmount($('amount').value);
   if (!amount) return fail('Enter an amount in ZEC, at most 8 decimals.');
-  if (!aboveDust(amount)) return fail('Amounts of 0.00005 ZEC or less arrive as dust and show as 0 in the recipient\'s wallet. Send at least 0.0001 ZEC.');
+  if (!aboveDust(amount)) return fail('Amounts of 0.00005 ZEC or less can show as 0 in some wallets, so the smallest card is 0.0001 ZEC.');
   const heightStr = $('height').value.trim();
   if (!/^(0|[1-9][0-9]{0,9})$/.test(heightStr)) return fail('Enter the birthday height (a block number).');
   return { amount, network: $('network').value, height: Number(heightStr) };
