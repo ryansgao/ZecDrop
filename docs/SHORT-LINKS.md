@@ -135,7 +135,7 @@ The short link depends on the store and the API host; the long link depends on n
 Reads (`/d/<id>`) have their own per-address minute (600; about two reads per card: the send page's check of a new short
 link, then the recipient's open; X's crawler reads every posted link from a few addresses) and need no origin (X's
 crawler sends none). It is apart from the sign-in routes' 240, so a room behind one NAT opening its links never uses
-up its sign-ins, nor the other way round. Over it, `/d/<id>` answers 429 with a small HTML page ("too many requests … wait a minute"), never a JSON body.
+up its sign-ins, nor the other way round. Over it, `/d/<id>` answers 429 with a small HTML page ("Too many short links were opened from this network in the last minute. Try again in a minute, or ask the sender for the longer link."), never a JSON body.
 
 The bounds are not written from settings that could lift them by mistake: `DROPS_MAX` and `DROPS_TTL_DAYS` must be
 positive whole numbers, or the attestor does not start (`20k` would otherwise be no cap at all, and a too-small expiry

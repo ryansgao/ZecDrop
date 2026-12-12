@@ -222,8 +222,7 @@ export function dropBusyPage() {
 <title>ZecDrop: too many requests</title>
 ${STYLESHEET}
 </head>
-${dropBody(`<p>Too many requests from this network just now. Wait a minute and open the link again. If the sender also gave you
-the long link (it starts with /c#v=2), that one opens the card without this step.</p>`)}
+${dropBody('<p>Too many short links were opened from this network in the last minute. Try again in a minute, or ask the sender for the longer link.</p>')}
 </html>
 `;
 }

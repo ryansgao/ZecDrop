@@ -211,7 +211,11 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
   const busy = await fetch(`${s.base}/d/${id}`);
   assert.equal(busy.status, 429);
   headers(busy);
-  shell(await busy.text());
+  const bhtml = await busy.text();
+  shell(bhtml);
+  // The limit is per visitor address (a network behind one router counts once), so the words say "this network".
+  assert.ok(bhtml.includes('<p>Too many short links were opened from this network in the last minute. Try again in a minute, or ask the sender for the longer link.</p>'));
+  assert.doesNotMatch(bhtml, /refresh|\/c#|v=2/);
 });
 
 test('a stored copy that was changed is not served: its id no longer matches its content (a restart leaves it out, and leaves the file alone)', async (t) => {
