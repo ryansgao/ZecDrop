@@ -337,6 +337,63 @@ test('PendingStore: too many sign-ins in flight is a 503 busy (sent back to the 
   assert.throws(() => p.put({}), (e) => e instanceof HttpError && e.status === 503 && e.code === 'busy');
 });
 
+test('PendingStore: a few addresses cannot fill it; an address at its bound loses its own oldest sign-in; expired ones go on every put', () => {
+  let t = T0;
+  const p = new PendingStore({ max: 100, perKey: 10, now: () => t });
+  // The G2 flood: 5 addresses each starting sign-ins as fast as their limit allows.
+  const first = p.put({ who: 'a' }, '198.51.100.1');
+  for (let i = 0; i < 2400; i++) p.put({ who: 'flood' }, `198.51.100.${1 + (i % 5)}`);
+  assert.equal(p.map.size, 50, '10 live per address, not 2,400');
+  assert.equal(p.take(first), null, 'the flooding address lost its own oldest one');
+  // Someone else still signs in, and finishes.
+  const mine = p.put({ who: 'visitor' }, '203.0.113.7');
+  assert.equal(p.take(mine).who, 'visitor');
+  // Expired entries are dropped on the next put, not only when the store is full.
+  t += 10 * 60 * 1000 + 1;
+  p.put({}, '203.0.113.8');
+  assert.equal(p.map.size, 1);
+  assert.deepEqual([...p.byKey.keys()], ['203.0.113.8']);
+});
+
+test('G2: five addresses flooding /oauth/start cannot block anyone else\'s sign-in, nor push out one already started', async (t) => {
+  // Five flooding addresses arrive through the trusted proxy (X-Forwarded-For), as on the box; the per-IP minute is
+  // lifted so the flood is limited by nothing but the pending store (10,000 in all before the fix: 2,000 each fill it).
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, trustedProxies: ['127.0.0.1'], perIp: { limit: 1_000_000, windowMs: 60_000 } });
+  t.after(s.close);
+  const startAs = (ip) => globalThis.fetch(`${s.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://zec.example/k', signin: 'full' }), { redirect: 'manual', headers: { 'x-forwarded-for': ip } });
+  const flood = async (n) => {
+    for (let i = 0; i < n; i += 100) await Promise.all(Array.from({ length: 100 }, (_, j) => startAs(`198.51.100.${1 + ((i + j) % 5)}`)));
+  };
+  await flood(10_100);
+  const res = await startAs('203.0.113.7');
+  const auth = new URL(res.headers.get('location'));
+  assert.equal(auth.origin, 'https://x.com', 'sent on to X, not back with #error=busy');
+  await flood(100); // the flood goes on while the visitor is at X
+  const cb = await callback(s, `code=the-code&state=${auth.searchParams.get('state')}`, res.headers.get('set-cookie').split(';')[0]);
+  assert.equal(cb.headers.get('location'), 'https://zec.example/k#signed_in=1', 'the visitor\'s own sign-in finishes');
+});
+
+test('ATTESTOR_NETWORKS: a deployment signs only its own networks (the testnet box: t); others are 400 bad_network everywhere', async (t) => {
+  assert.throws(() => createAttestor({ mode: 'mock', signingKey: ed25519.utils.randomSecretKey(), networks: [] }), /networks/);
+  assert.throws(() => createAttestor({ mode: 'mock', signingKey: ed25519.utils.randomSecretKey(), networks: ['x'] }), /networks/);
+  const s = await start({ mode: 'mock', networks: ['t'] });
+  t.after(s.close);
+  const body = { x_access_token: 'mock:1234', x_id: '1234', salt, app_pk: ckdPk };
+  assert.equal((await post(s.base, { ...body, network: 't' })).status, 200);
+  assert.deepEqual(await post(s.base, { ...body, network: 'm' }), { status: 400, json: { error: 'bad_network' } });
+  assert.deepEqual(await post(s.base, { ...body, network: 'r', app_pk: appPk }), { status: 400, json: { error: 'bad_network' } });
+  const o = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, networks: ['t'] });
+  t.after(o.close);
+  const m = await globalThis.fetch(`${o.base}/oauth/start?` + new URLSearchParams({ return_to: 'https://zec.example/c', app_pk: ckdPk, network: 'm', salts: salt }), { redirect: 'manual' });
+  assert.equal(m.headers.get('location'), 'https://zec.example/c#error=bad_network');
+  assert.equal(m.headers.get('set-cookie'), null);
+  // The server binary: default t,r (never m unless set), and a bad list stops the start.
+  const bin = fileURLToPath(new URL('../bin/attestor.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [bin], { env: { PATH: process.env.PATH, ATTESTOR_MODE: 'mock', ATTESTOR_NETWORKS: 't,q' }, encoding: 'utf8' });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /ATTESTOR_NETWORKS must be a comma list of m, t, r/);
+});
+
 test('OAuth: an X id of 2^64 or more from /2/users/me is refused', async (t) => {
   const s = await start({ mode: 'real', fetch: fakeX({ meId: '18446744073709551616' }), oauth: OAUTH });
   t.after(s.close);

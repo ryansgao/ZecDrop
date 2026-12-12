@@ -30,17 +30,41 @@ export function buildAuthorizeUrl({ clientId, redirectUri, state, challenge, aut
   return u.toString();
 }
 
-/** One-time `state` -> pending sign-in, with TTL. In-memory (single process). */
+/**
+ * One-time `state` -> pending sign-in, with TTL. In-memory (single process).
+ * Bounded per address as well as in all: starting a sign-in costs nothing (no X call), so without the per-address
+ * bound a few addresses could hold every slot and turn everyone else's sign-in into 503 busy. An address at its bound
+ * loses its own oldest pending sign-in (a real one finishes within seconds), never someone else's. Expired entries are
+ * dropped on every put, so only live sign-ins count.
+ */
 export class PendingStore {
-  constructor({ ttlMs = 10 * 60 * 1000, max = 10_000, now = () => Date.now() } = {}) {
-    Object.assign(this, { ttlMs, max, now, map: new Map() });
+  constructor({ ttlMs = 10 * 60 * 1000, max = 10_000, perKey = 10, now = () => Date.now() } = {}) {
+    Object.assign(this, { ttlMs, max, perKey, now, map: new Map(), byKey: new Map() });
   }
-  put(value) {
+  #drop(state) {
+    const v = this.map.get(state);
+    if (!v) return;
+    this.map.delete(state);
+    const list = this.byKey.get(v.key);
+    if (!list) return;
+    const i = list.indexOf(state);
+    if (i >= 0) list.splice(i, 1);
+    if (!list.length) this.byKey.delete(v.key);
+  }
+  /** `key`: who started it (the client address); entries without one share a single bucket. */
+  put(value, key = '') {
     const t = this.now();
-    if (this.map.size >= this.max) for (const [k, v] of this.map) if (t - v.at > this.ttlMs) this.map.delete(k);
+    // Insertion order is age order, so the expired ones are at the front.
+    for (const [k, v] of this.map) {
+      if (t - v.at <= this.ttlMs) break;
+      this.#drop(k);
+    }
+    const mine = this.byKey.get(key);
+    if (mine && mine.length >= this.perKey) this.#drop(mine[0]);
     if (this.map.size >= this.max) throw new HttpError(503, 'busy'); // too many sign-ins in flight
     const state = b64url(randomBytes(32));
-    this.map.set(state, { ...value, at: t });
+    this.map.set(state, { ...value, at: t, key });
+    this.byKey.set(key, [...(this.byKey.get(key) ?? []), state]);
     return state;
   }
   /** Read without consuming (used only to find where to send a browser back with an error). */
@@ -53,7 +77,7 @@ export class PendingStore {
     if (typeof state !== 'string') return null;
     const v = this.map.get(state);
     if (!v) return null;
-    this.map.delete(state);
+    this.#drop(state);
     return this.now() - v.at > this.ttlMs ? null : v;
   }
 }

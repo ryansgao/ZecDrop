@@ -4,7 +4,10 @@
 //      ATTESTOR_KEY_PATH (./.dev-data/attestor-key.json; created on first start, put it on a persistent volume),
 //      ALLOWED_ORIGINS (comma list, default *), TRUSTED_PROXY (comma list of proxy IPs; X-Forwarded-For is read only
 //      from these peers, default none)
-//      Handle lookup (enables GET /lookup?handle=): X_BEARER_TOKEN (the product's own X app, app-only), X_LOOKUP_CAP_USD (default 2/month)
+//      ATTESTOR_NETWORKS (comma list of network letters this key signs for, default t,r: never m unless set. The
+//      testnet box sets t. A mainnet gate gets a freshly made attestor key that never lived on a testnet box.)
+//      Handle lookup (enables GET /lookup?handle=): X_BEARER_TOKEN (the product's own X app, app-only), X_LOOKUP_CAP_USD
+//      (default 2/month; the month's spend is kept in lookup-spend.json next to the key, so a restart does not reset it)
 //      OAuth (enables /oauth/*; the only way to attest in real mode): X_CLIENT_ID, X_CLIENT_SECRET (confidential
 //      clients only), OAUTH_REDIRECT_URI (must match the X app's registered callback), OAUTH_RETURN_ORIGINS (comma list)
 //      Short links (POST /drops, GET /d/<id>; src/drops.js): PUBLIC_ORIGIN (the pages' origin, for the preview's og:url and
@@ -34,6 +37,8 @@ const positiveIntEnv = (name) => {
   return Number(v);
 };
 const mode = env.ATTESTOR_MODE;
+const networks = (env.ATTESTOR_NETWORKS ?? 't,r').split(',').map((n) => n.trim()).filter(Boolean);
+if (!networks.length || !networks.every((n) => ['m', 't', 'r'].includes(n))) fail(`ATTESTOR_NETWORKS must be a comma list of m, t, r, not "${env.ATTESTOR_NETWORKS}"`);
 const port = Number(env.ATTESTOR_PORT || 8787);
 const host = env.ATTESTOR_HOST || '127.0.0.1';
 if (mode !== 'mock' && mode !== 'real') fail('ATTESTOR_MODE must be set explicitly to "mock" or "real"');
@@ -73,12 +78,15 @@ try {
 } catch (e) {
   fail(e.message);
 }
+const logLine = (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'attestor', ...e }));
 const lookup = env.X_BEARER_TOKEN
-  ? createLookup({ bearer: env.X_BEARER_TOKEN, capUsdPerMonth: Number(env.X_LOOKUP_CAP_USD ?? 2) })
+  ? createLookup({ bearer: env.X_BEARER_TOKEN, capUsdPerMonth: Number(env.X_LOOKUP_CAP_USD ?? 2),
+      statePath: join(dirname(keyPath), 'lookup-spend.json'), log: logLine })
   : null;
 const a = createAttestor({
   lookup,
   mode,
+  networks,
   signingKey: loadOrCreateSigningKey(keyPath),
   oauth,
   trustedProxies,
@@ -97,10 +105,10 @@ const a = createAttestor({
     ...keepBounds,
   }),
   publicOrigin: env.PUBLIC_ORIGIN || null,
-  log: (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'attestor', ...e })),
+  log: logLine,
 });
 const srv = a.server();
 srv.on('error', (e) => fail(String(e.message || e)));
-srv.listen(port, host, () => console.log(`attestor (${mode}) on http://${host}:${srv.address().port}  pubkey=${a.pubkey}`));
+srv.listen(port, host, () => console.log(`attestor (${mode}, networks ${networks.join(',')}) on http://${host}:${srv.address().port}  pubkey=${a.pubkey}`));
 // As PID 1 in a container node has no default SIGTERM handler; close and exit so `docker stop` does not wait 10 s.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => srv.close(() => process.exit(0)).closeAllConnections());

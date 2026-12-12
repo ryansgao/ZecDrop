@@ -235,12 +235,16 @@ export class DropStore {
     positiveInt('maxEntries', maxEntries);
     positiveInt('ttlDays', ttlDays);
     // unread: raw lines left out on load that a rewrite must keep. hidden: lines left out as expired, with their time.
-    Object.assign(this, { path, maxEntries, ttlDays, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map(), unread: [], hidden: [] });
+    Object.assign(this, { path, maxEntries, ttlDays, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map(), unread: [], hidden: [], torn: false });
     if (path && existsSync(path)) {
       let skipped = 0;
       let newest = -Infinity;
       const t = this.now();
-      for (const line of readFileSync(path, 'utf8').split('\n')) {
+      const text = readFileSync(path, 'utf8');
+      // A crash during an append can leave a last line with no newline: the next write starts a new line, so the torn
+      // line is skipped alone and never takes a new, acknowledged short link with it (as keeps.jsonl, src/keeps.js).
+      this.torn = text.length > 0 && !text.endsWith('\n');
+      for (const line of text.split('\n')) {
         if (!line.trim()) continue;
         const e = this.#entry(line);
         if (!e) {
@@ -279,6 +283,7 @@ export class DropStore {
     const body = [...this.map].map(([id, e]) => JSON.stringify({ id, f: e.fragment, t: e.t }) + '\n').join('');
     writeFileSync(tmp, kept + body, { mode: 0o600 });
     renameSync(tmp, this.path);
+    this.torn = false; // every line written whole, each ending in a newline
   }
 
   #prune() {
@@ -316,7 +321,17 @@ export class DropStore {
     if (this.map.size >= this.maxEntries) this.#prune();
     if (this.map.size >= this.maxEntries) throw new HttpError(507, 'store_full');
     const e = { fragment: drop.fragment, t: this.now() };
-    if (this.path) appendFileSync(this.path, JSON.stringify({ id, f: e.fragment, t: e.t }) + '\n', { mode: 0o600 });
+    if (this.path) {
+      try {
+        appendFileSync(this.path, (this.torn ? '\n' : '') + JSON.stringify({ id, f: e.fragment, t: e.t }) + '\n', { mode: 0o600 });
+      } catch (err) {
+        // A write that failed part-way (disk full, an I/O error) may have left part of a line: the next write starts a
+        // new line, so that part is the only line lost, never the next, acknowledged short link (at worst a blank line).
+        this.torn = true;
+        throw err;
+      }
+      this.torn = false;
+    }
     this.map.set(id, e);
     return { id, created: true };
   }

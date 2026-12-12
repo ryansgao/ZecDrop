@@ -9,6 +9,8 @@
 // already sign anything, so this adds no power; it only makes the operator's own test runs scriptable. It runs where
 // the key is (inside the attestor container: `docker exec <attestor container> node bin/operator-attest.mjs …`), reads
 // ATTESTOR_KEY_PATH, signs in the attestor's mode (real), and refuses network m: mainnet cards are never opened this way.
+// It also refuses any network the attestor itself does not sign for (ATTESTOR_NETWORKS, inherited by `docker exec`;
+// default t,r as in bin/attestor.mjs).
 // Each run is logged to stderr with the id and identities. Use made-up ids for test cards (e.g. 18446744073709551000,
 // above every real X id), never a real person's account.
 import { readFileSync } from 'node:fs';
@@ -31,6 +33,8 @@ try {
 }
 const { x_id: xId, salts, network, app_pk: appPkHex } = req;
 if (network !== 't' && network !== 'r') fail('network must be t (testnet) or r (regtest); mainnet is refused');
+const allowed = (process.env.ATTESTOR_NETWORKS ?? 't,r').split(',').map((n) => n.trim());
+if (!allowed.includes(network)) fail(`network ${network} is not one this attestor signs for (ATTESTOR_NETWORKS=${allowed.join(',')})`);
 if (!isXId(xId)) fail('x_id must be a canonical decimal X id');
 if (!Array.isArray(salts) || salts.length < 1 || salts.length > 2 || !salts.every((s) => /^[0-9a-f]{32}$/.test(s))) fail('salts: 1 or 2 hex strings of 16 bytes');
 if (typeof appPkHex !== 'string' || appPkHex.length !== appPkLength(network) * 2) fail('app_pk has the wrong length for the network');

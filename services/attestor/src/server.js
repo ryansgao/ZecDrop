@@ -76,7 +76,14 @@ function sameString(a, b) {
 
 export const DEFAULTS = Object.freeze({
   ttlSec: 300,
+  // Per X id, counted per attestation (one per salt), not per request: each salt is an identity the relayer sends its
+  // own gate.claim for, so these bound one account's share of the relayer's site-wide day (RELAYER_DAILY_CAP, 300).
+  // Opening a card signs 1-2 salts (the recipient's and the sender's envelope; a retry after an expired proof signs
+  // them again), so the day is 12 two-envelope openings, and one account can take at most 24 of the relayer's 300
+  // (8%): using up the site's day takes 13 X accounts, each signed in with X, where one account did it in 7.5 hours
+  // when the hour counted requests of 2 salts each.
   perXId: { limit: 20, windowMs: 60 * 60 * 1000 },
+  perXIdDay: { limit: 24, windowMs: 24 * 60 * 60 * 1000 },
   // Per IP: a flood guard sized for a room behind one NAT. One recipient makes ~4 requests (session read, sign-in start,
   // callback or session attest, sign-out), so 240 a minute lets ~60 people sign in within the same minute. Cost is not
   // bounded here: attestations by perXId, paid X lookups by the lookup's own monthly cap and 24 h cache (lookup.js).
@@ -90,6 +97,7 @@ export const DEFAULTS = Object.freeze({
  * @param {object} [o.oauth]          { clientId, clientSecret?, redirectUri, returnOrigins: string[] } enables /oauth/*
  * @param {Function} [o.fetch]        injected for tests (X API)
  * @param {string[]} [o.trustedProxies] IPs of the reverse proxy; X-Forwarded-For is read only from these peers
+ * @param {string[]} [o.networks]     network letters this deployment signs for (ATTESTOR_NETWORKS); others are 400
  * In mock mode server() refuses to stay bound to a non-loopback address.
  */
 export function createAttestor({
@@ -103,7 +111,9 @@ export function createAttestor({
   now = () => Date.now(),
   ttlSec = DEFAULTS.ttlSec,
   perXId = DEFAULTS.perXId,
+  perXIdDay = DEFAULTS.perXIdDay,
   perIp = DEFAULTS.perIp,
+  networks = NETWORKS,
   allowedOrigins = ['*'],
   trustedProxies = [],
   sessionTtlSec = SESSION_TTL_SEC,
@@ -117,6 +127,7 @@ export function createAttestor({
   log = () => {},
 }) {
   if (mode !== 'mock' && mode !== 'real') throw new Error('mode must be mock or real');
+  if (!Array.isArray(networks) || !networks.length || !networks.every((n) => NETWORKS.includes(n))) throw new Error(`networks must be a non-empty list of ${NETWORKS.join(', ')}`);
   const proxies = parseTrustedProxies(trustedProxies);
   const ipOf = (req) => clientIp(req, proxies);
   const publicKey = ed25519.getPublicKey(signingKey);
@@ -140,7 +151,9 @@ export function createAttestor({
   };
   const clearSessionCookie = `${SESSION_COOKIE}=; Max-Age=0; ${sessionAttrs}`;
   const xidLimiter = new RateLimiter({ ...perXId, now });
+  const xidDayLimiter = new RateLimiter({ ...perXIdDay, now });
   const ipLimiter = new RateLimiter({ ...perIp, now });
+  // Pending X sign-ins: 10,000 in all, 10 live per address (src/oauth.js).
   const pending = new PendingStore({ now });
   // Short-link writes: per visitor, and for the whole site per day (the store's own cap bounds what is kept).
   const dropIpLimiter = new RateLimiter({ ...(dropLimits.perIp ?? DROP_DEFAULTS.perIp), now });
@@ -157,8 +170,9 @@ export function createAttestor({
   const ipTagKey = randomBytes(32);
   const ipTag = (ip) => createHmac('sha256', ipTagKey).update(String(ip)).digest('hex').slice(0, 8);
 
+  /** A network this deployment signs for: the testnet box signs t only, so its key never attests a mainnet identity. */
   function parseNetwork(n) {
-    if (!NETWORKS.includes(n)) throw new HttpError(400, 'bad_network');
+    if (!NETWORKS.includes(n) || !networks.includes(n)) throw new HttpError(400, 'bad_network');
     return n;
   }
 
@@ -171,8 +185,13 @@ export function createAttestor({
 
   /** Core: the X id is already proven; build signed attestations for each salt. */
   function attestFor(xId, salts, network, appPk) {
-    // Its own code: this is one X account's hour, not the per-IP minute ('rate_limited'), and the page says so.
-    if (!xidLimiter.hit(xId)) throw new HttpError(429, 'xid_rate_limited');
+    // Its own codes: this is one X account's hour or day, not the per-IP minute ('rate_limited'), and the page says so.
+    // Counted per salt (DEFAULTS), and both are checked before either is charged: a refused request costs nothing.
+    const n = salts.length;
+    if (!xidLimiter.room(xId, n)) throw new HttpError(429, 'xid_rate_limited');
+    if (!xidDayLimiter.room(xId, n)) throw new HttpError(429, 'xid_daily_limited');
+    xidLimiter.hit(xId, n);
+    xidDayLimiter.hit(xId, n);
     const expiry = Math.floor(now() / 1000) + ttlSec;
     return salts.map((salt) => {
       const identity = computeIdentity(xId, salt, network);
@@ -423,7 +442,7 @@ export function createAttestor({
       // attestor's eyes and another in the page's.
       if (q.has('app_pk') || q.has('salts') || q.has('network')) throw new HttpError(400, 'signin_takes_no_card');
       const { verifier, challenge } = newPkce();
-      const state = pending.put({ verifier, returnTo, signinOnly: true, full: q.get('signin') === 'full' });
+      const state = pending.put({ verifier, returnTo, signinOnly: true, full: q.get('signin') === 'full' }, ipOf(req));
       return { location: authorize(state, challenge), cookie: stateCookie(state) };
     }
     const network = parseNetwork(q.get('network'));
@@ -432,7 +451,7 @@ export function createAttestor({
     const salts = saltsRaw.map((s) => hexField(s, 16, 'salt'));
     const appPk = parseAppPk(q.get('app_pk'), network);
     const { verifier, challenge } = newPkce();
-    const state = pending.put({ verifier, returnTo, appPk, network, salts });
+    const state = pending.put({ verifier, returnTo, appPk, network, salts }, ipOf(req));
     return { location: authorize(state, challenge), cookie: stateCookie(state) };
   }
 

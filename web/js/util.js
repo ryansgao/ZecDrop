@@ -622,6 +622,8 @@ const OAUTH_ERRORS = {
   // The per-IP minute at /oauth/start (it now returns here as #error=); the per-X-id hour at the callback has its own code.
   rate_limited: 'Too many sign-in attempts. Wait a few minutes, then try again.',
   xid_rate_limited: 'This X account was used to open cards many times in the last hour. Try again in an hour; the card stays sealed and safe.',
+  // The per-X-id day (24 attestations, services/attestor DEFAULTS.perXIdDay): a day, not an hour.
+  xid_daily_limited: 'This X account was used to open cards many times today. Try again tomorrow; the card stays sealed and safe.',
   busy: 'Too many people are signing in right now. Try again in a minute.',
   // X let the account authorize the app but then refused its token on /2/users/me (seen live for a suspended account).
   x_token_rejected: 'X signed you in but would not share your account id. That happens when the X account is suspended, locked or restricted: check it on x.com.',
@@ -724,6 +726,7 @@ export function relayerErrorText(code, { status, retryAfterS } = {}) {
  */
 export function sessionErrorText(e) {
   if (e.message === 'xid_rate_limited') return `This X account was used to open cards many times in the last hour. Wait an hour, then ${AGAIN}; the card stays sealed and safe.`;
+  if (e.message === 'xid_daily_limited') return `This X account was used to open cards many times today. Come back tomorrow, then ${AGAIN}; the card stays sealed and safe.`;
   if (e.message === 'rate_limited') return `Too many tries from this network just now. Wait a minute, then ${AGAIN}.`;
   if (e.status === undefined || e.status >= 500) return `Could not reach the sign-in checker just now. Wait a minute, then ${AGAIN}.`;
   return `Could not open the card with your sign-in on this browser. ${START_AGAIN}, or sign out and sign in with X.`;

@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bls12_381 } from '@noble/curves/bls12-381.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js';
 import { attestationMessage } from '../src/attestation.js';
@@ -166,21 +167,58 @@ test('the session is checked like a sign-in: bad network, salts and app keys ref
   assert.equal((await over.json()).error, 'xid_rate_limited', 'the per-account hour, told apart from the per-IP minute');
 });
 
-test('per-id budget: reading the session costs nothing, each card opened costs one (as a sign-in did before sessions)', async (t) => {
-  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, perXId: { limit: 3, windowMs: 60_000 } });
+test('per-id budget: reading the session costs nothing; each attestation costs one (a card with a reclaim copy, two salts, costs two); a refused request costs nothing', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, perXId: { limit: 4, windowMs: 60_000 } });
   t.after(s.close);
-  const { cookie } = await signIn(s); // 1 of 3: the X sign-in itself attests the first card
+  const { cookie } = await signIn(s); // 1 of 4: the X sign-in itself attests the first card (one salt)
   for (let i = 0; i < 10; i++) {
     const r = await sessionPost(s, '/session', {}, { cookie });
     assert.equal((await r.json()).signed_in, true);
   }
-  // A card with a reclaim copy sends two salts in one call: still one unit.
-  const two = { network: 't', salts: [salt, salt], app_pk: ckdPk };
-  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 200); // 2 of 3
-  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 200); // 3 of 3
-  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 429);
+  // Each salt is an identity the relayer sends its own claim for (G2 review): two salts are two units.
+  const two = { network: 't', salts: [salt, salt2], app_pk: ckdPk };
+  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 200); // 3 of 4
+  const over = await sessionPost(s, '/session/attest', two, { cookie }); // would be 5 of 4
+  assert.equal(over.status, 429);
+  assert.equal((await over.json()).error, 'xid_rate_limited');
+  // The refused request was not charged: one salt still fits.
+  assert.equal((await sessionPost(s, '/session/attest', { ...two, salts: [salt] }, { cookie })).status, 200); // 4 of 4
+  assert.equal((await sessionPost(s, '/session/attest', { ...two, salts: [salt] }, { cookie })).status, 429);
   // Over the budget the session itself is untouched: the visitor is still signed in, just told to wait.
   assert.equal((await (await sessionPost(s, '/session', {}, { cookie })).json()).signed_in, true);
+});
+
+test('per-id day: its own code (xid_daily_limited), at the callback too, and it opens again after 24 hours', async (t) => {
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, perXIdDay: { limit: 3, windowMs: 24 * 3_600_000 } });
+  t.after(s.close);
+  const { cookie } = await signIn(s); // 1 of 3
+  const two = { network: 't', salts: [salt, salt2], app_pk: ckdPk };
+  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 200); // 3 of 3
+  const over = await sessionPost(s, '/session/attest', two, { cookie });
+  assert.equal(over.status, 429);
+  assert.equal((await over.json()).error, 'xid_daily_limited', 'the account\'s day, told apart from its hour');
+  const again = await signIn(s); // X proved the id (the session is set), but no attestation today
+  assert.equal(new URLSearchParams(new URL(again.cb.headers.get('location')).hash.slice(1)).get('error'), 'xid_daily_limited');
+  s.clock.t += 24 * 3_600_000;
+  assert.equal((await sessionPost(s, '/session/attest', two, { cookie })).status, 200);
+});
+
+test('G2: one X account cannot use up the relayer\'s day (300) by asking for fresh salts: at most 24 attestations a day at the defaults', async (t) => {
+  // The attack: a 30-day session, /session/attest every few minutes with two random salts; each attestation is a new
+  // identity, so the relayer's per-identity limit never applies and every one costs the site-wide day.
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH });
+  t.after(s.close);
+  const { cookie } = await signIn(s);
+  let signed = 1;
+  for (let i = 0; i < 24 * 6 - 1; i++) {
+    s.clock.t += 10 * 60_000; // every 10 minutes, within the day the sign-in started
+    const salts = [bytesToHex(randomBytes(16)), bytesToHex(randomBytes(16))];
+    const r = await sessionPost(s, '/session/attest', { network: 't', salts, app_pk: ckdPk }, { cookie });
+    if (r.status === 200) signed += (await r.json()).attestations.length;
+    else assert.match((await r.json()).error, /^xid_(rate|daily)_limited$/);
+  }
+  assert.ok(signed <= 24, `${signed} attestations for one account in a day`);
+  assert.ok(signed >= 23, 'an honest day still gets its share');
 });
 
 test('one NAT, a room of visitors (default limits): 60 people x 4 requests in a minute pass; the flood guard stops the 241st', async (t) => {
@@ -307,4 +345,17 @@ test('a planted, un-prefixed state cookie (as a sibling subdomain could set) doe
   const cb = await fetch(`${s.base}/oauth/callback?code=the-code&state=${state}`, { redirect: 'manual', headers: { cookie: `zcard_oauth_state=${value}` } });
   assert.match(cb.headers.get('location'), /error=state_not_bound_to_browser/);
   assert.ok(!cb.headers.getSetCookie().some((c) => /zecdrop_session=/.test(c)), 'no session planted');
+});
+
+test('G2: sessions made under the v1 session key (cookies the light-wallet route forwarded to a third party) are refused', async (t) => {
+  const sk = ed25519.utils.randomSecretKey();
+  const s = await start({ mode: 'real', fetch: fakeX(), oauth: OAUTH, signingKey: sk });
+  t.after(s.close);
+  const v1Key = sha256(new Uint8Array([...Buffer.from('zecdrop-session-key-v1\0'), ...sk]));
+  const old = `__Host-zecdrop_session=${mintSession(v1Key, { xId: '1234', handle: 'alice', nowMs: T0 })}`;
+  assert.deepEqual(await (await sessionPost(s, '/session', {}, { cookie: old })).json(), { signed_in: false });
+  assert.equal((await sessionPost(s, '/session/attest', { network: 't', salts: [salt], app_pk: ckdPk }, { cookie: old })).status, 401);
+  // A sign-in now gives a session that works.
+  const { cookie } = await signIn(s);
+  assert.equal((await (await sessionPost(s, '/session', {}, { cookie })).json()).signed_in, true);
 });

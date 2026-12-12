@@ -4,7 +4,8 @@
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -360,6 +361,69 @@ test('a prune while the clock is still wrong keeps the lines that only looked ex
   // The clock put right: they are back.
   const right = new DropStore({ path, ttlDays: 5, now: () => T0 + 4 * DAY });
   assert.ok(right.get(a) && right.get(b));
+});
+
+test('G2: a torn last line in drops.jsonl (a crash during an append) is skipped alone; the next short link goes on its own line and survives a restart', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'drops-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'drops.jsonl');
+  const a = canonicalDrop(link());
+  new DropStore({ path, now: () => T0 }).put(a);
+  const whole = readFileSync(path, 'utf8');
+  const torn = whole + whole.slice(0, 120); // half of a second line, no newline
+  writeFileSync(path, torn);
+  const logs = [];
+  const store = new DropStore({ path, now: () => T0 + 1, log: (e) => logs.push(e) });
+  assert.deepEqual(logs, [{ event: 'drops_skipped_on_load', n: 1, expired: 0 }]);
+  const b = canonicalDrop(link());
+  assert.equal(store.put(b).created, true);
+  assert.ok(readFileSync(path, 'utf8').startsWith(torn), 'appended only, nothing rewritten');
+  const after = [];
+  const restarted = new DropStore({ path, now: () => T0 + 2, log: (e) => after.push(e) });
+  assert.ok(restarted.get(dropId(a.fragment)) && restarted.get(dropId(b.fragment)), 'the acknowledged link is still served');
+  assert.deepEqual(after, [{ event: 'drops_skipped_on_load', n: 1, expired: 0 }], 'only the torn line is lost');
+  // A file that ends cleanly gets no blank line.
+  restarted.put(canonicalDrop(link()));
+  assert.ok(!readFileSync(path, 'utf8').includes('\n\n'));
+});
+
+test('G2: an append to drops.jsonl that fails part-way (disk full) loses only its own line; the next short link survives a restart', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'drops-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'drops.jsonl');
+  let clock = T0;
+  const store = new DropStore({ path, now: () => (clock += 1) });
+  const a = canonicalDrop(link());
+  store.put(a);
+  const real = fs.appendFileSync;
+  const restore = () => {
+    fs.appendFileSync = real;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  const failing = (written) => (p, data, o) => {
+    if (written) real(p, data.slice(0, written), o);
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  };
+  fs.appendFileSync = failing(100);
+  syncBuiltinESMExports();
+  const lost = canonicalDrop(link());
+  assert.throws(() => store.put(lost), /ENOSPC/);
+  restore();
+  assert.equal(store.get(dropId(lost.fragment)), null, 'a failed write is never served');
+  const b = canonicalDrop(link());
+  assert.equal(store.put(b).created, true);
+  // A write that fails before any byte reaches the file costs at most a blank line.
+  fs.appendFileSync = failing(0);
+  syncBuiltinESMExports();
+  assert.throws(() => store.put(canonicalDrop(link())), /ENOSPC/);
+  restore();
+  const c = canonicalDrop(link());
+  store.put(c);
+  const logs = [];
+  const restarted = new DropStore({ path, now: () => clock + 1, log: (e) => logs.push(e) });
+  for (const d of [a, b, c]) assert.ok(restarted.get(dropId(d.fragment)), 'every acknowledged link is still served');
+  assert.deepEqual(logs, [{ event: 'drops_skipped_on_load', n: 1, expired: 0 }], 'only the part-written line is lost');
 });
 
 test('store bounds are positive whole numbers: the constructor refuses others, and the server will not start on them', () => {

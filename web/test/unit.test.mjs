@@ -148,6 +148,10 @@ test('X sign-in returns: success, error, and plain card fragments told apart', (
   assert.match(xid, /in the last hour\. Try again in an hour; the card stays sealed and safe\.$/);
   assert.ok(!/minute|Try signing in again|_/.test(xid), xid);
   assert.match(oauthErrorText('constructor'), /\(constructor\)$/); // not an inherited property
+  // The per-X-id day (G2 review) says a day, not an hour.
+  const day = oauthErrorText('xid_daily_limited');
+  assert.equal(day, 'This X account was used to open cards many times today. Try again tomorrow; the card stays sealed and safe.');
+  assert.match(sessionErrorText({ message: 'xid_daily_limited', status: 429 }), /many times today\. Come back tomorrow, then start again from the button above; the card stays sealed and safe\.$/);
 });
 
 test('every code the attestor can send back from a sign-in has words and a next step, never a raw code', () => {
@@ -156,7 +160,7 @@ test('every code the attestor can send back from a sign-in has words and a next 
   // card-parameter checks.
   const codes = ['x_denied', 'x_error', 'token_exchange_failed', 'state_not_bound_to_browser', 'signin_expired',
     'x_unreachable', 'x_token_rejected', 'x_rate_limited', 'x_bad_response', 'bad_token', 'rate_limited', 'internal',
-    'busy', 'xid_rate_limited', 'bad_network', 'bad_salts', 'bad_salt', 'bad_app_pk', 'signin_takes_no_card'];
+    'busy', 'xid_rate_limited', 'xid_daily_limited', 'bad_network', 'bad_salts', 'bad_salt', 'bad_app_pk', 'signin_takes_no_card'];
   for (const c of codes) {
     const t = oauthErrorText(c);
     assert.ok(!t.includes(c) && !t.includes('_') && !/\([a-z0-9_]+\)$/.test(t) && !t.startsWith('X sign-in failed.'), `${c}: ${t}`);
@@ -402,7 +406,7 @@ test('relayer error codes become plain sentences; unknown codes are not echoed r
   // label), and the ones that send the person back name the button that is there (F9).
   const lines = [...codes, 'bad_app_pk', 'HTTP 404'].flatMap((c) => [0, 401, 429, 502, 504, undefined].map((status) => relayerErrorText(c, { status })));
   lines.push(relayerErrorText('identity_rate_limited', { status: 429, retryAfterS: 90 }));
-  for (const e of [{ message: 'xid_rate_limited', status: 429 }, { message: 'rate_limited', status: 429 }, { message: 'internal', status: 500 }, { message: 'x', status: undefined }, { message: 'bad_salts', status: 400 }]) {
+  for (const e of [{ message: 'xid_rate_limited', status: 429 }, { message: 'xid_daily_limited', status: 429 }, { message: 'rate_limited', status: 429 }, { message: 'internal', status: 500 }, { message: 'x', status: undefined }, { message: 'bad_salts', status: 400 }]) {
     lines.push(sessionErrorText(e));
   }
   for (const t of lines) assert.doesNotMatch(t, /try again/i, t);

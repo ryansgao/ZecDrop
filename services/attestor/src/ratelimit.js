@@ -7,8 +7,8 @@ export class RateLimiter {
     this.buckets = new Map();
   }
 
-  /** Count one hit for `key`; returns true if it is within the limit. */
-  hit(key) {
+  /** Count `n` hits (default one) for `key`; returns true if they are within the limit. */
+  hit(key, n = 1) {
     const t = this.now();
     let b = this.buckets.get(key);
     if (!b || t - b.start >= this.windowMs) {
@@ -16,14 +16,15 @@ export class RateLimiter {
       this.buckets.set(key, b);
     }
     if (this.buckets.size > 10_000) this.prune(t);
-    b.count += 1;
+    b.count += n;
     return b.count <= this.limit;
   }
 
-  /** Whether one more hit for `key` would be within the limit, without counting it. */
-  room(key) {
+  /** Whether `n` more hits (default one) for `key` would be within the limit, without counting them. */
+  room(key, n = 1) {
     const b = this.buckets.get(key);
-    return !b || this.now() - b.start >= this.windowMs || b.count < this.limit;
+    const used = !b || this.now() - b.start >= this.windowMs ? 0 : b.count;
+    return used + n <= this.limit;
   }
 
   prune(t = this.now()) {

@@ -28,7 +28,9 @@ const TAG = utf8ToBytes('zecdrop-session-v1\0');
 const MAX_COOKIE = 512;
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
 
-export const sessionKeyFrom = (signingSeed) => sha256(concatBytes(utf8ToBytes('zecdrop-session-key-v1\0'), signingSeed));
+// Key tag v2 since the G2 review: until then the light-wallet route forwarded these cookies to a third-party server,
+// so every session issued under the v1 key is treated as seen there and refused (one new X sign-in each).
+export const sessionKeyFrom = (signingSeed) => sha256(concatBytes(utf8ToBytes('zecdrop-session-key-v2\0'), signingSeed));
 export const cleanHandle = (h) => (typeof h === 'string' && HANDLE_RE.test(h) ? h : '');
 
 const mac = (key, payloadB64) => Buffer.from(hmac(sha256, key, concatBytes(TAG, utf8ToBytes(payloadB64)))).toString('base64url');

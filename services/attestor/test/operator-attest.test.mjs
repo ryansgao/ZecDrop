@@ -72,3 +72,14 @@ test('signs testnet identities only, verifiable with the attestor key, expiring 
   }
   assert.match(r.stderr, /"event":"operator_attest"/);
 });
+
+test('G2: refuses a network the attestor itself does not sign for (ATTESTOR_NETWORKS, inherited by docker exec)', () => {
+  const good = { x_id: '18446744073709551000', salts: [salt], network: 't', app_pk: ckdPk };
+  assert.equal(run(good, { ATTESTOR_NETWORKS: 't' }).status, 0);
+  const r = run(good, { ATTESTOR_NETWORKS: 'r' });
+  assert.equal(r.status, 2);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /network t is not one this attestor signs for/);
+  // m stays refused even when listed.
+  assert.equal(run({ ...good, network: 'm' }, { ATTESTOR_NETWORKS: 'm,t' }).status, 2);
+});
