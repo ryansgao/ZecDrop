@@ -1024,13 +1024,16 @@ export function safeBirthdayHeight(network, nowMs) {
 /** Ceilings for a light-wallet server's claimed tip: the chain had not passed `height` at time `at`.
  *  m: NU7 activation (ZIP 259) on 2026-11-05, taken at the start of that day. t: the public testnet server's tip seen
  *  on 2026-12-04 (web/test/unit.test.mjs), taken at the start of that day in the earliest time zone. These are not the
- *  late HEIGHT_ANCHORS above: those make a floor, these a ceiling. The live testnet runs ahead of 25 s blocks
- *  (~30,000 blocks ahead of HEIGHT_ANCHORS.t by December), so the ceiling allows 20 s blocks plus TIP_SLACK_BLOCKS. */
+ *  late HEIGHT_ANCHORS above: those make a floor, these a ceiling. `blockMs` is the fastest block pace the ceiling
+ *  allows and `slack` the blocks added on top. Testnet runs well ahead of its 25 s target (measured ~21.7 s 12-04..12-11,
+ *  ~17.9 s 12-04..12-12: tip 4,736,437 at 2026-12-12 06:45Z), so its ceiling allows 12 s blocks; at 20 s it fell behind
+ *  the real tip within 8 days and every new card fell back to the clock estimate (~58,000 blocks early, ~3 min scans).
+ *  Mainnet keeps to its 25 s target (ZIP 218), so 20 s is room enough there. The daily smoke checks the live tip
+ *  against this ceiling (tests/testnet/smoke.mjs), so a drift is reported before users wait on it. */
 const TIP_CEILINGS = {
-  t: { height: 4693605, at: Date.parse('2026-12-04T00:00:00+14:00') },
-  m: { height: 3543405, at: Date.parse('2026-11-05T00:00:00Z') },
+  t: { height: 4693605, at: Date.parse('2026-12-04T00:00:00+14:00'), blockMs: 12000, slack: 5000 },
+  m: { height: 3543405, at: Date.parse('2026-11-05T00:00:00Z'), blockMs: 20000, slack: 3000 },
 };
-const TIP_SLACK_BLOCKS = 3000;
 
 /** The card birthday for a light-wallet server's claimed chain tip, or null when the tip cannot be right: above what
  *  the clock allows (a misreporting or hostile server would put the birthday after the funding, and wallets scanning
@@ -1039,7 +1042,7 @@ const TIP_SLACK_BLOCKS = 3000;
 export function tipBirthday(network, tip, nowMs) {
   const c = TIP_CEILINGS[network];
   if (!c || !Number.isSafeInteger(tip) || tip <= TIP_BIRTHDAY_MARGIN) return null;
-  const ceiling = c.height + Math.ceil(Math.max(0, nowMs - c.at) / 20000) + TIP_SLACK_BLOCKS;
+  const ceiling = c.height + Math.ceil(Math.max(0, nowMs - c.at) / c.blockMs) + c.slack;
   return tip <= ceiling ? tip - TIP_BIRTHDAY_MARGIN : null;
 }
 

@@ -10,7 +10,10 @@
 //                            services/attestor/README.md, "Operator attestations"): an edited copy must be refused after
 //                            the key release, the real link must open, the Amount row must read the card's balance.
 //
-//   3. x-app-oauth.mjs      a NOTICE, not a check of our site (BACKLOG B4): reads x.com's apple-app-site-association and
+//   3. the live tip         the site's light-wallet server's latest block must sit under the send page's clock ceiling
+//                            (web/js/util.js tipBirthday), else every new card falls back to the clock estimate.
+//
+//   4. x-app-oauth.mjs      a NOTICE, not a check of our site (BACKLOG B4): reads x.com's apple-app-site-association and
 //                            says when a production X iOS app claims /i/oauth2/authorize (Sign in with X from a browser
 //                            then opens the X app). A failed fetch is no failure: it is logged as "unchecked", and only a
 //                            week of unchecked runs in a row becomes a notice.
@@ -31,6 +34,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AASA_URL, checkXAppOAuth, xAppNotices } from './x-app-oauth.mjs';
+import { latestBlockHeight, tipBirthday } from '../../web/js/util.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const arg = (name, def) => {
@@ -74,8 +78,22 @@ if (!existsSync(cardFile)) {
     rec.open.steps.push({ step: 'smoke card still holds its 0.0101 TAZ', ok: false, detail: `chain says ${zats} zats` });
   }
 }
+// The send page takes the live tip as a new card's birthday only under its clock ceiling (util.js TIP_CEILINGS); a
+// tip above it makes every new card fall back to the clock estimate (days early, minutes-long scans). Catch the drift.
+rec.tip = { steps: [] };
+try {
+  const r = await fetch(`${base}/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock`, {
+    method: 'POST', headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' }, body: new Uint8Array(5),
+  });
+  const tip = r.ok ? latestBlockHeight(new Uint8Array(await r.arrayBuffer())) : null;
+  const ok = tip !== null && tipBirthday('t', tip, Date.now()) !== null;
+  rec.tip.steps.push({ step: 'live tip under the send page ceiling', ok, detail: { tip, http: r.status } });
+} catch (e) {
+  rec.tip.steps.push({ step: 'live tip under the send page ceiling', ok: false, detail: String(e?.message || e) });
+}
+rec.tip.code = 0;
 const failed = [];
-for (const k of ['signin', 'open']) {
+for (const k of ['signin', 'open', 'tip']) {
   const bad = rec[k].steps.filter((s) => s.ok === false).map((s) => `${k}: ${s.step}`);
   failed.push(...(bad.length ? bad : rec[k].code !== 0 ? [`${k}: exit ${rec[k].code}`] : []));
 }

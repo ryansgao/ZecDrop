@@ -17,7 +17,7 @@ branch 0x42E13092) at 4,726,000 on 12-11, and the deployed engine (crates withou
 regtest harness) to one git revision with NU8 (librustzcash main `6a663d8a`: no published `zcash_client_backend` builds against `zcash_protocol` 0.12 yet, and mixing git and crates.io crates gives two copies of `zcash_protocol`; back to exact crates.io pins once `zcash_client_backend` 0.26 ships, librustzcash #3210), keeps the branch check (now NU8-aware; mainnet unchanged, no NU8 height
 there), follows a regtest node's own upgrade, and restarts a scan further back when the server's tree state belongs to
 the abandoned branch (testnet.zec.rocks still serves those for 4,726,000..4,727,984; the smoke card was born at
-4,726,151). Fees now follow ZIP 2009 (2,000 zats for a one-note sweep instead of 10,000). Proven: engine 13 Rust + 7
+4,726,151). Fees now follow ZIP 2009 (2,000 zats for a one-note sweep instead of 10,000; measured live 2026-12-12: claim tx `e47ee1ac…`, v6 under NU8, card 110,000 → claimant 108,000). Proven: engine 13 Rust + 7
 WASM, card 42 + 6, regtest 63 checks + unit test on Zebra 7.2.0 and on Zebra 8.0.0-rc.1 with NU8 (every tx v6 under
 the node's branch), web unit 48, Playwright 68 (6 skipped), services as below; live with these pages against the live
 API: the smoke card opens and its Amount row reads the chain (0: its 12-11 funding was NU7-built and exists only on the
