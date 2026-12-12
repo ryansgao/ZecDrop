@@ -324,7 +324,8 @@ All binary values in JSON are lowercase hex.
 - **Sign-in session** (since 2026-12-11; X never skips its consent screen for a returning user): a callback whose
   `/2/users/me` succeeded also sets `__Host-zecdrop_session = base64url(P) "." base64url(HMAC-SHA256(K,
   "zecdrop-session-v1\0" || base64url(P)))`, `P = JSON {v:1, x:<id>, u:<handle>, iat, exp}` (unix ms), `K = SHA-256(
-  "zecdrop-session-key-v1\0" || attestor Ed25519 seed)`; `HttpOnly; Secure; SameSite=Strict; Path=/`, 30 days (the
+  "zecdrop-session-key-v2\0" || attestor Ed25519 seed)` (v2 since the G2 review, which found the light-wallet route had
+  forwarded these cookies to a third-party server: every session made under the v1 key is refused); `HttpOnly; Secure; SameSite=Strict; Path=/`, 30 days (the
   name drops `__Host-` and the cookie drops `Secure` only for a loopback callback or mock mode). Then
   `POST /session` → `{signed_in, x_id, handle, expires}`, `POST /session/attest {network, salts:[≤2 hex], app_pk}` →
   `{x_id, expiry, attestations:[{identity, attestation}]}` (same checks, rate limit and signed message as the
