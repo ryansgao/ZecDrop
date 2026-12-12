@@ -1123,7 +1123,8 @@ test('short link id (A3): same bytes as the attestor (services/attestor test/dro
   assert.equal(shortLinkFailText('drop_daily_limit'), 'No short link this time (the site made its most short links for today). The long link above opens the same card; X shows it without a preview.');
   assert.match(shortLinkFailText('drop_rate_limited'), /many links in the last hour/);
   assert.match(shortLinkFailText('not_served'), /did not open on this site/);
-  assert.match(shortLinkFailText('HTTP 502'), /\(the site did not answer\)/);
+  assert.match(shortLinkFailText('HTTP 502'), /\(the site answered with an error \(HTTP 502\); try again in a minute\)/);
+  assert.match(shortLinkFailText('unreachable'), /\(the site did not answer\)/);
   assert.match(shortLinkFailText('__proto__'), /\(the site did not answer\)/);
 });
 
@@ -1324,6 +1325,7 @@ test('kept cards: words for keeping, a failed keep (nothing moved), the list row
     assert.doesNotMatch(t, /_/, `${code}: no raw code`);
   }
   assert.match(keepErrorText('whatever'), /the site did not answer/);
+  assert.match(keepErrorText('HTTP 503'), /the site answered with an error \(HTTP 503\); try again in a minute\. Nothing moved/);
   assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 't' }), 'Kept 12 Dec 2026 · testnet');
   assert.equal(sentText({ kind: 'keep', zec: '0.25', confirmed: true }),
     'Moved 0.25 ZEC into the card kept with your X account. The old link is now empty, so the sender can no longer take it back.');

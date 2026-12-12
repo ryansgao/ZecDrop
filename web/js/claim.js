@@ -1535,7 +1535,7 @@ async function makeKeptCard() {
   try {
     s = await postJSON('/api/attestor/session', {});
   } catch (e) {
-    throw fail(e.body?.error || 'unreachable'); // a code the page has words for, else "the site did not answer"
+    throw fail(e.body?.error || (e.status ? `HTTP ${e.status}` : 'unreachable')); // a known code, an error answer, or none
   }
   if (!s?.signed_in || !normXId(s.x_id)) throw fail('no_session');
   if (s.sender_only) throw fail('sender_only_session');
@@ -1569,7 +1569,7 @@ async function makeKeptCard() {
   try {
     j = await postJSON('/api/attestor/keeps', { link: kept.frag });
   } catch (e) {
-    throw fail(e.body?.error || 'unreachable'); // a code the page has words for, else "the site did not answer"
+    throw fail(e.body?.error || (e.status ? `HTTP ${e.status}` : 'unreachable')); // a known code, an error answer, or none
   }
   if (normXId(j.x_id) !== xId || j.id !== (await keepId(kept.frag))) throw fail('mismatch');
   kept = { frag: kept.frag, address: kept.address, xId, stored: true };

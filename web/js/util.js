@@ -1110,6 +1110,14 @@ export async function dropId(fragment) {
   return btoa(String.fromCharCode(...h)).replace(/\+/g, '-').replace(/\//g, '_');
 }
 
+/** Words for a site's failure code: a known code's own words; 'HTTP <status>' (the site answered, with an error and no
+ *  code the page knows) says so; anything else (no answer at all) is "the site did not answer". */
+function failWhy(table, code) {
+  if (Object.hasOwn(table, code)) return table[code];
+  const m = /^HTTP (\d{3})$/.exec(String(code));
+  return m ? `the site answered with an error (HTTP ${m[1]}); try again in a minute` : 'the site did not answer';
+}
+
 const SHORT_FAILS = {
   drop_rate_limited: 'this browser made many links in the last hour',
   drop_daily_limit: 'the site made its most short links for today',
@@ -1145,7 +1153,7 @@ export function postFirstText({ reclaim, short, keepDays }) {
 
 /** Why there is no short link, then that the long link works the same (it never needs this site's store). */
 export function shortLinkFailText(code) {
-  const why = Object.hasOwn(SHORT_FAILS, code) ? SHORT_FAILS[code] : 'the site did not answer';
+  const why = failWhy(SHORT_FAILS, code);
   return `No short link this time (${why}). The long link above opens the same card; X shows it without a preview.`;
 }
 
@@ -1188,7 +1196,7 @@ const KEEP_FAILS = {
 
 /** Why a keep did not happen, in words, and that nothing moved (the money moves only after the site has the card). */
 export function keepErrorText(code) {
-  const why = Object.hasOwn(KEEP_FAILS, code) ? KEEP_FAILS[code] : 'the site did not answer';
+  const why = failWhy(KEEP_FAILS, code);
   return `Could not keep it with your X account: ${why}. Nothing moved: the money is still on this card. ` +
     'You can also send it to your address or pass it on.';
 }
