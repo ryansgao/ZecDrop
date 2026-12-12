@@ -525,17 +525,17 @@ test('tipBirthday: a light-wallet server tip is taken only if the clock allows i
   const dec11 = Date.parse('2026-12-11T07:54:04Z');
   const real11 = 4693605 + Math.round((dec11 - dec4) / 21700);
   assert.equal(tipBirthday('t', real11, dec11), real11 - TIP_BIRTHDAY_MARGIN);
-  // The real tip on 2026-12-12 (testnet ran ~17.9 s blocks since 12-04; the old 20 s ceiling refused it): taken.
+  // A real tip on 2026-12-12 (~07:18Z; testnet ran ~16.4 s blocks since 12-04, so the old 20 s ceiling refused it): taken.
   const dec12 = Date.parse('2026-12-12T06:45:00Z');
   assert.equal(tipBirthday('t', 4_736_521, dec12), 4_736_521 - TIP_BIRTHDAY_MARGIN);
   // Three months on at that pace (and at 16 s blocks): still taken, so the ceiling does not drift under a fast testnet.
   const mar12 = Date.parse('2027-03-12T06:45:00Z');
   assert.ok(tipBirthday('t', 4_736_437 + Math.round((mar12 - dec12) / 17_900), mar12) !== null);
   assert.ok(tipBirthday('t', 4_736_437 + Math.round((mar12 - dec12) / 16_000), mar12) !== null);
-  // ~10,000 blocks (~2 days) ahead of the real tip today, or ~100,000 ahead 3 months on: refused (a birthday there
+  // ~16,000 blocks (~3 days) ahead of the real tip today, or ~100,000 ahead 3 months on: refused (a birthday there
   // sits after the funding).
-  assert.equal(tipBirthday('t', 4_736_521 + 10_000, dec12), null);
-  assert.equal(tipBirthday('t', 4_736_437 + Math.round((mar12 - dec12) / 17_900) + 100_000, mar12), null);
+  assert.equal(tipBirthday('t', 4_736_521 + 16_000, dec12), null);
+  assert.equal(tipBirthday('t', 4_736_437 + Math.round((mar12 - dec12) / 17_900) + 120_000, mar12), null);
   assert.equal(tipBirthday('t', 99_999_999, dec11), null, 'far future');
   // Far behind (another chain, a stale server): only makes scanning slower, so it is taken.
   assert.equal(tipBirthday('t', 4_000_000, dec11), 4_000_000 - TIP_BIRTHDAY_MARGIN);

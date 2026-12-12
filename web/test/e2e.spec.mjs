@@ -1576,7 +1576,8 @@ test('send page, live tip: a plausible tip sets the birthday; a failed or implau
   await expect(page.locator('#height-note')).toHaveText(`From the latest block (${tip}), 5 blocks back.`);
   await expect(page.locator('#height')).toHaveValue(String(tip - 5));
 
-  for (const bad of ['fail', tip + 100_000]) {
+  // Far past any ceiling (a fixed offset from the clock estimate drifts under the ceiling within weeks).
+  for (const bad of ['fail', 99_999_999]) {
     const p2 = await page.context().newPage();
     const answered = await sendWithTip(p2, { tip: bad });
     const clock = await p2.locator('#height').inputValue();

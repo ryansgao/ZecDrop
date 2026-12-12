@@ -84,6 +84,7 @@ rec.tip = { steps: [] };
 try {
   const r = await fetch(`${base}/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock`, {
     method: 'POST', headers: { 'content-type': 'application/grpc-web+proto', 'x-grpc-web': '1' }, body: new Uint8Array(5),
+    signal: AbortSignal.timeout(20_000),
   });
   const tip = r.ok ? latestBlockHeight(new Uint8Array(await r.arrayBuffer())) : null;
   const ok = tip !== null && tipBirthday('t', tip, Date.now()) !== null;
