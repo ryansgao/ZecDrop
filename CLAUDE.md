@@ -57,6 +57,6 @@ If you need a fact not here, read the primary source (ZIP text, crate source) â€
 
 - Testnet first (Zcash testnet + NEAR testnet). Mainnet only behind per-card caps after review.
 - Dates in docs are Berkeley dates (`TZ=America/Los_Angeles date`); clock times carry a zone (`06:35Z`). Dates without a zone written
-  before 2026-12-12 may be one day later than the event; a zoned time next to a date is the authority.
+  up to 2026-12-12 may be one day later than the event; a zoned time next to a date is the authority.
 - Every claim about Zcash behaviour in a PR description cites a ZIP, a file:line in an upstream repo, or a test.
 - Tests run against a real NU7 node (Zebra regtest/testnet), not only mocks.
