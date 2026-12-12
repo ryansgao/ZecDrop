@@ -813,9 +813,12 @@ export function isGiftLink(link) {
   return typeof link === 'string' && /^https:\/\/gift\.zodl\.com\/#v=1&key=z[a-z0-9]+&height=[0-9]+(&|$)/.test(link);
 }
 
-/** Text for the native share sheet in "Send by message" mode. The link travels separately as `url`. */
+/**
+ * Text for the native share sheet in "Send by message" mode. The link travels separately as `url`. No wallet named:
+ * the store Zodl opens main-network cards only (H1 fix 3); which link a message carries is design decision D4.
+ */
 export function bearerShareText() {
-  return 'I sent you some ZEC (private Zcash). Copy this link, then in Zodl: Redeem Gift Card → Paste.';
+  return "I sent you some ZEC (private Zcash). This link is the money: copy it, then paste it in your Zcash wallet's Redeem Gift Card.";
 }
 
 /** ZEC decimal string -> zats (BigInt). Throws on a bad amount. */
@@ -934,7 +937,7 @@ export function fundStepText(state, requestZats = null) {
   switch (state) {
     case 'short':
       return `Send the missing ${zatsToZec(BigInt(requestZats))} ZEC to the card's address: the code and the request below ` +
-        'now ask for it. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.';
+        "now ask for it. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.";
     case 'seen':
       return 'The payment is in a block: nothing more to send. This page says below when it has the confirmations a claim needs.';
     case 'funded':
@@ -1001,11 +1004,14 @@ export function safariLink(href) {
 export const UNTAGGED_POST_TEXT = 'This page knows only the account number, not its @handle, so the post names nobody and ' +
   'X will not tell them about it. Add their @handle to the post on X, or send them the link yourself.';
 
-/** Text of the reply the sender posts. Amount is hidden by default (design §0). */
+/**
+ * Text of the reply the sender posts. Amount is hidden by default (design §0). With no @handle known the post tags
+ * nobody and every follower reads it, so it does not say "you" (H1 fix 4).
+ */
 export function replyText(handle, sealedLink) {
   const to = normHandle(handle);
-  const lead = to ? `@${to} I sent you some ZEC (private Zcash).` : 'I sent you some ZEC (private Zcash).';
-  return `${lead} Only your X account can claim it: ${sealedLink}`;
+  if (!to) return `A ZecDrop for one X account (only that account can open it): ${sealedLink}`;
+  return `@${to} I sent you some ZEC (private Zcash). Only your X account can claim it: ${sealedLink}`;
 }
 
 /** X compose intent. Opened only by a user tap. */
@@ -1211,7 +1217,7 @@ export function shortLinkNote(keepDays) {
  */
 export function postFirstText({ reclaim, short, keepDays }) {
   if (!reclaim) {
-    return 'Post first, then fund. This card has no reclaim copy: if nobody claims it, only the reclaim backup (step 3) gets the money back.' +
+    return 'Post first, then fund. This card has no reclaim copy: if nobody claims it, only the take-back link (step 3) gets the money back.' +
       (short ? ` The short link is kept on this site ${keptFor(keepDays)}; copy the long link below to keep the card longer.` : '');
   }
   if (!short) return "Post first, then fund: the post carries your sealed reclaim copy, so funded money can't be stranded if this page is closed.";
@@ -1372,8 +1378,23 @@ export async function fetchJSON(url, init, ms, fetchFn = globalThis.fetch) {
 
 /** The send page's line when "Make card" could not learn whether this browser is signed in with X (no answer, or an
  *  error answer): making the card anyway would silently leave out the sender proof of someone who is signed in. */
-export const SENDER_CHECK_FAILED_TEXT = 'Could not check your X sign-in just now (this site did not answer), so the card was ' +
+export const SENDER_CHECK_FAILED_TEXT = 'Could not check your X sign-in just now (this site did not answer or is busy), so the card was ' +
   'not made. Try again in a minute.';
+
+/**
+ * The send page's line over a made card once a form field changed (H1 fix 11): the card still asks for what it was made
+ * with, so its pay buttons are off until Make card makes a new one.
+ */
+export function staleCardText(amount) {
+  return `Out of date: this card is still for ${amount} ZEC. Its pay buttons are off; tap Make card for a card with what you changed.`;
+}
+
+/** What "Make card" asks before it replaces a card on the page (H1 fix 11), or null to replace it without asking. */
+export function replaceCardQuestion({ copied, money }) {
+  if (money) return 'Replace this card? It has money on it: keep its link before you make another.';
+  if (!copied) return 'Replace this card? Its link was not copied.';
+  return null;
+}
 
 /** The send page's line when the card module did not load within CARD_MODULE_WAIT_MS. */
 export const CARD_MODULE_SLOW_TEXT = 'The part of this page that makes the card key took too long to load (your connection may ' +

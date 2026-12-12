@@ -103,6 +103,9 @@ async function signIn(page, xId) {
 
 test.beforeEach(async ({ context, baseURL }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  // The send page asks before it replaces a card whose link was not copied (H1 fix 11; tested in plain.spec.mjs):
+  // these tests make one card after another, so the sender says yes.
+  context.on('page', (p) => p.on('dialog', (d) => d.accept().catch(() => {})));
 });
 
 test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as mock:1234 through the relayer, same secret in the Zodl link', async ({ page, baseURL }) => {
@@ -588,7 +591,7 @@ test('production lookup (no dev resolver): a send link\'s numeric id has no hand
   // The post tags nobody, so the page says so and what to do (G2 review).
   await expect(page.locator('#post-untagged')).toBeVisible();
   await expect(page.locator('#post-untagged')).toHaveText(/^This page knows only the account number, not its @handle, so the post names nobody/);
-  expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toMatch(/^I sent you some ZEC/);
+  expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toMatch(/^A ZecDrop for one X account \(only that account can open it\): /);
   expect(problems).toEqual([]);
 });
 
@@ -1812,7 +1815,7 @@ test('@handle lookup busy or down: the page says so and offers the numeric id; a
   });
   let answer = { status: 429, json: { error: 'rate_limited' } };
   await page.route('**/api/attestor/lookup*', (route) => (answer === 'down' ? route.abort() : route.fulfill(answer)));
-  const DOWN = 'Could not look up @handles just now. Enter the numeric X id, or try again in a minute.';
+  const DOWN = 'Could not look up @handles just now. Try again in a minute. You can also enter the numeric X id.';
   await page.goto('/s');
   await page.locator('#mode-x').check();
   await page.locator('#to').fill('@alice');
@@ -1836,7 +1839,7 @@ test('@handle lookup busy or down: the page says so and offers the numeric id; a
   answer = { status: 404, json: { error: 'no_such_account' } };
   await page.locator('#to').fill('@nobody_here');
   await page.locator('#to').blur();
-  await expect(page.locator('#to-info')).toHaveText('Unknown account. Check the @handle, or enter the numeric X id.');
+  await expect(page.locator('#to-info')).toHaveText('No X account with that @handle. Check the spelling. You can also enter the numeric X id.');
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toHaveText('Enter who gets it: a numeric X id or @handle.'); // lookup is on here, as in the label
   // And a working lookup still resolves.
@@ -2802,7 +2805,7 @@ test('short-link store refusing or down: the send page posts the long link and s
   await expect(page.locator('#short-note')).toHaveText('No short link this time (the short-link store is full). The long link above opens the same card; X shows it without a preview.');
   await expect(page.locator('#long-link')).toBeHidden();
   // Made without a reclaim copy: the page never says the post leads to one.
-  await expect(page.locator('#post-first')).toHaveText('Post first, then fund. This card has no reclaim copy: if nobody claims it, only the reclaim backup (step 3) gets the money back.');
+  await expect(page.locator('#post-first')).toHaveText('Post first, then fund. This card has no reclaim copy: if nobody claims it, only the take-back link (step 3) gets the money back.');
   expect(new URL(await page.locator('#post').getAttribute('href')).searchParams.get('text')).toContain(card.sealed);
   // A server that answers with another id than the page's own hash of the link is not trusted either.
   await page.unroute('**/api/attestor/drops');

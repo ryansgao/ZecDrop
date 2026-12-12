@@ -94,6 +94,9 @@ async function scanQr(page) {
 
 test.beforeEach(async ({ context, baseURL }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  // The send page asks before it replaces a card whose link was not copied (H1 fix 11; tested in plain.spec.mjs):
+  // these tests make one card after another, so the sender says yes.
+  context.on('page', (p) => p.on('dialog', (d) => d.accept().catch(() => {})));
 });
 
 test('payment request: the QR code scans to zcash:<card address>?amount=<face value + 0.0001>, copy buttons, tap link; no chain here, so it says it cannot watch', async ({ page, baseURL }) => {

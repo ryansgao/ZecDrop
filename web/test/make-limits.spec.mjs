@@ -200,7 +200,8 @@ test('send page: several slow steps, each within its own limit, end at the whole
   expect(n['/api/attestor/drops']).toBe(1);
 });
 
-test('send page: a session read that does not answer stops "Make card" (no unsigned card made in silence); a retry asks again', async ({ page }) => {
+test('send page: a session read that does not answer stops "Make card" where this browser was seen signed in (no unsigned card made in silence); a retry asks again', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('zecdrop-sender-seen', '1')); // a session read here said "signed in" before
   await page.clock.install();
   const session = await stall(page, (u) => u.pathname === '/api/attestor/session');
   await page.goto('/s#to=1234&a=0.05');
@@ -218,6 +219,22 @@ test('send page: a session read that does not answer stops "Make card" (no unsig
   await page.locator('#make').click();
   await waitMade(page, '#result');
   await expect(page.locator('#sender-line')).toContainText('not signed in with X'); // true now: the site said so
+});
+
+test('send page: a session read that does not answer, on a browser never seen signed in, makes the card without the sender proof and offers the sign-in (lead 7 R11)', async ({ page }) => {
+  await page.clock.install();
+  const session = await stall(page, (u) => u.pathname === '/api/attestor/session');
+  await page.goto('/s#to=1234&a=0.05');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#to-confirm').check();
+  await expect.poll(() => session.held.length).toBe(1);
+  await page.locator('#make').click();
+  await page.clock.fastForward(MAKE_REQUEST_WAIT_MS + 1_000);
+  await waitMade(page, '#result');
+  await expect(page.locator('#sender-signin')).toBeVisible();
+  await expect(page.locator('#sender-line')).toContainText('not signed in with X');
+  expect(new URLSearchParams((await page.locator('#sealed').inputValue()).split('#')[1]).get('p')).toBeNull();
+  await session.free();
 });
 
 /** A sealed testnet card for X id 1234 made on /s (Post mode, signed out). */

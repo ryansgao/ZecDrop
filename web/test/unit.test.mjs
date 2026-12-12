@@ -18,6 +18,7 @@ import {
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from '../js/util.js';
+import { replaceCardQuestion, SENDER_CHECK_FAILED_TEXT, staleCardText } from '../js/util.js'; // H1 fixes
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
   assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
@@ -59,6 +60,8 @@ test('reply text, compose intent and Safari link', () => {
   const t = replyText('alice', link);
   assert.equal(t, `@alice I sent you some ZEC (private Zcash). Only your X account can claim it: ${link}`);
   assert.ok(!replyText(null, link).includes('@'));
+  // H1 fix 4: a post that tags nobody is read by every follower, so it does not say "you".
+  assert.equal(replyText(null, link), `A ZecDrop for one X account (only that account can open it): ${link}`);
   const u = new URL(composeIntent(t));
   assert.equal(u.origin + u.pathname, 'https://x.com/intent/tweet');
   assert.equal(u.searchParams.get('text'), t); // & and # in the sealed link survive encoding
@@ -224,6 +227,7 @@ test('bearer link: made and parsed by packages/card WASM, 32-byte secret, HRP ma
   assert.ok(!isGiftLink('https://evil.example/#v=1&key=zgifttest1abc&height=1'));
   assert.ok(!isGiftLink('https://gift.zodl.com/#v=1&height=1'));
   assert.ok(!bearerShareText().includes('http')); // the link travels as the share's url, once
+  assert.doesNotMatch(bearerShareText(), /Zodl/); // H1 fix 3: no wallet the test network cannot use
 });
 
 test('dev server proxy passes cookies both ways (the attestor binds OAuth state to the browser with one)', async () => {
@@ -1164,10 +1168,10 @@ test('post-first line (A3 review): with a short link the reclaim copy is promise
   for (const sh of [true, false]) {
     const t = postFirstText({ reclaim: false, short: sh, keepDays: 365 });
     assert.doesNotMatch(t, /leads to your|carries your/);
-    assert.match(t, /no reclaim copy: if nobody claims it, only the reclaim backup \(step 3\) gets the money back/);
+    assert.match(t, /no reclaim copy: if nobody claims it, only the take-back link \(step 3\) gets the money back/);
   }
   assert.equal(postFirstText({ reclaim: false, short: false, keepDays: null }),
-    'Post first, then fund. This card has no reclaim copy: if nobody claims it, only the reclaim backup (step 3) gets the money back.');
+    'Post first, then fund. This card has no reclaim copy: if nobody claims it, only the take-back link (step 3) gets the money back.');
   assert.match(postFirstText({ reclaim: false, short: true, keepDays: 30 }), /back\. The short link is kept on this site for 30 days; copy the long link below to keep the card longer\.$/);
   assert.equal(shortLinkNote(365), 'Short link: X shows a preview card with it. This site keeps it for 365 days; the long link below opens the same card without it.');
   assert.match(shortLinkNote(null), /This site keeps it for a limited time;/);
@@ -1314,7 +1318,8 @@ test('F10: a funding check against a server on another Zcash network stops the w
 test('F10: the send page\'s "Fund it" step says what is true per watch state: the ask, the missing amount, or nothing more to send', () => {
   for (const st of ['waiting', 'behind', 'off', 'stopped', undefined]) assert.equal(fundStepText(st, 5_010_000n), null, String(st));
   assert.equal(fundStepText('short', 10_000n), "Send the missing 0.0001 ZEC to the card's address: the code and the request below now ask " +
-    'for it. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.');
+    "for it. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.");
+  assert.doesNotMatch(fundStepText('short', 10_000n), /Zodl/); // H1 fix 3: the store Zodl cannot pay a testnet card
   for (const st of ['seen', 'funded', 'claimed']) {
     assert.match(fundStepText(st, null), /nothing more to send/i, st);
     assert.doesNotMatch(fundStepText(st, null), /\bSend \d|scan the code/i, st);
@@ -1566,4 +1571,16 @@ test('time limits: never shorter than the deployed proxy waits, well above the s
     assert.match(t, /took too long/);
     assert.match(t, /No card was made and no money moved\. Tap Make card to try again\.$/);
   }
+});
+
+test('H1 fix 11: the out-of-date line names the amount the card was made for; Make card asks before replacing an uncopied or funded card', () => {
+  assert.equal(staleCardText('0.05'), 'Out of date: this card is still for 0.05 ZEC. Its pay buttons are off; tap Make card for a card with what you changed.');
+  assert.equal(replaceCardQuestion({ copied: false, money: false }), 'Replace this card? Its link was not copied.');
+  assert.equal(replaceCardQuestion({ copied: true, money: true }), 'Replace this card? It has money on it: keep its link before you make another.');
+  assert.equal(replaceCardQuestion({ copied: false, money: true }), 'Replace this card? It has money on it: keep its link before you make another.');
+  assert.equal(replaceCardQuestion({ copied: true, money: false }), null);
+});
+
+test('lead 7 B: the sender-check line says the site may have answered busy, not only not at all', () => {
+  assert.match(SENDER_CHECK_FAILED_TEXT, /did not answer or is busy/);
 });

@@ -17,10 +17,14 @@ import {
 } from './util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine, RECLAIM_IS_RECIPIENT_TEXT } from './util.js'; // G2, own line: keeps merges small
 import { CARD_MODULE_SLOW_TEXT, CARD_MODULE_WAIT_MS, MAKE_REQUEST_WAIT_MS, MAKE_SLOW_TEXT, makeWaitMs, SENDER_CHECK_FAILED_TEXT, within } from './util.js'; // time limits (util.js), own line: keeps merges small
+import { claimHereLink, replaceCardQuestion, staleCardText } from './util.js'; // H1 fixes, own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
 const STASHED_FIELDS = ['to', 'amount', 'from', 'height', 'network'];
+// Set while a send-page session read said "signed in" (this browser), removed when one said "signed out": when the read
+// fails, only a browser with this mark (or a tab just back from X sign-in) is stopped from making an unsigned card.
+const SENDER_SEEN = 'zecdrop-sender-seen';
 
 const config = await loadConfig();
 // sealed: the long link; postLink: what to post (the short link when the site kept one, else the long link).
@@ -55,9 +59,68 @@ window.addEventListener('hashchange', () => location.reload());
 
 show('dev-banner', config.mode === 'mock');
 show('handle-ok', !!(config.lookup || config.devResolver)); // the label offers @handle wherever resolveAccount can look one up
+if (!(config.lookup || config.devResolver)) $('from').placeholder = 'your numeric X id';
+// Regtest is the dev server's chain: no visitor's wallet pays it and the live site cannot watch it (H1 fix 12).
+if (config.mode !== 'mock') $('network').querySelector('option[value="r"]')?.remove();
 $('network').value = config.network || 't';
 
 // ---- mode switch ----
+
+// ---- the card on the page (H1 fix 11): out of date after an edit, never replaced or left without asking ----
+
+// shown: the card on screen ({ amount }), or null. copied: its link (or the post, the long link, the backup) went out
+// of this page. stale: a form field changed since it was made.
+const onPage = { shown: null, copied: false, stale: false };
+
+function shown(card, f) {
+  onPage.shown = { amount: f.amount };
+  onPage.copied = false;
+  setStale(false);
+}
+
+/** Money was seen on the card on screen (in a block, short, enough, or already moved out). */
+function cardHasMoney() {
+  return ['short', 'seen', 'funded', 'claimed'].includes($('fund-status').dataset.state);
+}
+
+/** Before the card on screen goes away: true to go on (nothing to lose, or the sender said yes). */
+function mayReplaceCard() {
+  if (!onPage.shown) return true;
+  const q = replaceCardQuestion({ copied: onPage.copied, money: cardHasMoney() && $('fund-status').dataset.state !== 'claimed' });
+  return !q || confirm(q);
+}
+
+/** Marks the card on screen out of date (or current again): its pay buttons ask for what it was made with. */
+function setStale(on) {
+  onPage.stale = on;
+  for (const el of document.querySelectorAll('.stale-note')) {
+    el.textContent = on ? staleCardText(onPage.shown.amount) : '';
+    el.hidden = !on;
+  }
+  for (const id of ['copy-amount', 'copy-request', 'copy-address', 'copy-bearer-address']) $(id).disabled = on;
+  if (on) show('fund-request', false);
+  else if (funding.request) show('fund-request', true);
+}
+
+for (const id of ['to', 'from', 'amount', 'height', 'network']) {
+  $(id).addEventListener('input', () => {
+    if (onPage.shown && !onPage.stale) setStale(true);
+  });
+}
+
+function linkWentOut() {
+  onPage.copied = true;
+}
+
+// Leaving the page while the card's money may be on its way and no copy of its link left the page (a phone can close a
+// tab without asking: this is the desktop net).
+addEventListener('beforeunload', (e) => {
+  if (!onPage.shown || onPage.copied) return;
+  const st = $('fund-status').dataset.state;
+  if (st === 'off' || st === 'claimed') return;
+  e.preventDefault();
+  e.returnValue = '';
+});
 
 function mode() {
   return $('mode-x').checked ? 'x' : 'bearer';
@@ -71,8 +134,18 @@ function applyMode() {
   if (mode() === 'x') loadSender(); // only Post mode signs anyone in: Send by message never asks the attestor
 }
 $(sendModeFor(location.hash) === 'x' || restored?.mode === 'x' ? 'mode-x' : 'mode-bearer').checked = true;
-$('mode-x').addEventListener('change', applyMode);
-$('mode-bearer').addEventListener('change', applyMode);
+let modeShown = mode();
+function modeChanged() {
+  if (!mayReplaceCard()) {
+    $(modeShown === 'x' ? 'mode-x' : 'mode-bearer').checked = true; // the sender kept the card: stay where it is
+    return;
+  }
+  modeShown = mode();
+  onPage.shown = null;
+  applyMode();
+}
+$('mode-x').addEventListener('change', modeChanged);
+$('mode-bearer').addEventListener('change', modeChanged);
 
 // Bot send link: #to=<recipient id>&a=<amount>&from=<sender id> (FORMAT-v1 §6). The page shows each value and lets
 // the user correct it; nothing is acted on until "Make card" is tapped. Neither to= nor from= is trusted silently:
@@ -86,6 +159,7 @@ $('from').value = frag.from || '';
 let fromTyped = false;
 if (restored) {
   for (const k of STASHED_FIELDS) if (typeof restored[k] === 'string') $(k).value = restored[k];
+  if (!$('network').value) $('network').value = config.network || 't'; // a stashed network this page no longer offers
   fromTyped = !!restored.fromTyped;
 }
 if (signInReturn?.kind === 'error') {
@@ -193,8 +267,8 @@ function describe(u) {
   return s;
 }
 
-const LOOKUP_DOWN = 'Could not look up @handles just now. Enter the numeric X id, or try again in a minute.';
-const unknownText = () => (config.devResolver || config.lookup ? 'Unknown account. Check the @handle, or enter the numeric X id.' : 'Enter the numeric X id (not the handle).');
+const LOOKUP_DOWN = 'Could not look up @handles just now. Try again in a minute. You can also enter the numeric X id.';
+const unknownText = () => (config.devResolver || config.lookup ? 'No X account with that @handle. Check the spelling. You can also enter the numeric X id.' : 'Enter the numeric X id (not the handle).');
 
 let lookupSeq = 0;
 async function lookup() {
@@ -283,6 +357,12 @@ function fromNote() {
 /** Shows who is signed in (or the sign-in offer) and points the untouched reclaim field at the signed-in account. */
 function setSender(s) {
   sender = s && normXId(s.x_id) && /^[A-Za-z0-9_]{1,15}$/.test(s.handle || '') ? s : null;
+  try {
+    if (s) localStorage.setItem(SENDER_SEEN, '1');
+    else localStorage.removeItem(SENDER_SEEN);
+  } catch {
+    // storage blocked: a failed session read then stops only a tab back from X sign-in
+  }
   show('sender-session', !!sender);
   show('sender-signin', !sender);
   if (sender) {
@@ -317,10 +397,26 @@ function loadSender() {
     },
     () => {
       senderLoad = null;
+      // Nothing says this browser is signed in: offer the sign-in, and Make card goes on without the sender proof.
+      if (!sender && !signInSeen()) show('sender-signin', true);
       return false;
     },
   );
   return senderLoad;
+}
+
+/**
+ * Whether this browser shows signs of a send-page sign-in: this tab is back from X sign-in, or a session read here said
+ * "signed in" and none has said "signed out" since. Only then does a failed session read stop Make card (lead 7 R11): a
+ * card made without the proof of someone who is signed in would look like a stranger's.
+ */
+function signInSeen() {
+  if (signInReturn) return true;
+  try {
+    return localStorage.getItem(SENDER_SEEN) === '1';
+  } catch {
+    return false;
+  }
 }
 
 $('sender-signin-btn').addEventListener('click', () => {
@@ -386,7 +482,12 @@ function commonFields() {
   if (!amount) return fail('Enter an amount in ZEC, at most 8 decimals.');
   if (!aboveDust(amount)) return fail('Amounts of 0.00005 ZEC or less can show as 0 in some wallets, so the smallest card is 0.0001 ZEC.');
   const heightStr = $('height').value.trim();
-  if (!/^(0|[1-9][0-9]{0,9})$/.test(heightStr)) return fail('Enter the birthday height (a block number).');
+  if (!/^(0|[1-9][0-9]{0,9})$/.test(heightStr)) {
+    // The field sits in the closed "Network and scan height" fold: open it and put the cursor there (H1 fix 13).
+    $('height').closest('details').open = true;
+    $('height').focus();
+    return fail('Enter the birthday height (a block number).');
+  }
   return { amount, network: $('network').value, height: Number(heightStr) };
 }
 
@@ -420,10 +521,12 @@ async function makeBearer(live) {
   if (!isGiftLink(card.link)) throw new Error('card module gave no gift.zodl.com link');
   state.card = card;
   $('bearer-link').value = card.link;
+  setText('bearer-here-link', claimHereLink(location.origin, card.link));
   setText('bearer-address', card.address);
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(f.amount)));
   show('share-link', typeof navigator.share === 'function');
   madeBy();
+  shown(card, f);
   startFunding('bearer-result', card, f);
   show('bearer-result', true);
   $('bearer-result').dataset.ready = '1';
@@ -527,12 +630,12 @@ async function makeSealed(live) {
   if (!f) return;
   const { amount, network, height } = f;
   // A signed-in sender's link carries the proof: never race the session check, and never guess it when it did not answer.
-  if (!live(await loadSender())) return fail(SENDER_CHECK_FAILED_TEXT);
+  if (!live(await loadSender()) && (sender || signInSeen())) return fail(SENDER_CHECK_FAILED_TEXT);
 
   const fromRaw = $('from').value.trim();
   if (fromRaw && !state.reclaim) live(await lookupFrom());
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
-  if (fromRaw && !senderId) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your numeric X id, or leave it empty.'}`);
+  if (fromRaw && !senderId) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your X @handle or numeric X id, or leave it empty.'}`);
   if (senderId && senderId === rec.id) return fail(RECLAIM_IS_RECIPIENT_TEXT);
   if (reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
     show('from-confirm-row', true);
@@ -581,8 +684,14 @@ async function makeSealed(live) {
   setText('post-untagged', rec.handle ? '' : UNTAGGED_POST_TEXT);
   show('post-untagged', !rec.handle);
   setText('address', card.address);
+  // Step 3: the unsealed card, shown, with how to use it. Without a reclaim copy it is the sender's only way back.
+  setText('backup-head', s ? '3. Optional: save a reclaim backup' : '3. Save your take-back link (your only way back)');
+  setText('copy-backup', s ? 'Copy reclaim backup' : 'Copy take-back link');
+  $('backup-link').value = card.link;
+  setText('backup-here-link', claimHereLink(location.origin, card.link));
   document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(amount)));
   madeBy();
+  shown(card, f);
   startFunding('result', card, f);
   setText('sealed-to', kn.kind === 'keyservice' ? 'Sealed with the regtest key service (dev only).'
     : kn.dev ? `Sealed to the dev key network (gate ${kn.gate}), not NEAR testnet: dev only.`
@@ -600,10 +709,13 @@ let makeSeq = 0;
 const STOPPED = Symbol('make stopped');
 
 $('make').addEventListener('click', async () => {
+  if (!mayReplaceCard()) return;
   stopFunding();
   show('form-error', false);
   show('result', false);
   show('bearer-result', false);
+  onPage.shown = null;
+  setStale(false);
   const btn = $('make');
   btn.disabled = true;
   btn.textContent = 'Making card…';
@@ -781,13 +893,19 @@ document.addEventListener('visibilitychange', () => {
 
 // ---- result buttons ----
 
+$('post').addEventListener('click', linkWentOut); // the post carries the link
+
 $('copy-link').addEventListener('click', async (ev) => {
-  if (state.card?.link && (await copyText(state.card.link, 'clip-fallback'))) flash(ev.target, 'Copied: send it privately');
+  if (state.card?.link && (await copyText(state.card.link, 'clip-fallback'))) {
+    linkWentOut();
+    flash(ev.target, 'Copied: send it privately');
+  }
 });
 $('share-link').addEventListener('click', async () => {
   if (!state.card?.link) return;
   try {
     await navigator.share({ title: 'ZEC gift card', text: bearerShareText(), url: state.card.link });
+    linkWentOut();
   } catch {
     // cancelled, or the share sheet is unavailable: the Copy link button still works
   }
@@ -796,10 +914,16 @@ $('copy-bearer-address').addEventListener('click', async (ev) => {
   if (state.card && (await copyText(state.card.address, 'clip-fallback'))) flash(ev.target, 'Copied address');
 });
 $('copy-post-link').addEventListener('click', async (ev) => {
-  if (state.postLink && (await copyText(state.postLink, 'clip-fallback'))) flash(ev.target, 'Copied');
+  if (state.postLink && (await copyText(state.postLink, 'clip-fallback'))) {
+    linkWentOut();
+    flash(ev.target, 'Copied');
+  }
 });
 $('copy-sealed').addEventListener('click', async (ev) => {
-  if (state.sealed && (await copyText(state.sealed, 'clip-fallback'))) flash(ev.target, 'Copied');
+  if (state.sealed && (await copyText(state.sealed, 'clip-fallback'))) {
+    linkWentOut();
+    flash(ev.target, 'Copied');
+  }
 });
 $('copy-address').addEventListener('click', async (ev) => {
   if (state.card && (await copyText(state.card.address, 'clip-fallback'))) flash(ev.target, 'Copied address');
@@ -812,7 +936,10 @@ $('copy-request').addEventListener('click', async (ev) => {
   if (funding.request && (await copyText(funding.request, 'clip-fallback'))) flash(ev.target, 'Copied payment request');
 });
 $('copy-backup').addEventListener('click', async (ev) => {
-  if (state.card?.link && (await copyText(state.card.link, 'clip-fallback'))) flash(ev.target, 'Copied backup');
+  if (state.card?.link && (await copyText(state.card.link, 'clip-fallback'))) {
+    linkWentOut();
+    flash(ev.target, 'Copied backup');
+  }
 });
 
 // Last, once every handler and field above is in place: show the chosen mode (Post mode also asks who is signed in).

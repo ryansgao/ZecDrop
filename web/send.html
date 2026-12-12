@@ -48,11 +48,11 @@
       <div id="sender-error" class="error" role="alert" hidden></div>
 
       <label for="from">Reclaim copy goes to: your X account</label>
-      <input id="from" inputmode="text" autocomplete="off" spellcheck="false" placeholder="your numeric X id, or empty for no reclaim via X">
+      <input id="from" inputmode="text" autocomplete="off" spellcheck="false" placeholder="@yourhandle">
       <div id="from-info" class="info" hidden></div>
       <div id="from-note" class="info warn-text" hidden></div>
       <label id="from-confirm-row" class="check" hidden><input type="checkbox" id="from-confirm"><span>This is my own X account. I want it to be able to take the money back.</span></label>
-      <div class="small">A second sealed copy that only this X account can open, so you can take the money back any time before it is claimed (if you both claim at once, the first claim to reach a block wins). A send link can be made by anyone, so check this is you.</div>
+      <div class="small" id="from-help">A second sealed copy that only this X account can open, so you can take the money back any time before it is claimed (if you both claim at once, the first claim to reach a block wins). A send link can be made by anyone, so check this is you. Leave it empty for no take-back through X.</div>
     </div>
 
     <label for="amount">Amount (ZEC)</label>
@@ -77,17 +77,18 @@
 
   <section id="bearer-result" hidden>
     <p class="ok">Card made. <span class="made-by"></span></p>
+    <p class="stale-note warn-text" role="status" hidden></p>
     <p class="banner warn" id="bearer-warning">Anyone who sees this link can take the money — send it privately, never in a public post.</p>
 
     <h2>1. Send the link</h2>
-    <p class="small">Copy or share it now, in a private message. Keep your own copy too: until it is redeemed, you can take the money back by redeeming the same link in your Zodl.</p>
+    <p class="small">Copy or share it now, in a private message. Keep your own copy too: until it is claimed, you can take the money back. To take it back, open your copy of the link on this site and use Send to my Zcash address: <code id="bearer-here-link" class="wrap"></code></p>
     <button id="copy-link" class="primary" type="button">Copy link</button>
     <button id="share-link" type="button" hidden>Share…</button>
     <textarea id="bearer-link" readonly rows="3" spellcheck="false"></textarea>
     <p class="small">The recipient pastes it into Zodl → Redeem Gift Card. Tapping the link does not redeem it: they copy it, then paste it in Zodl.</p>
 
     <h2>2. Fund it</h2>
-    <p class="fund-ask">Send <b class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.</p>
+    <p class="fund-ask">Send <b class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.</p>
     <p class="fund-done" hidden></p>
     <div class="fund-slot"></div>
     <button id="copy-bearer-address" type="button">Copy card address</button>
@@ -96,6 +97,7 @@
 
   <section id="result" hidden>
     <p class="ok">Card made. <span id="made-by" class="made-by"></span></p>
+    <p class="stale-note warn-text" role="status" hidden></p>
     <p id="sealed-to" class="small"></p>
     <p id="sender-line" class="small" hidden></p>
 
@@ -104,7 +106,7 @@
     <p id="post-untagged" class="small" hidden></p>
     <a id="post" class="button primary" target="_blank" rel="noopener noreferrer">Post to X</a>
     <button id="copy-post-link" type="button">Copy link</button>
-    <input id="post-link" readonly spellcheck="false">
+    <textarea id="post-link" readonly rows="2" spellcheck="false"></textarea>
     <p id="short-note" class="small" hidden></p>
     <details id="long-link">
       <summary>Long link</summary>
@@ -114,15 +116,17 @@
     </details>
 
     <h2>2. Fund it</h2>
-    <p class="fund-ask">Send <b id="fund-amount" class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Scan the code with your wallet app (Zodl: Scan), or copy the address and amount: Zodl → Send → Paste.</p>
+    <p class="fund-ask">Send <b id="fund-amount" class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.</p>
     <p class="fund-done" hidden></p>
     <div class="fund-slot"></div>
     <button id="copy-address" type="button">Copy card address</button>
     <code id="address" class="wrap"></code>
 
-    <h2>3. Optional: save a reclaim backup</h2>
+    <h2 id="backup-head">3. Optional: save a reclaim backup</h2>
     <p class="small">The unsealed card. Anyone holding it can take the money, so keep it private (a password manager, not a chat). Anything you copy can be read by other apps until something else is copied.</p>
     <button id="copy-backup" type="button">Copy reclaim backup</button>
+    <textarea id="backup-link" readonly rows="3" spellcheck="false"></textarea>
+    <p class="small">To take the money back, open this link on this site and use Send to my Zcash address: <code id="backup-here-link" class="wrap"></code></p>
   </section>
   <!-- Paying the card (BACKLOG E2): moved into the shown result's .fund-slot by js/send.js. -->
   <div id="fund-pay" hidden>
