@@ -792,12 +792,18 @@ function takeDownCard() {
   setStale(false);
 }
 
+/** "Done" marks (tests wait on them) on the result shown, if any. */
+function markReady() {
+  for (const id of ['result', 'bearer-result']) if (!$(id).hidden) $(id).dataset.ready = '1';
+}
+
 $('make').addEventListener('click', async () => {
   show('form-error', false);
-  if (onPage.shown && !(await mayMakeOverCard())) return;
-  show('form-error', false);
-  // "Done" marks (tests wait on them) go while this make runs, and come back on the card still shown if it fails.
+  // The "done" marks go while this make runs, lookups before the question included, and come back on the card still
+  // shown if it does not go ahead or fails.
   for (const id of ['result', 'bearer-result']) delete $(id).dataset.ready;
+  if (onPage.shown && !(await mayMakeOverCard())) return markReady();
+  show('form-error', false);
   const btn = $('make');
   btn.disabled = true;
   btn.textContent = 'Making card…';
@@ -822,7 +828,7 @@ $('make').addEventListener('click', async () => {
     if (e !== STOPPED) fail(e?.said ? e.message : e?.timeout ? MAKE_SLOW_TEXT : `Could not make the card: ${errorLine(e)}`);
   } finally {
     makeSeq++; // this make is over: anything of it still running finds itself stopped
-    for (const id of ['result', 'bearer-result']) if (!$(id).hidden) $(id).dataset.ready = '1';
+    markReady();
     btn.disabled = false;
     btn.textContent = 'Make card';
   }

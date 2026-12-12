@@ -331,6 +331,25 @@ test('a make that goes ahead after "Replace this card?" swaps the card for the n
   expect(await leaveAsks(page)).toBe(true); // the new card's link was not copied either
 });
 
+test('the done mark leaves the card on the page while typed accounts are looked up before "Replace this card?", and comes back on No', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  let release;
+  const held = new Promise((r) => (release = r));
+  await page.route('**/api/dev/x-user*', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.locator('#to').fill('4321');
+  await page.locator('#make').click();
+  await expect(page.locator('#result')).not.toHaveAttribute('data-ready', '1');
+  expect(asked).toEqual([]);
+  release();
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(page.locator('#result')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#result')).toBeVisible();
+});
+
+
 test('Post mode: an unticked confirm (recipient or reclaim copy) is said before "Replace this card?", and the card stays (review round 2, finding 1)', async ({ page }) => {
   const asked = await postCardNotCopied(page);
   await page.locator('#to-confirm').uncheck();
