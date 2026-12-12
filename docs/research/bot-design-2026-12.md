@@ -214,6 +214,18 @@ could derive any key. The bot adds no new hole: it holds only its own request-si
 the kept balance "held in trust by the operator", not non-custodial. Do not put real money in kept balances on
 mainnet until the mainnet fixes land, and even then only behind per-account caps.**
 
+**The trade-off, side by side (added after review, 2026-12-13).** The same operator trust already applies to every
+sealed card until its recipient claims it; a kept balance only makes money sit sealed for longer.
+
+| Way to pay a bot send | Who could move the money before it reaches @bob | Taps and apps for the sender | Fits |
+|---|---|---|---|
+| **Kept balance** (recommended default) | the attestor operator (as above), for as long as the balance sits there | one tap on the signed-in page, no other app | small, frequent tips; cap the balance per account |
+| **Pay each send from your own wallet** (QR / ZIP 321 for face value plus reserve, straight into @bob's card) | nobody before the payment; after it, the same operator trust as any sealed card until @bob claims | one tap, then a jump to a Zcash wallet app and its own confirm (about 20-40 s more) | larger amounts, people who keep money in their own wallet |
+
+Offer both on the same page: the kept balance when it covers the amount, the QR path always available, and the QR
+path chosen by default above the per-account cap. Neither is trustless in v1; the difference is only how much money
+sits sealed, and for how long.
+
 **Why change goes to a fresh kept card.** It keeps the balance young, which matters because opening scans every
 block since the card's birthday (C4: a week-old card waits over a minute). A balance that is spent from often stays
 fast. Within the same page visit, the page already holds the fresh card's key, so a second send needs no new key
