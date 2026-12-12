@@ -8,7 +8,8 @@
 // any other key is refused (400 bad_keep), as is a request body with any field besides `link`. The envelope opens only
 // through the key network for that X id (FORMAT-v1 section 3), so the store cannot open a card. A leak of the file alone
 // shows how many cards some unknown ids keep and when (the owner tag is an HMAC under a key the file does not hold);
-// with the key file too, which ids keep cards. Never the money.
+// with the key file too, which ids keep cards. Neither opens a card; the attestor's signing key beside them does (it can
+// attest any X id), so the volume and its backups need that key's protection (docs/KEEP.md).
 //
 // Separate from the short-link store (src/drops.js) on purpose: different lifetime (no expiry: a kept card has no
 // on-chain expiry and this is its store), different reader (a session of one id, not anyone with the id), different
@@ -86,13 +87,20 @@ export function ownerTag(key, xId) {
 
 /**
  * The keep key (32 random bytes) in a 0600 JSON file next to the attestor key, created on first start. Its own file, not
- * derived from the signing key: rotating the attestor key must not make every kept card unlistable.
+ * derived from the signing key: rotating the attestor key must not make every kept card unlistable. With `store` (the
+ * keeps.jsonl path): a missing key file next to a store that holds cards is an error, never a new key, because a new key
+ * would make every card in it unlistable for its owner while they still count toward the caps (a partial restore, a
+ * file deleted by hand: restore the key file instead).
  */
-export function loadOrCreateKeepKey(path) {
+export function loadOrCreateKeepKey(path, { store = null } = {}) {
   if (existsSync(path)) {
     const k = hexToBytes(JSON.parse(readFileSync(path, 'utf8')).keep_key);
     if (k.length !== 32) throw new Error('bad keep key file');
     return k;
+  }
+  if (store && existsSync(store) && readFileSync(store, 'utf8').trim()) {
+    throw new Error(`the keep key ${path} is missing but ${store} holds kept cards: restore the key file from the same ` +
+      'backup as the store (a new key would make every kept card in it unlistable)');
   }
   const k = randomBytes(32);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -198,7 +206,14 @@ export class KeepStore {
     const e = { owner, fragment, t: this.now() };
     // Written before it counts as kept: the page moves money into the card only after this answers.
     if (this.path) {
-      appendFileSync(this.path, (this.torn ? '\n' : '') + JSON.stringify({ id, o: owner, f: fragment, t: e.t }) + '\n', { mode: 0o600 });
+      try {
+        appendFileSync(this.path, (this.torn ? '\n' : '') + JSON.stringify({ id, o: owner, f: fragment, t: e.t }) + '\n', { mode: 0o600 });
+      } catch (err) {
+        // A write that failed part-way (disk full, an I/O error) may have left part of a line: the next write starts a
+        // new line, so that part is the only line lost, never the next, acknowledged card (at worst a blank line).
+        this.torn = true;
+        throw err;
+      }
       this.torn = false;
     }
     this.#add(id, e);

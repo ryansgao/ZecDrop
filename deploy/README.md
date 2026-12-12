@@ -55,7 +55,9 @@ Run from the repo root.
    first claim whose signature check fails. The gate account, and so every sealed card, stays the same.
    Keep the `attestor-data` volume: a new attestor key means running this step again. The volume also holds
    `keeps.jsonl` and `keeps-key.json` (BACKLOG D4): recipients' kept cards are found only through them, so the volume
-   must be backed up and never recreated empty.
+   must be backed up and never recreated empty. A backup is as sensitive as the attestor key itself: with that key
+   anyone can attest any X id and open every kept card listed beside it (`docs/KEEP.md`), so keep backups encrypted
+   and restore the key files with the stores (the attestor refuses to start on `keeps.jsonl` without `keeps-key.json`).
 5. **Check.** `curl -s http://127.0.0.1:8820/health`, `.../api/attestor/health` (`"mode":"real"`),
    `.../api/near/health` and `.../api/near/config` (the gate, `v1.signer-prod.testnet`, domain 2, and the attestor key
    from step 4).

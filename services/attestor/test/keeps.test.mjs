@@ -4,7 +4,8 @@
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -289,6 +290,75 @@ test('the file: a torn last line (a crash during an append) is skipped alone; th
   const l3 = kept();
   restarted.put('1234', l3);
   assert.ok(!readFileSync(path, 'utf8').includes('\n\n'));
+});
+
+test('the file: an append that fails part-way in a running attestor (disk full) loses only its own line; the next card goes on its own line and survives a restart', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keeps-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'keeps.jsonl');
+  const key = randomBytes(32);
+  let clock = T0;
+  const store = new KeepStore({ path, key, now: () => (clock += 1) });
+  const l1 = kept();
+  store.put('1234', l1);
+  // The disk fills during the next write: part of its line reaches the file, then the write throws.
+  const real = fs.appendFileSync;
+  const restore = () => {
+    fs.appendFileSync = real;
+    syncBuiltinESMExports();
+  };
+  t.after(restore);
+  const failing = (written) => (p, data, o) => {
+    if (written) real(p, data.slice(0, written), o);
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  };
+  fs.appendFileSync = failing(100);
+  syncBuiltinESMExports();
+  const lost = kept();
+  assert.throws(() => store.put('1234', lost), /ENOSPC/);
+  restore();
+  assert.equal(store.holds('1234', lost), false, 'a failed write is never kept');
+  // Space again: the next card is acknowledged, so it must be there after a restart.
+  const l2 = kept();
+  assert.deepEqual(store.put('1234', l2), { id: keepId(l2), created: true });
+  // A write that fails before any byte reaches the file costs at most a blank line.
+  fs.appendFileSync = failing(0);
+  syncBuiltinESMExports();
+  assert.throws(() => store.put('1234', kept()), /ENOSPC/);
+  restore();
+  const l3 = kept();
+  store.put('1234', l3);
+  const logs = [];
+  const restarted = new KeepStore({ path, key, log: (e) => logs.push(e) });
+  assert.deepEqual(restarted.list('1234').map((e) => e.link), [l3, l2, l1]);
+  assert.equal(restarted.holds('1234', l2), true);
+  assert.deepEqual(logs, [{ event: 'keeps_skipped_on_load', n: 1 }], 'only the part-written line is lost');
+});
+
+test('the keep key: a missing key file next to a store that holds cards stops the start (never a new key that hides them); an empty or absent store gets a new key', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keeps-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = join(dir, 'keeps.jsonl');
+  const keyPath = join(dir, 'keeps-key.json');
+  const key = loadOrCreateKeepKey(keyPath, { store });
+  new KeepStore({ path: store, key }).put('1234', kept());
+  assert.deepEqual(loadOrCreateKeepKey(keyPath, { store }), key);
+  rmSync(keyPath); // a partial restore, or deleted by hand
+  assert.throws(() => loadOrCreateKeepKey(keyPath, { store }), /keeps-key\.json is missing but .*keeps\.jsonl holds kept cards: restore the key file/);
+  assert.equal(existsSync(keyPath), false, 'no new key was written');
+  // The server will not start on it either.
+  const bin = fileURLToPath(new URL('../bin/attestor.mjs', import.meta.url));
+  const r = spawnSync(process.execPath, [bin], {
+    env: { PATH: process.env.PATH, ATTESTOR_MODE: 'mock', ATTESTOR_PORT: '0', ATTESTOR_KEY_PATH: join(dir, 'attestor-key.json') },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /keeps-key\.json is missing but .*keeps\.jsonl holds kept cards/);
+  assert.equal(existsSync(keyPath), false);
+  // A store with nothing in it (or none at all) is a first start: a new key.
+  writeFileSync(store, '\n');
+  assert.equal(loadOrCreateKeepKey(keyPath, { store }).length, 32);
 });
 
 test('high-water mark: the store logs once when a write reaches 80% of its cap, and on load when it is past it', (t) => {

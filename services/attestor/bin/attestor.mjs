@@ -66,6 +66,13 @@ const oauth = env.X_CLIENT_ID
 if (oauth && !oauth.redirectUri) fail('OAUTH_REDIRECT_URI is required when X_CLIENT_ID is set');
 if (mode === 'real' && !oauth)
   console.error('warning: real mode without X_CLIENT_ID cannot attest anyone (POST /attest is mock-only); /pubkey, /health, /lookup still serve');
+// The keep key before the store: a missing key next to a store with cards stops the start (src/keeps.js).
+let keepKey;
+try {
+  keepKey = loadOrCreateKeepKey(join(dirname(keyPath), 'keeps-key.json'), { store: join(dirname(keyPath), 'keeps.jsonl') });
+} catch (e) {
+  fail(e.message);
+}
 const lookup = env.X_BEARER_TOKEN
   ? createLookup({ bearer: env.X_BEARER_TOKEN, capUsdPerMonth: Number(env.X_LOOKUP_CAP_USD ?? 2) })
   : null;
@@ -86,7 +93,7 @@ const a = createAttestor({
   // does not make them unlistable.
   keeps: new KeepStore({
     path: join(dirname(keyPath), 'keeps.jsonl'),
-    key: loadOrCreateKeepKey(join(dirname(keyPath), 'keeps-key.json')),
+    key: keepKey,
     ...keepBounds,
   }),
   publicOrigin: env.PUBLIC_ORIGIN || null,
