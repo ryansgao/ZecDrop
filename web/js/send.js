@@ -140,6 +140,9 @@ function modeChanged() {
   }
   modeShown = mode();
   onPage.shown = null;
+  makeSeq++; // a make still running would draw its card under this mode: it stops itself at its next step
+  $('make').disabled = false;
+  $('make').textContent = 'Make card';
   applyMode();
 }
 $('mode-x').addEventListener('change', modeChanged);
@@ -825,12 +828,15 @@ $('make').addEventListener('click', async () => {
   try {
     await within(make(), MAKE_WAIT_MS);
   } catch (e) {
-    if (e !== STOPPED) fail(e?.said ? e.message : e?.timeout ? MAKE_SLOW_TEXT : `Could not make the card: ${errorLine(e)}`);
+    if (e !== STOPPED && seq === makeSeq) fail(e?.said ? e.message : e?.timeout ? MAKE_SLOW_TEXT : `Could not make the card: ${errorLine(e)}`);
   } finally {
-    makeSeq++; // this make is over: anything of it still running finds itself stopped
-    markReady();
-    btn.disabled = false;
-    btn.textContent = 'Make card';
+    // Stopped by a mode switch, this make no longer owns the button: a newer make may be running.
+    if (seq === makeSeq) {
+      makeSeq++; // this make is over: anything of it still running finds itself stopped
+      markReady();
+      btn.disabled = false;
+      btn.textContent = 'Make card';
+    }
   }
 });
 

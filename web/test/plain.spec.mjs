@@ -331,6 +331,54 @@ test('a make that goes ahead after "Replace this card?" swaps the card for the n
   expect(await leaveAsks(page)).toBe(true); // the new card's link was not copied either
 });
 
+test('switching mode while a card is being made stops that make: nothing drawn under the new mode, Make card back at once, and a new make is not stopped by the old one', async ({ page }) => {
+  const held = []; // each short-link request waits here until the test lets it go
+  await page.route('**/api/attestor/drops', async (route) => {
+    await new Promise((r) => held.push(r));
+    await route.continue().catch(() => {});
+  });
+  await page.goto('/s#to=1234&a=0.05&from=5678');
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#to-confirm').check();
+  await page.locator('#from-confirm').check();
+  const asked = [];
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.accept();
+  });
+  let drop = page.waitForRequest('**/api/attestor/drops');
+  await page.locator('#make').click();
+  await drop;
+  await page.locator('#mode-bearer').check();
+  expect(await page.locator('#make').isEnabled()).toBe(true);
+  expect(await page.locator('#make').textContent()).toBe('Make card');
+  let served = page.waitForResponse('**/d/*');
+  held.shift()();
+  await served;
+  await page.waitForTimeout(300);
+  await expect(page.locator('#result')).toBeHidden();
+  await expect(page.locator('#bearer-result')).toBeHidden();
+  // Again, then back to Post mode and a new make; the stopped make's short link answers while the new one runs.
+  drop = page.waitForRequest('**/api/attestor/drops');
+  await page.locator('#mode-x').check();
+  await page.locator('#make').click();
+  await drop;
+  await page.locator('#mode-bearer').check();
+  await page.locator('#mode-x').check();
+  drop = page.waitForRequest('**/api/attestor/drops');
+  await page.locator('#make').click();
+  await drop;
+  served = page.waitForResponse('**/d/*');
+  held.shift()();
+  await served;
+  await page.waitForTimeout(300);
+  held.shift()();
+  await waitMade(page, '#result');
+  expect(await page.locator('#sealed').inputValue()).toMatch(/&a=0\.05&/);
+  expect(asked).toEqual([]);
+});
+
+
 test('the done mark leaves the card on the page while typed accounts are looked up before "Replace this card?", and comes back on No', async ({ page }) => {
   const asked = await postCardNotCopied(page);
   let release;
