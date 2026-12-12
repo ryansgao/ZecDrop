@@ -268,19 +268,48 @@ function describe(u) {
 const LOOKUP_DOWN = 'Could not look up @handles just now. Try again in a minute. You can also enter the numeric X id.';
 const unknownText = () => (config.devResolver || config.lookup ? 'No X account with that @handle. Check the spelling. You can also enter the numeric X id.' : 'Enter the numeric X id (not the handle).');
 
+// A press (mouse, touch or pen) lasts from its down to just after its click. Pressing a button blurs the field being
+// edited, whose change event looks the account up; a line shown or hidden in between would move the button between press
+// and release, and the release would land elsewhere: a lost click (review round 3). So the lines the lookups and the
+// session read show or hide wait for the press to end. Only what is drawn waits: the state they set does not.
+let pressing = false;
+let pressCap = null;
+const afterPress = [];
+function whenNotPressed(draw) {
+  if (pressing) afterPress.push(draw);
+  else draw();
+}
+function pressEnded() {
+  clearTimeout(pressCap);
+  pressing = false;
+  for (const draw of afterPress.splice(0)) draw();
+}
+for (const t of ['pointerdown', 'mousedown']) {
+  addEventListener(t, () => {
+    pressing = true;
+    clearTimeout(pressCap);
+    pressCap = setTimeout(pressEnded, 3000); // a press whose end never reaches the page (released outside the window)
+  }, true);
+}
+// After the click: its handler runs first, with the page as it was when the press began.
+for (const t of ['pointerup', 'pointercancel', 'mouseup', 'click']) addEventListener(t, () => setTimeout(pressEnded), true);
+
 let lookupSeq = 0;
 async function lookup() {
   const seq = ++lookupSeq;
   const v = $('to').value.trim();
   state.recipient = null;
-  if (!v) return show('to-info', false);
+  if (!v) return whenNotPressed(() => seq === lookupSeq && show('to-info', false));
   const u = await resolveAccount(v);
   if (seq !== lookupSeq) return;
   state.recipient = u?.error ? null : u;
   state.recipientLookupDown = !!u?.error;
-  setText('to-info', u?.error ? LOOKUP_DOWN : u ? describe(u) : unknownText());
-  show('to-info', true);
-  toConfirmRow();
+  whenNotPressed(() => {
+    if (seq !== lookupSeq) return;
+    setText('to-info', u?.error ? LOOKUP_DOWN : u ? describe(u) : unknownText());
+    show('to-info', true);
+    toConfirmRow();
+  });
 }
 /** The recipient came from the link: a tap to see the account on X, and the tick that says it is the person meant. */
 function toConfirmRow() {
@@ -307,14 +336,20 @@ async function lookupFrom() {
   const v = $('from').value.trim();
   state.reclaim = null;
   if (!v) {
-    show('from-info', false);
-    show('from-confirm-row', false);
+    whenNotPressed(() => {
+      if (seq !== fromSeq) return;
+      show('from-info', false);
+      show('from-confirm-row', false);
+    });
     return;
   }
   const u = await resolveAccount(v);
   if (seq !== fromSeq) return;
   state.reclaim = u?.error ? null : u;
   state.reclaimLookupDown = !!u?.error;
+  whenNotPressed(() => seq === fromSeq && drawFrom(u));
+}
+function drawFrom(u) {
   if (u?.error) {
     setText('from-info', LOOKUP_DOWN);
   } else if (!u) {
@@ -341,21 +376,18 @@ if ($('from').value) lookupFrom();
 /** The link named a reclaim account other than the signed-in sender: say so, and use the sender's own account. */
 function fromNote() {
   const me = signedInId();
-  if (!me || !frag.from || frag.from === me) return show('from-note', false);
-  resolveAccount(frag.from).then((u) => {
+  if (!me || !frag.from || frag.from === me) return whenNotPressed(() => show('from-note', false));
+  resolveAccount(frag.from).then((u) => whenNotPressed(() => {
     if (signedInId() !== me) return;
     setText('from-note', `The link you opened asked for the reclaim copy to go to ${accountName(u || { id: frag.from })}, ` +
       'which is not the account you are signed in with. It goes to your account unless you change it.');
     show('from-note', true);
-  });
+  }));
 }
 
 // ---- the sender's X sign-in (optional, recommended; BACKLOG A2) ----
 
-/** Shows who is signed in (or the sign-in offer) and points the untouched reclaim field at the signed-in account. */
-function setSender(s) {
-  sender = s && normXId(s.x_id) && /^[A-Za-z0-9_]{1,15}$/.test(s.handle || '') ? s : null;
-  markSignedIn(!!s); // only an answer from the site, or a sign-out, gets here: never a failed read
+function drawSender() {
   show('sender-session', !!sender);
   show('sender-signin', !sender);
   if (sender) {
@@ -364,6 +396,13 @@ function setSender(s) {
     show('sender-error', false);
     show('sender-mock', false);
   }
+}
+
+/** Shows who is signed in (or the sign-in offer) and points the untouched reclaim field at the signed-in account. */
+function setSender(s) {
+  sender = s && normXId(s.x_id) && /^[A-Za-z0-9_]{1,15}$/.test(s.handle || '') ? s : null;
+  markSignedIn(!!s); // only an answer from the site, or a sign-out, gets here: never a failed read
+  whenNotPressed(drawSender);
   if (!fromTyped) {
     const want = sender ? sender.x_id : frag.from || '';
     if ($('from').value !== want) {
@@ -393,7 +432,7 @@ function loadSender() {
     () => {
       senderLoad = null;
       // Nothing says this browser is signed in: offer the sign-in, and Make card goes on without the sender proof.
-      if (!sender && !signInSeen()) show('sender-signin', true);
+      if (!sender && !signInSeen()) whenNotPressed(() => !sender && show('sender-signin', true));
       return false;
     },
   );

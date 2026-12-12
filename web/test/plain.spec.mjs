@@ -211,12 +211,38 @@ async function postCardNotCopied(page) {
 test('Post mode: an empty recipient is said before "Replace this card?", and the card stays (review round 2, finding 1)', async ({ page }) => {
   const asked = await postCardNotCopied(page);
   await page.locator('#to').fill('');
-  // Leave the field first: its change event hides the account line, and the button moving under a press loses the click.
-  await page.locator('#to').blur();
+  await page.locator('#to').blur(); // the press without leaving the field first: review round 3 below
   await page.locator('#make').click();
   await expect(page.locator('#form-error')).toContainText('Enter who gets it');
   expect(asked).toEqual([]);
   await expect(page.locator('#result')).toBeVisible();
+});
+
+// A press on Make card blurs the field being edited first, and its change event looks the account up: a line that
+// appears or goes then must not move the button between press and release, or the click is lost (review round 3).
+test('Post mode: editing "Who gets it" and pressing Make card straight away is not a lost click, by mouse or by touch (review round 3)', async ({ page, browser }) => {
+  const asked = await postCardNotCopied(page);
+  await page.locator('#to').fill('');
+  await page.locator('#make').click(); // no blur first: the press itself leaves the field
+  await expect(page.locator('#form-error')).toContainText('Enter who gets it');
+  expect(asked).toEqual([]);
+  await expect(page.locator('#result')).toBeVisible();
+  // A phone: a tap on Make card blurs the field the same way.
+  const ctx = await browser.newContext({ hasTouch: true, viewport: { width: 375, height: 800 } });
+  const phone = await ctx.newPage();
+  const tapped = await postCardNotCopied(phone);
+  await phone.locator('#to').fill('');
+  await phone.locator('#make').tap();
+  await expect(phone.locator('#form-error')).toContainText('Enter who gets it');
+  expect(tapped).toEqual([]);
+  await ctx.close();
+});
+
+test('Post mode: editing the reclaim field and pressing Make card straight away is not a lost click (review round 3)', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  await page.locator('#from').fill(''); // its account line and tick go on blur
+  await page.locator('#make').click();
+  await expect.poll(() => asked.length).toBe(1); // the press reached Make card: it asks before replacing the card
 });
 
 test('Post mode: an unticked confirm (recipient or reclaim copy) is said before "Replace this card?", and the card stays (review round 2, finding 1)', async ({ page }) => {
