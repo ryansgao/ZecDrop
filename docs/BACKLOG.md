@@ -114,7 +114,7 @@ The no-app claim path in the browser is the main path; Zodl is a nice-to-have fo
 
 | id | outcome | check | state |
 |---|---|---|---|
-| I1 | Which platforms are worth it, ranked on data: a browser extension (Chrome first; it is where a card is started from X, with a Send ZEC button on profiles and posts, since the reply bot is out of the product, E1), X itself (the link preview), others | research note with sources | todo (research running 2026-12-12, `docs/research/platforms-2026-12.md`) |
+| I1 | Which platforms are worth it, ranked on data: a browser extension (Chrome first; a Send ZEC button on profiles and posts), X itself (the reply bot, E1, being designed in `docs/research/bot-design-2026-12.md`; the link preview), others. The extension and the bot are two ways to start a card from X | research note with sources | todo (research running 2026-12-12, `docs/research/platforms-2026-12.md`) |
 | I2 | The first platform built | live install and a claim through it | todo (after I1 and the owner's pick) |
 
 ## Deferred by rule
