@@ -25,6 +25,7 @@ import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merg
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
 import { isKeptCard, keepErrorText, keepId, keptText } from './util.js'; // BACKLOG D4, own line for the same reason
 import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
+import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -290,11 +291,6 @@ function appKeyFromStash(stash, kn) {
   const sk = Uint8Array.from(stash.appSk.match(/../g), (h) => parseInt(h, 16));
   return { kind: 'x25519', pk: stash.pk, sk, wipe: () => sk.fill(0) };
 }
-
-// The key release usually takes 7-10 s, a slow one a minute or more: the relayer's budget is 80 s and the deployed proxy's
-// 90 s (deploy/envoy.yaml). The page waits longer than both, so a slow release still ends with the relayer's own answer
-// (near_timeout, kept for Try again); past this, nothing answered, which is worded and kept the same way (keyWaitKind).
-const NEAR_CLAIM_WAIT_MS = 100_000;
 
 /**
  * POST /api/near/claim; relayer error codes become plain sentences (util.js relayerErrorText). A timeout or a dropped

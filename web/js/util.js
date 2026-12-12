@@ -1283,6 +1283,57 @@ export function keptRowText({ t, n }) {
 }
 
 // ---- time limits (a request or step that never answers must not leave a page waiting for minutes) ----
+// One home for the pages' limits. The legitimate times they are set against are an EMULATION, not phones: the live site
+// driven by tests/testnet/make-timing-live.mjs on one machine (Chromium at 390x844, cold cache, CPU slowed 4x, the network
+// slowed with DevTools' profiles), SLOWEST_MAKE below. No real phone was available to measure on. A call past its limit
+// fails as if nothing answered, which every caller already says in words.
+
+/** Any site call by default (common.js getJSON/postJSON): the deployed proxy's own limit for /api/attestor/
+ *  (deploy/envoy.yaml), so no answer the site can still give is cut. Calls with a reason to wait less or more pass their own. */
+export const REQUEST_WAIT_MS = 30_000;
+/** A site call inside "Make card" (session, X lookup, sender proof, regtest MPK): five times the slowest call measured
+ *  (SLOWEST_MAKE.request), and twice the attestor's own 5 s limit on its X lookup (services/attestor/src/lookup.js), so a
+ *  lookup the page gave up on has ended on the server (and is cached) before the next tap asks again. */
+export const MAKE_REQUEST_WAIT_MS = 10_000;
+/** /api/config: past this the page starts with the defaults instead of not starting at all. Five times SLOWEST_MAKE.request. */
+export const CONFIG_WAIT_MS = 10_000;
+/** Loading the card module (zcard.js + its 618 kB WASM) for "Make card" on the send page only: above the slowest load
+ *  measured (SLOWEST_MAKE.cardModule, 1.7x). A load cut here goes on in the background: the next tap picks it up, not
+ *  starts again. The claim page sets no limit on it: it loads while the key is released, and a limit firing after that
+ *  would throw the released key away (a new sign-in, key release and NEAR transaction); with the 4 MB claim engine
+ *  loading alongside it took 29.6 s there on the same Slow 3G emulation (independent check, 2026-12-13). */
+export const CARD_MODULE_WAIT_MS = 30_000;
+/** The key release (claim.js, POST /api/near/claim): usually 7-10 s, a slow one a minute or more. Above the relayer's 80 s
+ *  budget and the proxy's 90 s (deploy/envoy.yaml), so a slow release still ends with the relayer's own near_timeout
+ *  answer (kept for Try again); past this nothing answered, which keyWaitKind words and keeps the same way. */
+export const NEAR_CLAIM_WAIT_MS = 100_000;
+
+/**
+ * The slowest legitimate times measured for "Make card", ms (DevTools' Slow 3G: 2 s latency, 400 kbit/s, CPU x4; RUNS
+ * cold-cache runs on 2026-12-13, see the module note above): `make` tap to result in Post mode, signed out, numeric
+ * recipient (the session read was done before the tap); `cardModule` the part of it spent loading the card module;
+ * `request` the slowest single site call (any page). Other profiles, same runs: SPREAD.
+ */
+export const SLOWEST_MAKE = { make: 21_810, cardModule: 17_210, request: 2_050, runs: 8 };
+// SPREAD, same script, Post mode / Send by message tap to result, min-max over the runs (cold cache, CPU x4 in all but none):
+//   Slow 3G (8 runs): 21.7-21.8 s / 16.9 s, card module 17.1-17.2 s    3G (562.5 ms, 1.6 Mbit/s; 9 runs): 5.9-6.4 s / 4.5-4.9 s
+//   slow 4G (150 ms, 1.6 Mbit/s; 7 runs): 4.4 s / 3.8 s                none (7 runs): 0.3-0.4 s / 0.1 s
+// Emulation repeats itself to within 0.2 s, so this spread says little about real networks, whose times vary far more.
+
+/**
+ * The limit for a whole "Make card" (send.js MAKE_WAIT_MS), derived from the limits of its steps: when any ONE step
+ * stalls, its own limit runs out and its own line names it before the whole make's does, even with every other step at
+ * its slowest measured time. The two cases (TIP_WAIT_MS is the tip wait before the make, `slowest` = SLOWEST_MAKE):
+ *   the card module stalls:  tip + CARD_MODULE_WAIT_MS + (make - cardModule) + 2 x request
+ *                            (the handle lookup and the sender proof, which the measured make did not include)
+ *   one site call stalls:    tip + MAKE_REQUEST_WAIT_MS + make + request   (the other of those two calls)
+ * The larger, rounded up to whole 5 s. What is left for this limit alone: several slow steps in a row.
+ */
+export function makeWaitMs(tipWaitMs, slowest = SLOWEST_MAKE) {
+  const card = CARD_MODULE_WAIT_MS + (slowest.make - slowest.cardModule) + 2 * slowest.request;
+  const call = MAKE_REQUEST_WAIT_MS + slowest.make + slowest.request;
+  return Math.ceil((tipWaitMs + Math.max(card, call)) / 5000) * 5000;
+}
 
 /** `p`, or a rejection with `timeout` set (and no `status`: nothing answered) once `ms` pass first. The work behind `p`
  *  is not stopped: a caller that gives up must make sure its late result changes nothing. */
@@ -1300,19 +1351,33 @@ export function within(p, ms, message = 'took too long') {
  * time; siteFailCode and keyWaitKind read it as no answer). Returns { r, body }; a body that is not JSON is {}.
  */
 export async function fetchJSON(url, init, ms, fetchFn = globalThis.fetch) {
-  const signal = AbortSignal.timeout(ms);
+  // AbortController + setTimeout, not AbortSignal.timeout: that needs Safari 16, and these pages otherwise run from
+  // Safari 15.4 (Object.hasOwn), including X's in-app viewer on iOS 15.
+  const c = new AbortController();
+  const timer = setTimeout(() => c.abort(), ms);
   try {
-    const r = await fetchFn(url, { ...init, signal });
+    const r = await fetchFn(url, { ...init, signal: c.signal });
     const body = await r.json().catch((e) => {
-      if (signal.aborted) throw e;
+      if (c.signal.aborted) throw e;
       return {};
     });
     return { r, body };
   } catch (e) {
-    if (signal.aborted) throw Object.assign(new Error('the site took too long to answer'), { timeout: true });
+    if (c.signal.aborted) throw Object.assign(new Error('the site took too long to answer'), { timeout: true });
     throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+/** The send page's line when "Make card" could not learn whether this browser is signed in with X (no answer, or an
+ *  error answer): making the card anyway would silently leave out the sender proof of someone who is signed in. */
+export const SENDER_CHECK_FAILED_TEXT = 'Could not check your X sign-in just now (this site did not answer), so the card was ' +
+  'not made. Try again in a minute.';
+
+/** The send page's line when the card module did not load within CARD_MODULE_WAIT_MS. */
+export const CARD_MODULE_SLOW_TEXT = 'The part of this page that makes the card key took too long to load (your connection may ' +
+  'be slow), so it stopped. No card was made and no money moved. Tap Make card to try again.';
 
 /** The send page's line when "Make card" ran past its time limit (send.js MAKE_WAIT_MS) or a step in it did. */
 export const MAKE_SLOW_TEXT = 'Making the card took too long (this site or your connection did not answer in time), so it ' +

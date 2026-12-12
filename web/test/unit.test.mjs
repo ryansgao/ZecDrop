@@ -1453,7 +1453,8 @@ test('a card to yourself: the reclaim error names the field to empty and why, an
 });
 
 // ---- time limits on the pages' requests and steps (a stalled request must never leave a page waiting for minutes) ----
-import { fetchJSON, within, MAKE_SLOW_TEXT } from '../js/util.js'; // own line: keeps merges small
+import { fetchJSON, within, MAKE_SLOW_TEXT, CARD_MODULE_SLOW_TEXT, makeWaitMs, SLOWEST_MAKE } from '../js/util.js'; // own line: keeps merges small
+import { CARD_MODULE_WAIT_MS, CONFIG_WAIT_MS, MAKE_REQUEST_WAIT_MS, NEAR_CLAIM_WAIT_MS, REQUEST_WAIT_MS } from '../js/util.js';
 
 test('within: the value when in time; past the limit a rejection with `timeout` set and no status', async () => {
   assert.equal(await within(Promise.resolve(7), 1_000), 7);
@@ -1467,6 +1468,17 @@ test('within: the value when in time; past the limit a rejection with `timeout` 
 });
 
 test('fetchJSON: a site that never answers, or stops halfway through its answer, ends at the limit as a timeout', async () => {
+  // Safari 15.4-15.x has no AbortSignal.timeout: fetchJSON must not need it.
+  const had = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
+  delete AbortSignal.timeout;
+  try {
+    await fetchJSONCases();
+  } finally {
+    Object.defineProperty(AbortSignal, 'timeout', had);
+  }
+});
+
+async function fetchJSONCases() {
   const http = await import('node:http');
   const open = new Set();
   const srv = http.createServer((req, res) => {
@@ -1506,26 +1518,52 @@ test('fetchJSON: a site that never answers, or stops halfway through its answer,
     for (const res of open) res.destroy();
     srv.close();
   }
-});
+}
 
-test('time limits: never shorter than the deployed proxy waits for the same call, and the make limit is the longest step', () => {
+test('time limits: never shorter than the deployed proxy waits, well above the slowest measured, and one slow step fires before the whole make', () => {
   const src = (f) => readFileSync(new URL(f, import.meta.url), 'utf8');
-  const ms = (file, name) => {
-    const m = src(file).match(new RegExp(`const ${name} = ([0-9_]+);`));
-    assert.ok(m, `${file} defines ${name}`);
-    return Number(m[1].replaceAll('_', ''));
-  };
   const envoy = src('../../deploy/envoy.yaml');
-  const proxyS = (prefix) => Number(envoy.match(new RegExp(`prefix: "${prefix}"[\\s\\S]*?timeout: (\\d+)s`))[1]);
-  // An attestor answer can arrive as late as the proxy allows; the page waits at least that long.
-  assert.ok(ms('../js/common.js', 'REQUEST_WAIT_MS') >= proxyS('/api/attestor/') * 1000);
-  // The key release: above the proxy's 90 s (itself above the relayer's 80 s budget), so a slow release still ends with
-  // the relayer's own near_timeout answer, never with the page giving up first.
-  assert.ok(ms('../js/claim.js', 'NEAR_CLAIM_WAIT_MS') > proxyS('/api/near/') * 1000);
+  const proxyMs = (prefix) => 1000 * Number(envoy.match(new RegExp(`prefix: "${prefix}"[\\s\\S]*?timeout: (\\d+)s`))[1]);
+  // Per route. /api/attestor/: an answer can arrive as late as the proxy allows; by default the page waits that long.
+  assert.ok(REQUEST_WAIT_MS >= proxyMs('/api/attestor/'));
+  // /api/near/ (proxy 90 s, above the relayer's 80 s): the key release waits longer, so a slow one ends with near_timeout.
+  assert.ok(NEAR_CLAIM_WAIT_MS > proxyMs('/api/near/'));
   assert.match(src('../js/claim.js'), /postJSON\('\/api\/near\/claim', body, \{ timeoutMs: NEAR_CLAIM_WAIT_MS \}\)/);
-  // A whole make outlasts any one bounded request in it, so a single slow request says what it was first.
-  assert.ok(ms('../js/send.js', 'MAKE_WAIT_MS') > ms('../js/common.js', 'REQUEST_WAIT_MS'));
-  assert.ok(ms('../js/send.js', 'MAKE_WAIT_MS') > ms('../js/send.js', 'SHORT_WAIT_MS') + ms('../js/send.js', 'TIP_WAIT_MS'));
-  assert.match(MAKE_SLOW_TEXT, /took too long/);
-  assert.match(MAKE_SLOW_TEXT, /Tap Make card to try again\.$/);
+  // Every other /api/near/ call is the gate's config view, a cross-check only (common.js checkedSender: the pinned keys
+  // decide alone when it fails), so it keeps the 30 s default on purpose: shorter than the proxy, never waited on.
+  const nearCalls = ['../js/common.js', '../js/claim.js', '../js/send.js', '../js/kept.js']
+    .flatMap((f) => [...src(f).matchAll(/(getJSON|postJSON)\('\/api\/near\/([a-z]+)'/g)].map((m) => m[2]));
+  assert.deepEqual([...new Set(nearCalls)].sort(), ['claim', 'config']);
+  assert.match(src('../js/common.js'), /gateConfig \?\?= getJSON\('\/api\/near\/config'\)\.catch\(/);
+  // Well above the slowest legitimate time measured (emulated Slow 3G), for every step with its own limit.
+  assert.ok(SLOWEST_MAKE.runs >= 5 && SLOWEST_MAKE.make > 0 && SLOWEST_MAKE.cardModule > 0 && SLOWEST_MAKE.request > 0);
+  assert.ok(MAKE_REQUEST_WAIT_MS >= 4 * SLOWEST_MAKE.request && CONFIG_WAIT_MS >= 4 * SLOWEST_MAKE.request);
+  assert.ok(CARD_MODULE_WAIT_MS >= 1.5 * SLOWEST_MAKE.cardModule);
+  // The whole make: from the step limits, so one stalled step (all others at their slowest) is named by its own line.
+  const send = src('../js/send.js');
+  const tip = Number(send.match(/const TIP_WAIT_MS = ([0-9_]+);/)[1].replaceAll('_', ''));
+  const short = Number(send.match(/const SHORT_WAIT_MS = ([0-9_]+);/)[1].replaceAll('_', ''));
+  assert.match(send, /const MAKE_WAIT_MS = makeWaitMs\(TIP_WAIT_MS\);/);
+  const make = makeWaitMs(tip);
+  const s = SLOWEST_MAKE;
+  assert.ok(make >= tip + CARD_MODULE_WAIT_MS + (s.make - s.cardModule) + 2 * s.request, 'a stalled card module fires first');
+  assert.ok(make >= tip + MAKE_REQUEST_WAIT_MS + s.make + s.request, 'a stalled site call fires first');
+  assert.ok(make >= tip + short + CARD_MODULE_WAIT_MS, 'the short link wait fits too');
+  assert.ok(make % 5000 === 0 && make < 60_000, `a person waits at most a minute (${make} ms)`);
+  // Moving a step limit moves the whole make's limit with it.
+  assert.equal(makeWaitMs(tip, { ...s, make: s.make + 10_000 }) >= make + 5000, true);
+  // The site calls a make waits on use the make's limit, not the 30 s default.
+  for (const call of ["/api/attestor/session/sender'", 'api/attestor/lookup?handle=', '/api/dev/x-user?', "'/api/keyservice/mpk'"]) {
+    const at = send.indexOf(call);
+    assert.ok(at > 0, call);
+    assert.match(send.slice(at, send.indexOf('\n', at)), /timeoutMs: MAKE_REQUEST_WAIT_MS/, call);
+  }
+  assert.match(send, /postJSON\('\/api\/attestor\/session', \{\}, \{ timeoutMs: MAKE_REQUEST_WAIT_MS \}\)/);
+  assert.match(send, /loadCardModule\(config, \{ timeoutMs: CARD_MODULE_WAIT_MS \}\)/);
+  // The claim page never bounds the card module: it loads while the key is released (util.js CARD_MODULE_WAIT_MS).
+  assert.doesNotMatch(src('../js/claim.js'), /loadCardModule\([^)]*timeoutMs/);
+  for (const t of [MAKE_SLOW_TEXT, CARD_MODULE_SLOW_TEXT]) {
+    assert.match(t, /took too long/);
+    assert.match(t, /No card was made and no money moved\. Tap Make card to try again\.$/);
+  }
 });

@@ -8,7 +8,7 @@
 // browser signed in as @handle, and the claim page shows "@handle — checked with X" before the recipient signs in.
 // Design: docs/design.html sections 2 and 2b. Format: docs/FORMAT-v1.md sections 1-3, 5 and 6.
 import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest, senderProofParam } from '/lib/seal.browser.js';
-import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show } from './common.js';
+import { $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, setText, show } from './common.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
   accountName, aboveDust, dropId, shortLinkFailText, safeBirthdayHeight, latestBlockHeight, tipBirthday, TIP_BIRTHDAY_MARGIN, bearerShareText, composeIntent, errorLine, fundingAmount, isGiftLink, isNewAccount, normAmount,
@@ -16,7 +16,7 @@ import {
   FEE_RESERVE_ZATS, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, fundingState, fundStepText, paymentRequest, qrPathData, zatsToZec, zecToZats,
 } from './util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, UNTAGGED_POST_TEXT, xProfileLink, unsignedSenderLine, RECLAIM_IS_RECIPIENT_TEXT } from './util.js'; // G2, own line: keeps merges small
-import { MAKE_SLOW_TEXT, within } from './util.js'; // time limits, own line: keeps merges small
+import { CARD_MODULE_SLOW_TEXT, CARD_MODULE_WAIT_MS, MAKE_REQUEST_WAIT_MS, MAKE_SLOW_TEXT, makeWaitMs, SENDER_CHECK_FAILED_TEXT, within } from './util.js'; // time limits (util.js), own line: keeps merges small
 
 // What survives the trip to X sign-in (this tab only): the send link's fragment and what was typed.
 const SEND_STASH = 'zecdrop-send-pending';
@@ -168,7 +168,7 @@ async function resolveAccount(input) {
     const h = normHandle(input);
     if (!h || !config.lookup) return null;
     try {
-      return await getJSON(`/api/attestor/lookup?handle=${encodeURIComponent(h)}`);
+      return await getJSON(`/api/attestor/lookup?handle=${encodeURIComponent(h)}`, { timeoutMs: MAKE_REQUEST_WAIT_MS });
     } catch (e) {
       return /: (no_such_account|bad_handle|HTTP 404)$/.test(String(e?.message)) ? null : { error: true };
     }
@@ -176,7 +176,7 @@ async function resolveAccount(input) {
   const q = id ? `id=${id}` : normHandle(input) ? `handle=${normHandle(input)}` : null;
   if (!q) return null;
   try {
-    return await getJSON(`/api/dev/x-user?${q}`);
+    return await getJSON(`/api/dev/x-user?${q}`, { timeoutMs: MAKE_REQUEST_WAIT_MS });
   } catch {
     return id ? { id, handle: null } : null;
   }
@@ -304,8 +304,22 @@ function setSender(s) {
 }
 
 let senderLoad = null;
+/**
+ * Asks the attestor who is signed in (once; again after a failure or once reset). Resolves true when it answered
+ * (setSender has run, with the sender or null), false when it did not, or answered with an error: then nothing on the
+ * page changes and the next call asks again. Not common.js readSession, which reads any failure as "not signed in".
+ */
 function loadSender() {
-  senderLoad ??= readSession({ senderOk: true }).then(setSender);
+  senderLoad ??= postJSON('/api/attestor/session', {}, { timeoutMs: MAKE_REQUEST_WAIT_MS }).then(
+    (s) => {
+      setSender(s.signed_in && normXId(s.x_id) ? s : null);
+      return true;
+    },
+    () => {
+      senderLoad = null;
+      return false;
+    },
+  );
   return senderLoad;
 }
 
@@ -385,7 +399,12 @@ function madeBy() {
 }
 
 async function newCard({ network, height, amount }) {
-  state.cardModule ??= await loadCardModule(config);
+  try {
+    state.cardModule ??= await loadCardModule(config, { timeoutMs: CARD_MODULE_WAIT_MS });
+  } catch (e) {
+    if (e.timeout) throw Object.assign(new Error(CARD_MODULE_SLOW_TEXT), { said: true }); // the line names the slow step
+    throw e;
+  }
   const card = await state.cardModule.newCard(network, height, amount);
   if (!card || !/^[0-9a-f]{64}$/.test(card.secretHex || '')) throw new Error('card module returned no secret');
   return card;
@@ -419,7 +438,7 @@ async function makeBearer(live) {
 async function senderProof(signer, linkFields, live) {
   let j;
   try {
-    j = await postJSON('/api/attestor/session/sender', { card_hash: toHex(senderProofDigest(linkFields)) });
+    j = await postJSON('/api/attestor/session/sender', { card_hash: toHex(senderProofDigest(linkFields)) }, { timeoutMs: MAKE_REQUEST_WAIT_MS });
   } catch (e) {
     live();
     if (e.status === 401 || e.status === 409) {
@@ -507,7 +526,8 @@ async function makeSealed(live) {
   const f = commonFields();
   if (!f) return;
   const { amount, network, height } = f;
-  live(await loadSender()); // a signed-in sender's link carries the proof: never race the session check
+  // A signed-in sender's link carries the proof: never race the session check, and never guess it when it did not answer.
+  if (!live(await loadSender())) return fail(SENDER_CHECK_FAILED_TEXT);
 
   const fromRaw = $('from').value.trim();
   if (fromRaw && !state.reclaim) live(await lookupFrom());
@@ -523,7 +543,7 @@ async function makeSealed(live) {
   $('make').textContent = 'Making card…';
   // t: NEAR CKD, sealed offline with the pinned GATE + MPK (no request). r: the mock key service's MPK.
   const kn = keyNetwork(network, config);
-  const mpk = kn.kind === 'near' ? kn.mpk : live(await getJSON('/api/keyservice/mpk')).mpk;
+  const mpk = kn.kind === 'near' ? kn.mpk : live(await getJSON('/api/keyservice/mpk', { timeoutMs: MAKE_REQUEST_WAIT_MS })).mpk;
   // from= names the sender: a signed-in sender's own handle (the proof below checks it), else the reclaim account's.
   const signer = sender;
   const fromDisplay = signer ? signer.handle : senderId ? normHandle(state.reclaim.handle) || senderId : null;
@@ -572,12 +592,10 @@ async function makeSealed(live) {
   $('post').focus();
 }
 
-// A whole tap on "Make card", from the tap to the result. Each wait in it has its own limit (TIP_WAIT_MS, SHORT_WAIT_MS,
-// common.js REQUEST_WAIT_MS and CARD_MODULE_WAIT_MS), but in a row they could add up to minutes. The slowest make measured
-// took 21.7 s (Post mode, cold cache, DevTools' Slow 3G with CPU x4, 2026-12-13; 6.4 s on 3G, 0.4 s unthrottled;
-// tests/testnet/make-timing-live.mjs): 45 s is twice that, and longer than any one request's own limit, so a single slow
-// request is named first.
-const MAKE_WAIT_MS = 45_000;
+// A whole tap on "Make card", from the tap to the result. Every wait in it has its own, shorter limit (TIP_WAIT_MS,
+// SHORT_WAIT_MS, and in util.js MAKE_REQUEST_WAIT_MS and CARD_MODULE_WAIT_MS), so one slow step is named by its own line;
+// this one is derived from them (util.js makeWaitMs, with the arithmetic) and catches several slow steps in a row.
+const MAKE_WAIT_MS = makeWaitMs(TIP_WAIT_MS);
 let makeSeq = 0;
 const STOPPED = Symbol('make stopped');
 
@@ -607,7 +625,7 @@ $('make').addEventListener('click', async () => {
   try {
     await within(make(), MAKE_WAIT_MS);
   } catch (e) {
-    if (e !== STOPPED) fail(e?.timeout ? MAKE_SLOW_TEXT : `Could not make the card: ${errorLine(e)}`);
+    if (e !== STOPPED) fail(e?.said ? e.message : e?.timeout ? MAKE_SLOW_TEXT : `Could not make the card: ${errorLine(e)}`);
   } finally {
     makeSeq++; // this make is over: anything of it still running finds itself stopped
     btn.disabled = false;

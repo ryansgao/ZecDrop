@@ -3,17 +3,7 @@
 import { nearHashToG1, verifySenderProof } from '/lib/seal.browser.js';
 import { DEV_SERVER } from './dev-flag.js';
 import { NEAR_SEAL } from './near-constants.js';
-import { fetchJSON, keyNetworkFor, normXId, senderFromGate, within } from './util.js';
-
-// Time limits. Measured 2026-12-13 on the live site at phone size, slowed to DevTools' Slow 3G (2 s, 400 kbit/s, CPU x4;
-// tests/testnet/make-timing-live.mjs). A call past its limit fails as if nothing answered: every caller already says so.
-// Any site call by default: the deployed proxy's own limit for /api/attestor/ (deploy/envoy.yaml), so no answer the site
-// can still give is cut; the slowest call measured took 2.0 s (Slow 3G). Longer waits pass their own (claim.js NEAR_CLAIM_WAIT_MS).
-const REQUEST_WAIT_MS = 30_000;
-// /api/config took at most 2.0 s (Slow 3G); past 10 s the page starts with the defaults instead of not starting at all.
-const CONFIG_WAIT_MS = 10_000;
-// The card WASM (zcard.js + 618 kB) took at most 17.1 s to load (Slow 3G; 4.7 s on 3G, 0.2 s unthrottled).
-const CARD_MODULE_WAIT_MS = 60_000;
+import { CONFIG_WAIT_MS, fetchJSON, keyNetworkFor, normXId, REQUEST_WAIT_MS, senderFromGate, within } from './util.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -53,9 +43,9 @@ export function keyNetwork(network, config) {
  * sender_only? }, or null (none, expired, or no attestor). The cookie is HttpOnly; the page only ever asks the attestor.
  * A sender session (the send page's 1-hour sign-in) cannot open cards, so it counts only where `senderOk` (the send page).
  */
-export async function readSession({ senderOk = false } = {}) {
+export async function readSession({ senderOk = false, timeoutMs } = {}) {
   try {
-    const s = await postJSON('/api/attestor/session', {});
+    const s = await postJSON('/api/attestor/session', {}, { timeoutMs });
     return s.signed_in && normXId(s.x_id) && (senderOk || !s.sender_only) ? s : null;
   } catch {
     return null;
@@ -115,15 +105,17 @@ export async function postJSON(url, data, { timeoutMs = REQUEST_WAIT_MS } = {}) 
  * secret to the dev server, which is exactly what production must never do, so /api/config's devCardCli switches it
  * on only in a page the dev server served (js/dev-flag.js), as for devNear: a static deploy never takes it from the
  * backend (G2 review).
- * Returns async functions with the CardInfo shape from packages/card/pkg/zcard.d.ts.
+ * Returns async functions with the CardInfo shape from packages/card/pkg/zcard.d.ts. `timeoutMs`: give up loading after
+ * this (util.js CARD_MODULE_WAIT_MS on the send page); none by default (the claim page: see there).
  */
-export async function loadCardModule(config) {
+export async function loadCardModule(config, { timeoutMs = null } = {}) {
   try {
-    const m = await within((async () => {
+    const load = (async () => {
       const mod = await import('/lib/card/zcard.js');
       await mod.default({ module_or_path: '/lib/card/zcard_bg.wasm' });
       return mod;
-    })(), CARD_MODULE_WAIT_MS, 'it took too long to load');
+    })();
+    const m = await (timeoutMs ? within(load, timeoutMs, 'it took too long to load') : load);
     return {
       kind: 'wasm',
       newCard: async (network, height, amount) => m.newCard(network, height, amount ?? null, null),
