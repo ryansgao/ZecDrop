@@ -25,6 +25,10 @@ export const DROP_DEFAULTS = Object.freeze({
   ttlDays: 365,
   perIp: { limit: 60, windowMs: 60 * 60 * 1000 },
   perDay: { limit: 2_000, windowMs: 24 * 60 * 60 * 1000 },
+  // Reads of /d/<id> per visitor address: a flood guard only (a read is a map lookup and one signature check). A room
+  // behind one NAT makes about two reads per card (the send page's check of a new short link, then the recipient's
+  // open), and X's preview crawler reads every posted link from a few addresses, so 600 a minute is ~300 cards a minute.
+  readPerIp: { limit: 600, windowMs: 60 * 1000 },
 });
 
 const KEYS = ['v', 'n', 'h', 'r', 's', 'a', 'from', 'p'];
@@ -122,7 +126,8 @@ export function dropPreview(link, sender) {
   const amount = link.a !== undefined ? `${link.a} ${NETWORK_UNIT[link.n]}` : null;
   const who = sender ? `@${sender.handle.toLowerCase()}` : null;
   let title;
-  if (who) title = amount ? `${who} sent you a ZecDrop that says ${amount}` : `${who} sent you a ZecDrop`;
+  // "made", not "sent you": the crawler and anyone who sees the post read this title, not only the recipient.
+  if (who) title = amount ? `${who} made a ZecDrop that says ${amount}` : `${who} made a ZecDrop`;
   else title = amount ? `A ZecDrop: the link says ${amount}` : 'A ZecDrop for one X account';
   // A link with a reclaim copy (s) has a second reader: the account the sender sealed it to for themselves.
   const readers = link.s !== undefined
@@ -217,36 +222,43 @@ const positiveInt = (name, v) => {
 /**
  * Write-once store of drops: id -> { fragment, t (created, unix ms) }. In memory, and appended to a JSONL file next to
  * the attestor key when `path` is given. Bounded: at most `maxEntries` live entries, each kept `ttlDays` from creation.
- * A line whose id does not match its content, or that does not parse, is dropped on load (and the file rewritten).
+ * Loading never writes the file: a line whose id does not match its content, that does not parse or pass today's
+ * checks, or that looks expired, is only left out of memory (counted in the log), so a code change or a wrong clock at
+ * start cannot destroy entries. The file is rewritten only by a prune (the store full, expired entries removed); lines
+ * left out on load for any reason other than expiry are carried over verbatim then.
  */
 export class DropStore {
   constructor({ path = null, maxEntries = DROP_DEFAULTS.maxEntries, ttlDays = DROP_DEFAULTS.ttlDays, now = () => Date.now(), log = () => {} } = {}) {
     // A bad bound would be silent and harmful: NaN entries never fill (no cap), a too-small ttl drops every older line.
     positiveInt('maxEntries', maxEntries);
     positiveInt('ttlDays', ttlDays);
-    Object.assign(this, { path, maxEntries, ttlDays, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map() });
+    // unread: raw lines left out on load that a rewrite must keep (not those left out as expired).
+    Object.assign(this, { path, maxEntries, ttlDays, ttlMs: ttlDays * 24 * 60 * 60 * 1000, now, log, map: new Map(), unread: [] });
     if (path && existsSync(path)) {
-      let dropped = 0;
+      let skipped = 0;
+      let expired = 0;
       for (const line of readFileSync(path, 'utf8').split('\n')) {
         if (!line.trim()) continue;
         const e = this.#entry(line);
-        if (e) this.map.set(e.id, { fragment: e.fragment, t: e.t });
-        else dropped += 1;
+        if (e === 'expired') expired += 1;
+        else if (e) this.map.set(e.id, { fragment: e.fragment, t: e.t });
+        else {
+          skipped += 1;
+          this.unread.push(line);
+        }
       }
-      if (dropped) {
-        log({ event: 'drops_dropped_on_load', n: dropped });
-        this.#rewrite();
-      }
+      if (skipped || expired) log({ event: 'drops_skipped_on_load', n: skipped, expired });
     }
   }
 
-  /** A stored line, checked: parses, canonical, id = its content's hash, not expired. Else null. */
+  /** A stored line, checked: parses, canonical, id = its content's hash; 'expired' when it is past its time. Else null. */
   #entry(line) {
     try {
       const o = JSON.parse(line);
-      if (!DROP_ID_RE.test(o?.id) || !Number.isSafeInteger(o.t) || this.now() - o.t >= this.ttlMs) return null;
+      if (!DROP_ID_RE.test(o?.id) || !Number.isSafeInteger(o.t)) return null;
       const c = canonicalDrop(o.f);
-      return c.fragment === o.f && dropId(c.fragment) === o.id ? { id: o.id, fragment: c.fragment, t: o.t } : null;
+      if (c.fragment !== o.f || dropId(c.fragment) !== o.id) return null;
+      return this.now() - o.t >= this.ttlMs ? 'expired' : { id: o.id, fragment: c.fragment, t: o.t };
     } catch {
       return null;
     }
@@ -255,8 +267,9 @@ export class DropStore {
   #rewrite() {
     if (!this.path) return;
     const tmp = `${this.path}.tmp`;
+    const kept = this.unread.map((line) => line + '\n').join('');
     const body = [...this.map].map(([id, e]) => JSON.stringify({ id, f: e.fragment, t: e.t }) + '\n').join('');
-    writeFileSync(tmp, body, { mode: 0o600 });
+    writeFileSync(tmp, kept + body, { mode: 0o600 });
     renameSync(tmp, this.path);
   }
 

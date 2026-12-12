@@ -131,7 +131,7 @@ test('the preview names the sender only when the sender proof verifies with this
   const proved = withProof(plain, s.sk, { handle: 'Bob' });
   const { id } = await (await put(s, { link: proved })).json();
   const html = await (await fetch(`${s.base}/d/${id}`)).text();
-  assert.equal(meta(html, 'og:title'), '@bob sent you a ZecDrop that says 0.05 testnet ZEC');
+  assert.equal(meta(html, 'og:title'), '@bob made a ZecDrop that says 0.05 testnet ZEC');
   assert.match(meta(html, 'og:description'), /^@bob \(X account #5678\) was signed in with X when making this link\./);
 
   const cases = {
@@ -150,10 +150,10 @@ test('the preview names the sender only when the sender proof verifies with this
   }
   // No amount in the link: nothing about money in the title.
   assert.deepEqual(dropPreview({ n: 't' }, null).title, 'A ZecDrop for one X account');
-  assert.deepEqual(dropPreview({ n: 't' }, { xId: '1', handle: 'Al' }).title, '@al sent you a ZecDrop');
+  assert.deepEqual(dropPreview({ n: 't' }, { xId: '1', handle: 'Al' }).title, '@al made a ZecDrop');
 });
 
-test('a stored copy that was changed is not served: its id no longer matches its content (and a restart drops the line)', async (t) => {
+test('a stored copy that was changed is not served: its id no longer matches its content (a restart leaves it out, and leaves the file alone)', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'drops-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'drops.jsonl');
@@ -164,10 +164,11 @@ test('a stored copy that was changed is not served: its id no longer matches its
   assert.equal(new DropStore({ path, now: () => T0 }).get(id).fragment, l); // survives a restart
   // Someone with write access to the volume raises the amount.
   writeFileSync(path, readFileSync(path, 'utf8').replace('a=0.05', 'a=10000000'));
+  const changed = readFileSync(path, 'utf8');
   const reloaded = new DropStore({ path, now: () => T0 });
   assert.equal(reloaded.get(id), null);
   assert.ok(reloaded.get(other), 'the untouched drop still opens');
-  assert.ok(!readFileSync(path, 'utf8').includes(id), 'the changed line is gone from the file');
+  assert.equal(readFileSync(path, 'utf8'), changed, 'loading writes nothing (F10: the line is left out in memory only)');
   // In memory too: a changed entry is refused at serve time.
   store.map.get(other).fragment = store.map.get(other).fragment.replace('a=0.05', 'a=1');
   assert.equal(store.get(other), null);
@@ -223,7 +224,7 @@ test('review fixes: keep_days follows the store, the reclaim reader is named, a 
   const s = await start({
     store: { maxEntries: 2, ttlDays: 30 },
     trustedProxies: ['127.0.0.1'],
-    perIp: { limit: 6, windowMs: 60_000 },
+    dropLimits: { readPerIp: { limit: 5, windowMs: 60_000 } },
     log: (e) => logs.push(e),
   });
   t.after(s.close);
@@ -259,6 +260,83 @@ test('review fixes: keep_days follows the store, the reclaim reader is named, a 
   const busy = await last.text();
   assert.match(busy, /too many requests/i);
   assert.doesNotMatch(busy, /refresh|<script|"error"/);
+});
+
+test('F10: the site\'s write day counts stored links only (not malformed writes, repeats or a full store), and a repeat is answered when the day is used up', async (t) => {
+  const s = await start({ store: { maxEntries: 3 }, dropLimits: { perIp: { limit: 100, windowMs: 3_600_000 }, perDay: { limit: 2, windowMs: DAY } } });
+  t.after(s.close);
+  const a = link();
+  assert.equal((await put(s, { link: a })).status, 200); // 1 of 2
+  for (let i = 0; i < 3; i++) assert.equal((await put(s, { link: 'v=1&n=t' })).status, 400);
+  assert.equal((await put(s, { link: a })).status, 200); // a repeat: still 1 of 2
+  assert.equal((await put(s, { link: link() })).status, 200); // 2 of 2
+  const over = await put(s, { link: link() });
+  assert.equal(over.status, 429);
+  assert.deepEqual(await over.json(), { error: 'drop_daily_limit' });
+  // The day used up: a link already stored still gets its id back.
+  assert.deepEqual(await (await put(s, { link: a })).json(), { id: dropId(a), path: `/d/${dropId(a)}`, keep_days: 365 });
+  // A full store (507) costs the day nothing either.
+  const f = await start({ store: { maxEntries: 1 }, dropLimits: { perIp: { limit: 100, windowMs: 3_600_000 }, perDay: { limit: 2, windowMs: DAY } } });
+  t.after(f.close);
+  assert.equal((await put(f, { link: link() })).status, 200); // 1 of 2
+  for (let i = 0; i < 3; i++) assert.equal((await put(f, { link: link() })).status, 507);
+  f.drops.map.clear(); // room again (as when entries expire)
+  assert.equal((await put(f, { link: link() })).status, 200); // 2 of 2
+});
+
+test('F10: /d reads have their own per-address minute (default 600): a room\'s sign-ins do not use it up, nor the other way round', async (t) => {
+  const s = await start(); // DEFAULTS.perIp 240 a minute for sign-ins, DROP_DEFAULTS.readPerIp 600 for /d
+  t.after(s.close);
+  const { id } = await (await put(s, { link: link() })).json();
+  const session = () => fetch(`${s.base}/session`, { method: 'POST', headers: { 'content-type': 'application/json', origin: PAGE }, body: '{}' });
+  for (let i = 1; i < 240; i++) assert.equal((await session()).status, 200, `sign-in request ${i + 1}`); // the put above was 1
+  assert.equal((await session()).status, 429); // the sign-in minute is used up...
+  for (let i = 0; i < 600; i++) {
+    const r = await fetch(`${s.base}/d/${id}`, { method: i % 2 ? 'GET' : 'HEAD' });
+    assert.equal(r.status, 200, `/d read ${i + 1}`); // ...and every link still opens
+    await r.arrayBuffer();
+  }
+  const over = await fetch(`${s.base}/d/${id}`);
+  assert.equal(over.status, 429);
+  assert.match(await over.text(), /too many requests/i);
+  s.clock.t += 60_000;
+  assert.equal((await fetch(`${s.base}/d/${id}`)).status, 200);
+  assert.equal((await session()).status, 200);
+});
+
+test('F10: loading drops.jsonl never rewrites it: lines that fail today\'s checks or look expired by a wrong clock come back with a right one; a prune keeps the unreadable ones', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'drops-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'drops.jsonl');
+  const early = new DropStore({ path, now: () => T0 });
+  const old = early.put(canonicalDrop(link())).id;
+  const fresh = new DropStore({ path, now: () => T0 + 9 * DAY }).put(canonicalDrop(link())).id;
+  const odd = '{"id":"AAAAAAAAAAAAAAAA","f":"v=3&n=t","t":1}'; // e.g. a format a later version writes
+  writeFileSync(path, `${readFileSync(path, 'utf8')}${odd}\nnot json\n`);
+  const before = readFileSync(path, 'utf8');
+  // A clock 400 days fast at start: the first drop looks expired. Nothing is written, and it is only hidden.
+  const logs = [];
+  const fast = new DropStore({ path, ttlDays: 365, now: () => T0 + 400 * DAY, log: (e) => logs.push(e) });
+  assert.equal(fast.get(old), null);
+  assert.equal(readFileSync(path, 'utf8'), before);
+  assert.deepEqual(logs, [{ event: 'drops_skipped_on_load', n: 2, expired: 2 }]);
+  // The clock put right: every drop is back.
+  const right = new DropStore({ path, now: () => T0 + 10 * DAY });
+  assert.ok(right.get(old) && right.get(fresh));
+  assert.equal(readFileSync(path, 'utf8'), before);
+  // A full store prunes what has really expired and rewrites the file: the lines it could not read stay as they were.
+  const clock = { t: T0 + 10 * DAY };
+  const full = new DropStore({ path, maxEntries: 2, ttlDays: 5, now: () => clock.t });
+  assert.equal(full.size, 1); // the first drop is past 5 days
+  const kept = full.put(canonicalDrop(link())).id;
+  assert.throws(() => full.put(canonicalDrop(link())), /store_full/); // nothing in memory has expired: no rewrite
+  assert.ok(readFileSync(path, 'utf8').startsWith(before));
+  clock.t = T0 + 14.5 * DAY; // the second drop (day 9) has expired, the third (day 10) has not
+  const last = full.put(canonicalDrop(link())).id;
+  const after = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+  assert.ok(after.includes(odd) && after.includes('not json'), 'unreadable lines kept');
+  assert.ok(!after.some((l) => l.includes(old) || l.includes(fresh)), 'the expired drops are gone');
+  assert.deepEqual(after.filter((l) => l.startsWith('{"id"') && !l.includes('v=3')).map((l) => JSON.parse(l).id), [kept, last]);
 });
 
 test('store bounds are positive whole numbers: the constructor refuses others, and the server will not start on them', () => {
@@ -313,6 +391,6 @@ test('packages/seal interop: a link from buildSealedLink is stored as written, a
   assert.equal(s.drops.get(id).fragment, fragment);
   assert.ok(seal.verifySenderProof(seal.parseSealedLink(long), s.att.pubkey, 'mock'));
   const html = await (await fetch(`${s.base}/d/${id}`)).text();
-  assert.equal(meta(html, 'og:title'), '@alice sent you a ZecDrop that says 0.05 testnet ZEC');
+  assert.equal(meta(html, 'og:title'), '@alice made a ZecDrop that says 0.05 testnet ZEC');
   assert.ok(html.includes(`url=/c#${fragment.replace(/&/g, '&amp;')}`));
 });

@@ -41,7 +41,8 @@ try {
 } catch (e) {
   fail(`TRUSTED_PROXY: ${e.message}`);
 }
-// Checked before anything is read or written (a bad DROPS_TTL_DAYS would otherwise prune drops.jsonl on load).
+// Checked before anything is read or written (a bad DROPS_TTL_DAYS would otherwise hide every older drop, and the next
+// prune of a full store would remove them from drops.jsonl).
 const dropBounds = {
   ...(env.DROPS_MAX ? { maxEntries: positiveIntEnv('DROPS_MAX') } : {}),
   ...(env.DROPS_TTL_DAYS ? { ttlDays: positiveIntEnv('DROPS_TTL_DAYS') } : {}),

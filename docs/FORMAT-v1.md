@@ -141,7 +141,8 @@ id       = base64url(SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment))[
   url=/c#<fragment>">`, CSP `default-src 'none'`. The server serves a drop only while its stored fragment still hashes
   to its id. Unknown or expired: 404 with a plain page and no refresh.
 - **Preview words:** the title names the sender (`@handle`, lowercased, with the account number in the description)
-  only when `p` verifies (section 2.1) with the attestor's own key and mode on a `t` link; otherwise no sender. The
+  only when `p` verifies (section 2.1) with the attestor's own key and mode on a `t` link ("@bob made a ZecDrop that
+  says 0.05 testnet ZEC": "made", since everyone who sees the post reads it, not only the recipient); otherwise no sender. The
   amount is always worded as what the link says ("says 0.05 testnet ZEC"): `p` binds it to the sender's sign-in, but
   only the chain says what the card holds.
 - **What the store holds:** only fields a posted long link already shows. It cannot open a card (that needs the key

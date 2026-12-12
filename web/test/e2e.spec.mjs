@@ -2282,7 +2282,7 @@ test('short link (A3/A4): the post carries /d/<id>; X\'s crawler sees "@bob … 
 
   // The preview: sender named because its proof verifies on the server; the amount is the link's word.
   const tags = await previewTags(request, short);
-  expect(tags).toMatchObject({ card: 'summary', title: '@bob sent you a ZecDrop that says 0.05 testnet ZEC', twitterTitle: '@bob sent you a ZecDrop that says 0.05 testnet ZEC' });
+  expect(tags).toMatchObject({ card: 'summary', title: '@bob made a ZecDrop that says 0.05 testnet ZEC', twitterTitle: '@bob made a ZecDrop that says 0.05 testnet ZEC' });
   expect(tags.description).toContain('@bob (X account #5678) was signed in with X when making this link.');
 
   // The recipient taps the short link: the page hands over to the claim page with the full link, which works as ever.

@@ -20,6 +20,12 @@ export class RateLimiter {
     return b.count <= this.limit;
   }
 
+  /** Whether one more hit for `key` would be within the limit, without counting it. */
+  room(key) {
+    const b = this.buckets.get(key);
+    return !b || this.now() - b.start >= this.windowMs || b.count < this.limit;
+  }
+
   prune(t = this.now()) {
     for (const [k, b] of this.buckets) if (t - b.start >= this.windowMs) this.buckets.delete(k);
   }

@@ -80,9 +80,9 @@ unchanged). A refresh within the same site is not a jump to another app, and not
 
 | Link | Title | Description starts |
 |---|---|---|
-| sender proof verifies (A2), testnet | `@bob sent you a ZecDrop that says 0.05 testnet ZEC` | `@bob (X account #5678) was signed in with X when making this link.` |
+| sender proof verifies (A2), testnet | `@bob made a ZecDrop that says 0.05 testnet ZEC` | `@bob (X account #5678) was signed in with X when making this link.` |
 | no proof, or it does not verify | `A ZecDrop: the link says 0.05 testnet ZEC` | `The sender is not checked.` |
-| no amount in the link | `@bob sent you a ZecDrop` / `A ZecDrop for one X account` | as above |
+| no amount in the link | `@bob made a ZecDrop` / `A ZecDrop for one X account` | as above |
 
 Both end: "Only the X account it was sealed to can open it; the amount is read from the Zcash network when it opens."
 With a reclaim copy (`s`) in the link, the sender's own account can open it too, so that sentence reads "Only the X
@@ -123,16 +123,19 @@ The short link depends on the store and the API host; the long link depends on n
 | Entries | at most 20,000 live entries (~16 MB of JSONL); when full, expired entries are pruned first, else 507 `store_full` and the page posts the long link | `DROPS_MAX` |
 | Expiry | 365 days from creation, then `/d/<id>` answers "unknown here, or it expired" (the long link still works) | `DROPS_TTL_DAYS` |
 | Writes per address | 60 an hour (a room behind one NAT still gets a link per person; beyond it, long links) | `src/drops.js` |
-| Writes for the whole site | 2,000 a day | `src/drops.js` |
+| Writes for the whole site | 2,000 stored links a day (only a write that stores a new link counts: a malformed one, a repeat or a 507 does not; a repeat is answered when the day is used up) | `src/drops.js`, `src/server.js` |
+| Reads per address | 600 `/d` reads a minute, a bucket of their own (not the sign-in routes' 240) | `src/drops.js` |
 | Writes per id | once (content-addressed; a repeat is a no-op) | `src/drops.js` |
 | Who may write | the pages' own origin only (`Origin`, `Sec-Fetch-Site`), as for the sign-in session routes | `src/server.js` |
 
-Reads (`/d/<id>`) count against the attestor's per-address minute limit and need no origin (X's crawler sends none).
-Over it, `/d/<id>` answers 429 with a small HTML page ("too many requests … wait a minute"), never a JSON body.
+Reads (`/d/<id>`) have their own per-address minute (600; about two reads per card: the send page's check of a new short
+link, then the recipient's open; X's crawler reads every posted link from a few addresses) and need no origin (X's
+crawler sends none). It is apart from the sign-in routes' 240, so a room behind one NAT opening its links never uses
+up its sign-ins, nor the other way round. Over it, `/d/<id>` answers 429 with a small HTML page ("too many requests … wait a minute"), never a JSON body.
 
 The bounds are not written from settings that could lift them by mistake: `DROPS_MAX` and `DROPS_TTL_DAYS` must be
 positive whole numbers, or the attestor does not start (`20k` would otherwise be no cap at all, and a too-small expiry
-would prune `drops.jsonl` on the next start).
+would hide every older entry, and the next prune of a full store would remove them from `drops.jsonl`).
 
 **Accepted risk: anyone can fill the store.** `Origin` and `Sec-Fetch-Site` stop other web pages, not a script, and
 any well-formed v=2 link with valid G2 points is accepted. A writer with a few addresses can use the site's 2,000
@@ -146,8 +149,10 @@ until the log shows this happening.
 **Per-address limits depend on the visitor's address reaching the attestor.** Envoy sets `x-forwarded-for` from
 `cf-connecting-ip`. Requests arrive through the pages host's own forward of `/api/*` and `/d/*`; if that forward
 reaches the tunnel with one shared address instead of the visitor's, every writer shares one 60-an-hour bucket and
-every `/d` read one 240-a-minute bucket. Checked so far only with a local Envoy; the live check is in
+every `/d` read one 600-a-minute bucket. Checked so far only with a local Envoy; the live check is in
 `deploy/README.md`.
 
-The store is `drops.jsonl` next to the attestor key, in the same persistent volume: append-only, rewritten only when
-lines are dropped (expired, or not matching their id).
+The store is `drops.jsonl` next to the attestor key, in the same persistent volume: append-only. Loading never writes
+it: a line that does not match its id, fails today's checks or looks expired is only left out of memory (logged as
+`drops_skipped_on_load`), so a code change or a clock that is wrong at start loses nothing. The file is rewritten
+only when a full store prunes entries that have expired; lines it could not read are carried over verbatim then.
