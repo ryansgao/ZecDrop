@@ -178,8 +178,13 @@ Pages: `cd web && npm ci && npm run build`, then deploy `web/dist` with the Work
 host from the same commit, and check the live files afterwards (e.g. `curl -s https://<pages host>/js/claim.js |
 sha256sum` against the commit's `web/js/claim.js`).
 
-After every deploy: Health and the HTTPS checks below, one daily check run (x1-3), and one live scan of a card on the
-claim page.
+Before deploying a change to the pages: `npm run test:unit` in `web/` includes a check that the live testnet scripts
+(`tests/testnet/*.mjs`, which the daily check runs) handle every checkbox on the send page; a new required tick once
+passed every other suite and broke the live check on its first deploy (2026-12-12).
+
+After every deploy: Health and the HTTPS checks below, then one daily check run as the first step, before anything is
+written down as working; then up to two more, at most three in a relayer hour (each run opens the same card twice, and
+one account may open one card 6 times an hour); and one live scan of a card on the claim page.
 
 ### Deploying the G2 fixes (once; the first deploy after main `d5fa602`)
 

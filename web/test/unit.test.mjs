@@ -1400,3 +1400,24 @@ test('d5fa602 review: an answer with a code the page has no words for is an answ
   assert.match(shortLinkFailText(siteFailCode(err(500, { error: 'internal' }))), /\(the site answered with an error \(HTTP 500\); try again in a minute\)/);
   assert.match(shortLinkFailText(siteFailCode(new TypeError('Failed to fetch'))), /\(the site did not answer\)/);
 });
+
+// Release gate for the live scripts the daily check runs (tests/testnet/*.mjs). On 2026-12-12 a new required tick on the
+// send page ("This is the person I mean") passed every suite here and still broke the live check on its first deploy,
+// because those scripts drive /s with their own selectors and nothing here read them. Every checkbox on the send page
+// must be handled by every live script that makes a card on /s, or be listed below with the reason it does not apply.
+test('live testnet scripts that make a card on /s handle every checkbox the send page has', () => {
+  const send = readFileSync(new URL('../send.html', import.meta.url), 'utf8');
+  const boxes = [...send.matchAll(/<input[^>]*type="checkbox"[^>]*id="([^"]+)"|<input[^>]*id="([^"]+)"[^>]*type="checkbox"/g)].map((m) => m[1] || m[2]);
+  assert.ok(boxes.includes('to-confirm') && boxes.includes('from-confirm'), `send page checkboxes read: ${boxes}`);
+  const notApplicable = {
+    'sealed-open-live.mjs': { 'from-confirm': 'makes cards with no from= (no reclaim copy), so the tick never shows' },
+  };
+  for (const name of ['sealed-live.mjs', 'sealed-open-live.mjs']) {
+    const src = readFileSync(new URL(`../../tests/testnet/${name}`, import.meta.url), 'utf8');
+    assert.match(src, /\/s#to=/, `${name} no longer makes a card on /s: update this test`);
+    for (const id of boxes) {
+      if (notApplicable[name]?.[id]) continue;
+      assert.ok(src.includes(`#${id}`), `${name} never handles the send page's checkbox #${id}: a live run would stall on it`);
+    }
+  }
+});
