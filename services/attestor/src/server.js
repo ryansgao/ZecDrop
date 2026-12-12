@@ -345,8 +345,13 @@ export function createAttestor({
     if (fields.length !== 1 || fields[0] !== 'link') throw new HttpError(400, 'bad_keep');
     const fragment = canonicalKeep(b.link);
     if (!keepIpLimiter.hit(ip)) throw new HttpError(429, 'keep_rate_limited');
-    if (!keepOwnerLimiter.hit(s.xId)) throw new HttpError(429, 'keep_account_daily_limit');
-    if (!keepDayLimiter.hit('site')) throw new HttpError(429, 'keep_daily_limit');
+    // The account's and the site's days count stored cards only, as for short links (POST /drops): a repeat of a card
+    // this account keeps, a 409 or a 507 costs them nothing, and a repeat is answered when the day is used up (the claim
+    // page posts again when it could not check an answer). Checked and charged with no wait in between.
+    if (!keeps.holds(s.xId, fragment)) {
+      if (!keepOwnerLimiter.room(s.xId)) throw new HttpError(429, 'keep_account_daily_limit');
+      if (!keepDayLimiter.room('site')) throw new HttpError(429, 'keep_daily_limit');
+    }
     let put;
     try {
       put = keeps.put(s.xId, fragment);
@@ -354,7 +359,11 @@ export function createAttestor({
       if (e instanceof HttpError && e.status === 507) log({ event: 'keep_store_full', code: e.code, n: keeps.size });
       throw e;
     }
-    if (put.created) log({ event: 'keep_put', n: keeps.size, ip_tag: ipTag(ip) });
+    if (put.created) {
+      keepOwnerLimiter.hit(s.xId);
+      keepDayLimiter.hit('site');
+      log({ event: 'keep_put', n: keeps.size, ip_tag: ipTag(ip) });
+    }
     return { id: put.id, x_id: s.xId, count: keeps.count(s.xId) };
   }
 

@@ -198,6 +198,36 @@ test('bounds: per-account cap and store cap (507), per-address, per-account-day 
   assert.equal((await list(w, d2)).status, 200, 'listing is never write-limited');
 });
 
+test('the account\'s and the site\'s write days count stored cards only (as short links, F10): a repeat, a 409 or a 507 costs nothing, and a repeat is answered when the day is used up', async (t) => {
+  const s = await start({ store: { perOwner: 3 }, keepLimits: { perIp: { limit: 100, windowMs: 3_600_000 }, perOwnerDay: { limit: 2, windowMs: DAY }, perDay: { limit: 3, windowMs: DAY } } });
+  t.after(s.close);
+  const a = await session(s, '1234');
+  const b = await session(s, '5678');
+  const first = kept();
+  const r1 = await keep(s, a, { link: first });
+  assert.equal(r1.status, 200); // account 1 of 2, site 1 of 3
+  for (let i = 0; i < 3; i++) assert.equal((await keep(s, a, { link: first })).status, 200); // repeats: still 1 and 1
+  assert.equal((await keep(s, b, { link: first })).status, 409); // another account's card: costs b and the site nothing
+  assert.equal((await keep(s, a, { link: kept() })).status, 200); // account 2 of 2, site 2 of 3
+  const over = await keep(s, a, { link: kept() });
+  assert.deepEqual(await over.json(), { error: 'keep_account_daily_limit' });
+  // The account's day used up: a card it already keeps still gets its answer (the claim page's retry).
+  assert.deepEqual(await (await keep(s, a, { link: first })).json(), { id: keepId(first), x_id: '1234', count: 2 });
+  assert.equal((await keep(s, b, { link: kept() })).status, 200); // site 3 of 3
+  const site = await keep(s, b, { link: kept() });
+  assert.deepEqual(await site.json(), { error: 'keep_daily_limit' });
+  assert.equal((await keep(s, a, { link: first })).status, 200, 'a repeat is answered when the site\'s day is used up');
+
+  // A full account (507) costs the days nothing either.
+  const f = await start({ store: { perOwner: 1 }, keepLimits: { perIp: { limit: 100, windowMs: 3_600_000 }, perOwnerDay: { limit: 5, windowMs: DAY }, perDay: { limit: 2, windowMs: DAY } } });
+  t.after(f.close);
+  const c = await session(f, '1234');
+  const d = await session(f, '5678');
+  assert.equal((await keep(f, c, { link: kept() })).status, 200); // site 1 of 2
+  for (let i = 0; i < 3; i++) assert.equal((await keep(f, c, { link: kept() })).status, 507);
+  assert.equal((await keep(f, d, { link: kept() })).status, 200, 'site 2 of 2: the 507s were not charged');
+});
+
 test('the file: append-only, survives a restart, holds no X id; a changed line is skipped but stays; a new attestor key keeps the list', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'keeps-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

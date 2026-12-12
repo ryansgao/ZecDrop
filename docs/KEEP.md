@@ -70,6 +70,9 @@ next tap, which writes it first like a new one.
 | Writes per account | 50 a day (429 `keep_account_daily_limit`) | `src/keeps.js` |
 | Writes for the whole site | 2,000 a day (429 `keep_daily_limit`) | `src/keeps.js` |
 
+The two day limits count stored cards only, as the short-link store's site day does (F10): a repeat of a card the
+account already keeps, a 409 or a 507 costs them nothing, and a repeat is answered even when the day is used up, so the
+claim page's second POST of a card whose first answer it could not check still gets its answer.
 `KEEPS_MAX` and `KEEPS_PER_ACCOUNT` must be positive whole numbers or the attestor does not start. When a bound is hit
 the claim page says so and moves nothing; the card can still be sent to an address or passed on. Each write is logged as
 `keep_put` with an `ip_tag` (no X id, no fragment); a full store as `keep_store_full`. Since nothing expires, the store

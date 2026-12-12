@@ -175,6 +175,12 @@ export class KeepStore {
     return out.sort((a, b) => b.t - a.t);
   }
 
+  /** Whether `xId` already keeps this canonical fragment here (a put of it would be a repeat). */
+  holds(xId, fragment) {
+    const have = this.map.get(keepId(fragment));
+    return !!have && have.owner === ownerTag(this.key, xId) && have.fragment === fragment;
+  }
+
   /**
    * Keeps a canonical fragment for `xId`. The same fragment again for the same id returns its id (created false); the
    * same fragment under another id, or a colliding id, is refused (409), never overwritten. 507 when full.
