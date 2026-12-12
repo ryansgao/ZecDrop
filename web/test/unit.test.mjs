@@ -615,6 +615,13 @@ test('sweep refusals: empty, nothing confirmed, part confirmed (no partial sweep
     '0.05 ZEC of the 0.1001 ZEC on this card is not confirmed yet, so nothing moved. Try again in about 4 blocks (2 min) to move all of it in one go.');
   assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 9, lastSpentHeight: 999 }, NOW), /^This card was already claimed/);
   assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 0 }, NOW), /^Nothing has arrived on this card yet/);
+  // Paid straight to the card address, less than the claim's network fee (the engine's sweep is 0): refused in words
+  // before the engine is asked to build it.
+  assert.equal(sweepRefusalText({ ...base, balanceZats: 1_500, spendableZats: 1_500, feeZats: 0, sweepZats: 0 }, NOW),
+    'This card holds 0.000015 ZEC, too little to pay the network fee of a claim, so nothing can be moved from it. Nothing moved.');
+  assert.equal(sweepRefusalText({ ...base, balanceZats: 1_500, spendableZats: 1_500, feeZats: 0, sweepZats: 0 }, NOW, { sealed: true }),
+    'This card holds 0.000015 ZEC, too little to pay the network fee of a claim, so nothing can be moved from it. Nothing moved.');
+  assert.equal(sweepRefusalText({ ...base, balanceZats: 5_010_000, spendableZats: 5_010_000, sweepZats: 5_008_000 }, NOW), null);
   assert.equal(blocksWaitText(1), 'about 1 block (1 min)');
   assert.equal(blocksWaitText(10), 'about 10 blocks (5 min)');
 });
@@ -1194,10 +1201,25 @@ test('funding: less than asked asks for the rest, and says what arrived; Orchard
   assert.equal(st.done, false);
   assert.equal(st.text, 'Less than asked: 0.05 ZEC arrived (3 of 10 confirmations: it can be claimed in about 7 blocks (3 min)), 0.0001 ZEC short ' +
     'of the 0.0501 ZEC asked. Send the missing 0.0001 ZEC to the same address: the code and request above now ask for it. ' +
-    'Until then the card holds less than you entered, and the recipient gets what is on it.');
-  st = fundingState(scanOf({ balanceZats: 1_000_000, spendableZats: 1_000_000 }), FUND_WANT, FUND_NOW);
+    'The card holds the 0.05 ZEC you entered, but not all of the fee reserve that pays for the claim.');
+  // Paid the face value only, confirmed: the engine's sweep (after its actual fee) is what the recipient would get.
+  st = fundingState(scanOf({ balanceZats: 5_000_000, spendableZats: 5_000_000, sweepZats: 4_998_000 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'short');
+  assert.equal(st.requestZats, 10_000n);
+  assert.match(st.text, / The card holds the 0\.05 ZEC you entered, but not all of the fee reserve that pays for the claim\. Claimed now, the recipient gets 0\.04998 ZEC\.$/);
+  assert.doesNotMatch(st.text, /less than you entered/);
+  // Face + 2,000 or more, short of the reserve: the recipient already gets at least the face value.
+  st = fundingState(scanOf({ balanceZats: 5_002_000, spendableZats: 5_002_000, sweepZats: 5_000_000 }), FUND_WANT, FUND_NOW);
+  assert.equal(st.state, 'short');
+  assert.equal(st.requestZats, 8_000n);
+  assert.match(st.text, /The card holds the 0\.05 ZEC you entered, but not all of the fee reserve that pays for the claim\. Claimed now, the recipient gets 0\.05 ZEC\.$/);
+  st = fundingState(scanOf({ balanceZats: 1_000_000, spendableZats: 1_000_000, sweepZats: 998_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'short');
   assert.match(st.text, /0\.01 ZEC arrived \(with the 10 confirmations a claim needs\), 0\.0401 ZEC short/);
+  assert.match(st.text, / Until then the card holds less than you entered\. Claimed now, the recipient gets 0\.00998 ZEC\.$/);
+  // Not all confirmed yet: no recipient figure (the engine's sweep covers confirmed money only).
+  assert.match(fundingState(scanOf({ balanceZats: 1_000_000, pendingZats: 1_000_000, blocksToWait: 3 }), FUND_WANT, FUND_NOW).text,
+    / Until then the card holds less than you entered\.$/);
   // Even confirmed, a short card is not "funded": the watch goes on for the rest.
   assert.equal(st.done, false);
 

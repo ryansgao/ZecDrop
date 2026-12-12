@@ -21,6 +21,7 @@ import {
   oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, safariLink, sessionErrorText, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
   sweepRefusalText, toHex, watchLineText, zatsToZec,
 } from './util.js';
+import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
@@ -846,6 +847,11 @@ function showNewCard(card) {
   $('new-link').value = card.link;
   $('new-card').dataset.link = card.link;
   setText('new-amount', card.amount ?? '?');
+  // The new card receives the whole sweep: its face value plus the fee reserve its own claim pays from (ZIP 2009 takes
+  // 2,000 zats of it for one note, so its claimant gets more than the face value).
+  let total = '?';
+  try { if (card.amount) total = zatsToZec(zecToZats(card.amount) + FEE_RESERVE_ZATS); } catch { /* shown as '?' */ }
+  setText('new-total', total);
   setText('new-here-link', claimHereLink(location.origin, card.link));
   show('share-new', typeof navigator.share === 'function');
   show('new-card', true);

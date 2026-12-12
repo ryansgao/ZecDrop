@@ -165,13 +165,17 @@ test('less than asked: says what arrived, and the QR code now asks for the missi
   const problems = guard(page, baseURL);
   await chainConfig(page, { confirmPollMs: 60_000 });
   await stubScans(page, [
-    scan({ balanceZats: 5_000_000, spendableZats: 5_000_000, notes: 1, spendableNotes: 1 }),
+    scan({ balanceZats: 5_000_000, spendableZats: 5_000_000, notes: 1, spendableNotes: 1, sweepZats: 4_998_000, feeZats: 2_000 }),
     scan({ balanceZats: 5_010_000, spendableZats: 5_010_000, notes: 2, spendableNotes: 2 }),
   ]);
   const card = await makeBearer(page);
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', 'short');
   await expect(status).toContainText('Less than asked: 0.05 ZEC arrived (with the 10 confirmations a claim needs), 0.0001 ZEC short of the 0.0501 ZEC asked.');
+  // Paid the 0.05 entered, not the reserve: the card holds the face value, and the line says so (ZIP 2009 fee).
+  await expect(status).toContainText('The card holds the 0.05 ZEC you entered, but not all of the fee reserve that pays for the claim. ' +
+    'Claimed now, the recipient gets 0.04998 ZEC.');
+  await expect(status).not.toContainText('less than you entered');
   await expect(page.locator('#fund-request-amount')).toHaveText('0.0001');
   await expect(page.locator('#fund-uri')).toHaveAttribute('href', `zcash:${card.address}?amount=0.0001`);
   await expect(page.locator('#fund-qr-box')).toBeVisible();

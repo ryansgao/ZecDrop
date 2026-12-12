@@ -31,7 +31,10 @@ export function normXId(v) {
 /** Smallest card face value, in ZEC. Found on regtest before ZIP 2009 (tests/regtest README): at or below 5,000 zats
  *  the claimant's wallet counted a note as uneconomic and showed 0. Under ZIP 2009 (testnet since 4,465,026) wallets
  *  use a 1,000-zat marginal fee, so the 5,000-zat floor is now a margin, kept so a card is worth claiming in any
- *  wallet. */
+ *  wallet. Pass it on (packages/engine `pass_on_face_zats`) uses the lower floor on purpose: it refuses only faces at
+ *  or below the height's marginal fee, so a small card passed on a few times can get a face under 5,000 zats. That is
+ *  fine: a card holds its face plus the 10,000-zat reserve, so its claimant's note (face + 8,000 under ZIP 2009) stays
+ *  above any wallet's dust line. */
 export const MIN_CARD_ZEC = '0.0001';
 export function aboveDust(amount) {
   const [w, f = ''] = String(amount).split('.');
@@ -357,6 +360,12 @@ export function sweepRefusalText(sum, nowMs = Date.now(), { sealed = false } = {
     const pending = BigInt(sum.balanceZats) - BigInt(sum.spendableZats);
     return `${zatsToZec(pending)} ZEC of the ${zatsToZec(BigInt(sum.balanceZats))} ZEC on this card is not confirmed yet, so nothing moved. ` +
       `Try again ${wait} to move all of it in one go.${stay}`;
+  }
+  // All confirmed, but less than the claim's network fee (the engine's sweep is 0; only reachable by paying the card
+  // address straight, as the send page refuses such small cards). Waiting does not help, so no "try again".
+  if (sum.sweepZats != null && BigInt(sum.sweepZats) === 0n) {
+    return `This card holds ${zatsToZec(BigInt(sum.balanceZats))} ZEC, too little to pay the network fee of a claim, so nothing ` +
+      'can be moved from it. Nothing moved.';
   }
   return null;
 }
@@ -797,7 +806,8 @@ export const FUNDED_CONFIRMATIONS = 10;
  * waiting for a block is invisible, and the text says so. Returns { state, text, warn, requestZats, done }:
  *  - 'waiting':  nothing on the card yet;
  *  - 'behind':   nothing seen, but the light-wallet server is behind the chain (serverBehind);
- *  - 'short':    money arrived, less than asked; `requestZats` is what is missing (the request asks for that now);
+ *  - 'short':    money arrived, less than asked; `requestZats` is what is missing (the request asks for that now); the text
+ *                says whether the face value itself is there, and (all confirmed) what a claim now gives (`sweepZats`);
  *  - 'seen':     enough arrived, in a block, with fewer confirmations than a claim needs;
  *  - 'funded':   enough, with the confirmations a claim needs (`done`: stop watching);
  *  - 'claimed':  nothing left and the scan saw the money leave: already claimed or taken back (`done`).
@@ -833,9 +843,17 @@ export function fundingState(sum, wantZats, nowMs = Date.now()) {
   if (bal < want) {
     const missing = want - bal;
     const arrived = spendable >= bal ? `with the ${minConf} confirmations a claim needs` : confText;
+    // The ask keeps the full 10,000-zat fee reserve, but the claim pays the ZIP 2009 fee (2,000 zats for one note), so a
+    // card paid its face value or a little more already gives the recipient about that. Say what the card holds, and what
+    // a claim now would give (the engine's sweep after its actual fee; confirmed money only, so only once all of it is).
+    const face = want > FEE_RESERVE_ZATS ? want - FEE_RESERVE_ZATS : 0n;
+    const holds = bal < face ? 'Until then the card holds less than you entered.'
+      : `The card holds the ${zatsToZec(face)} ZEC you entered, but not all of the fee reserve that pays for the claim.`;
+    const sweep = BigInt(sum?.sweepZats ?? 0);
+    const gets = spendable >= bal && sweep > 0n ? ` Claimed now, the recipient gets ${zatsToZec(sweep)} ZEC.` : '';
     return out('short', `Less than asked: ${zatsToZec(bal)} ZEC arrived (${arrived}), ${zatsToZec(missing)} ZEC short of the ` +
       `${zatsToZec(want)} ZEC asked. Send the missing ${zatsToZec(missing)} ZEC to the same address: the code and request above ` +
-      'now ask for it. Until then the card holds less than you entered, and the recipient gets what is on it.', missing);
+      `now ask for it. ${holds}${gets}`, missing);
   }
   const more = bal > want ? ` (more than the ${zatsToZec(want)} ZEC asked)` : '';
   if (spendable >= want) {

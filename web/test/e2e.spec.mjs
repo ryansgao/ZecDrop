@@ -1659,6 +1659,8 @@ test('Pass it on: no money moves until the new link is copied, shared or ticked;
   // First tap: the new card is made and shown; the money has not moved.
   await expect(page.locator('#new-card')).toHaveAttribute('data-link', NEW.link);
   await expect(page.locator('#new-link')).toHaveValue(NEW.link);
+  // The new card receives the whole sweep (0.4999 face + 0.0001 reserve), and the text says so.
+  await expect(page.locator('#new-holds')).toHaveText(/^Holds 0\.5 ZEC \(0\.4999 ZEC plus the fee reserve that pays for its claim\) once the money is moved into it/);
   await expect(page.locator('#pass-start')).toHaveText('Move the money into the new card');
   await expect(page.locator('#pass-start')).toBeDisabled();
   await expect(page.locator('#new-saved')).not.toBeChecked();

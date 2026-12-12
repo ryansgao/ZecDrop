@@ -13,7 +13,7 @@ States: **works** (built and its own tests pass), **mocked** (works, but a stand
 
 **2026-12-12, testnet NU8 (BACKLOG G4; deployed 2026-12-12 ~06:20Z: main ce9332a, pages Worker 81e8a030; live smoke green 3 times, smoke card read 0.0101 TAZ from the NU8 chain and opened through NEAR):** public testnet activated NU8 (ZIP 280,
 branch 0x42E13092) at 4,726,000 on 12-11, and the deployed engine (crates without NU8) refuses its light-wallet server,
-so no amount read or claim works live until `r3-g4` is deployed. `r3-g4` moves every librustzcash crate (engine, card,
+~~so no amount read or claim works live until `r3-g4` is deployed~~ (fixed: deployed, see the heading). `r3-g4` moves every librustzcash crate (engine, card,
 regtest harness) to one git revision with NU8 (librustzcash main `6a663d8a`: no published `zcash_client_backend` builds against `zcash_protocol` 0.12 yet, and mixing git and crates.io crates gives two copies of `zcash_protocol`; back to exact crates.io pins once `zcash_client_backend` 0.26 ships, librustzcash #3210), keeps the branch check (now NU8-aware; mainnet unchanged, no NU8 height
 there), follows a regtest node's own upgrade, and restarts a scan further back when the server's tree state belongs to
 the abandoned branch (testnet.zec.rocks still serves those for 4,726,000..4,727,984; the smoke card was born at

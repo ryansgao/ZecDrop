@@ -747,7 +747,13 @@ impl CardScan {
         let value = total
             .checked_sub(fee.into_u64())
             .filter(|v| *v > 0)
-            .ok_or_else(|| Error::Funds(format!("the card holds {total} zats, less than the {fee:?} fee")))?;
+            .ok_or_else(|| {
+                Error::Funds(format!(
+                    "the card holds {} ZEC, too little to pay the {} ZEC network fee of a claim",
+                    zats_to_zec(total),
+                    zats_to_zec(fee.into_u64())
+                ))
+            })?;
 
         let target = BlockHeight::from_u32(self.tip + 1);
         let mut b = Builder::new(self.params.clone(), target, build_config(anchor));
