@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { bech32m } from '@scure/base';
 import {
   accountName, amountBeforeOpenText, amountOnChainText, amountUncheckedText, bearerShareText, composeIntent, fromClaimText, fundingAmount, inXViewer, isGiftLink, isNewAccount,
@@ -1407,17 +1407,24 @@ test('d5fa602 review: an answer with a code the page has no words for is an answ
 // must be handled by every live script that makes a card on /s, or be listed below with the reason it does not apply.
 test('live testnet scripts that make a card on /s handle every checkbox the send page has', () => {
   const send = readFileSync(new URL('../send.html', import.meta.url), 'utf8');
-  const boxes = [...send.matchAll(/<input[^>]*type="checkbox"[^>]*id="([^"]+)"|<input[^>]*id="([^"]+)"[^>]*type="checkbox"/g)].map((m) => m[1] || m[2]);
+  const boxes = [...send.matchAll(/<input\b[^>]*>/g)].map((m) => m[0])
+    .filter((tag) => /\btype=["']checkbox["']/.test(tag)).map((tag) => /\bid=["']([^"']+)["']/.exec(tag)?.[1]).filter(Boolean);
   assert.ok(boxes.includes('to-confirm') && boxes.includes('from-confirm'), `send page checkboxes read: ${boxes}`);
   const notApplicable = {
     'sealed-open-live.mjs': { 'from-confirm': 'makes cards with no from= (no reclaim copy), so the tick never shows' },
   };
-  for (const name of ['sealed-live.mjs', 'sealed-open-live.mjs']) {
-    const src = readFileSync(new URL(`../../tests/testnet/${name}`, import.meta.url), 'utf8');
-    assert.match(src, /\/s#to=/, `${name} no longer makes a card on /s: update this test`);
+  const dir = new URL('../../tests/testnet/', import.meta.url);
+  const scripts = readdirSync(dir).filter((f) => f.endsWith('.mjs'))
+    .filter((f) => /\/s#/.test(readFileSync(new URL(f, dir), 'utf8')));
+  // A new live script that makes a card on /s must be added here on purpose, with its own exceptions if any.
+  assert.deepEqual(scripts.sort(), ['sealed-live.mjs', 'sealed-open-live.mjs']);
+  for (const name of scripts) {
+    const src = readFileSync(new URL(name, dir), 'utf8');
     for (const id of boxes) {
       if (notApplicable[name]?.[id]) continue;
-      assert.ok(src.includes(`#${id}`), `${name} never handles the send page's checkbox #${id}: a live run would stall on it`);
+      // The tick itself, not a mention: '#to-confirm-row' must not count for '#to-confirm'.
+      const ticks = new RegExp(`locator\\(\\s*['"\`]#${id}['"\`]\\s*\\)\\s*\\.check\\(`);
+      assert.match(src, ticks, `${name} never ticks the send page's checkbox #${id}: a live run would stall on it`);
     }
   }
 });
