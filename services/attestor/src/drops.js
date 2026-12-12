@@ -33,7 +33,7 @@ export const DROP_DEFAULTS = Object.freeze({
 
 const KEYS = ['v', 'n', 'h', 'r', 's', 'a', 'from', 'p'];
 const NETWORKS = ['t', 'r']; // mainnet sealed cards are refused everywhere (no gate yet)
-const HEIGHT_RE = /^(0|[1-9][0-9]{0,9})$/;
+export const HEIGHT_RE = /^(0|[1-9][0-9]{0,9})$/;
 const AMOUNT_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/;
 const FROM_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ENV_RE = /^[A-Za-z0-9_-]{247}$/; // 185 bytes, base64url without padding
@@ -44,7 +44,7 @@ const G2 = bls12_381.G2.Point;
 const bad = () => new HttpError(400, 'bad_link');
 
 /** A v=2 envelope: canonical base64url, 185 bytes, version 2, and U (bytes 17..113) a valid G2 point. */
-function checkEnvelope(s) {
+export function checkEnvelope(s) {
   if (typeof s !== 'string' || !ENV_RE.test(s)) throw bad();
   const b = new Uint8Array(Buffer.from(s, 'base64url'));
   if (b.length !== 185 || Buffer.from(b).toString('base64url') !== s || b[0] !== ENVELOPE_VERSION_META) throw bad();

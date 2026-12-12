@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Assembles a static deploy in web/dist/: the pages, their scripts, the seal bundle and the card WASM, plus
-// _headers / _redirects files (Netlify / Cloudflare Pages syntax) carrying the CSP and the /s, /c routes.
+// _headers / _redirects files (Netlify / Cloudflare Pages syntax) carrying the CSP and the /s, /c, /k routes.
 // The host must also route /api/attestor/* to the attestor, /api/near/* to the claim relayer (testnet cards),
 // /api/lightwalletd/* to a gRPC-web light-wallet server (claiming in the browser), and serve /api/config (README),
 // all same origin (connect-src 'self'). /api/keyservice/* is needed only for regtest cards.
@@ -18,7 +18,7 @@ const OUT = path.join(WEB, 'dist');
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(path.join(OUT, 'lib/card'), { recursive: true });
 mkdirSync(path.join(OUT, 'lib/engine'), { recursive: true });
-for (const f of ['index.html', 'send.html', 'claim.html']) cpSync(path.join(WEB, f), path.join(OUT, f));
+for (const f of ['index.html', 'send.html', 'claim.html', 'kept.html']) cpSync(path.join(WEB, f), path.join(OUT, f));
 cpSync(path.join(WEB, 'js'), path.join(OUT, 'js'), { recursive: true });
 if (!/^export const DEV_SERVER = false;$/m.test(readFileSync(path.join(OUT, 'js/dev-flag.js'), 'utf8'))) {
   rmSync(OUT, { recursive: true, force: true });
@@ -37,7 +37,7 @@ if (!existsSync(QR)) {
 }
 cpSync(QR, path.join(OUT, 'lib/qr.js'));
 cpSync(path.join(WEB, 'probe'), path.join(OUT, 'probe'), { recursive: true });
-writeFileSync(path.join(OUT, '_redirects'), '/s /send.html 200\n/c /claim.html 200\n');
+writeFileSync(path.join(OUT, '_redirects'), '/s /send.html 200\n/c /claim.html 200\n/k /kept.html 200\n');
 writeFileSync(
   path.join(OUT, '_headers'),
   `/*\n  Content-Security-Policy: ${CSP}\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n  Cross-Origin-Opener-Policy: same-origin\n` +

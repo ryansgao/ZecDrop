@@ -25,6 +25,10 @@
 // Short links (BACKLOG A3/A4, src/drops.js), when a drop store is configured:
 //   POST /drops { link: <v=2 sealed link fragment> }       -> { id, path: "/d/<id>", keep_days }   (same-origin only, like /session*)
 //   GET  /d/<id>                                            -> HTML: link-preview tags + a same-site refresh to /c#<link>
+// Kept cards (BACKLOG D4, src/keeps.js), when a keep store is configured; same-origin only, a full session of the id only:
+//   POST /keeps { link: <v=2&n=&h=&r= fragment> }          -> { id, x_id, count }   (kept under HMAC(keep key, session id))
+//   POST /keeps/list {}                                     -> { x_id, keeps: [{ id, link, t }] }   (that id's only)
+// A full session without a card (the kept-cards page): GET /oauth/start?return_to=&signin=full -> X -> #signed_in=1.
 // A sender signs in on the send page without a card: GET /oauth/start?return_to=&signin=1 -> X -> return_to#signed_in=1
 // (no attestation). That sign-in sets a SENDER session (src/session.js): 1 hour, sender proofs only, refused by
 // /session/attest, so it can never open a card (the sender's reclaim copies included) on the device it was made on. These answer only a request whose Origin is one of the pages' own origins (Sec-Fetch-Site, when sent, must be
@@ -41,6 +45,7 @@ import { HttpError, clientIp, corsHeaders, hexField, isLoopbackAddress, parseTru
 import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropBusyPage, dropId, dropMissingPage, dropPage } from './drops.js';
+import { KEEP_DEFAULTS, canonicalKeep } from './keeps.js';
 import { RateLimiter } from './ratelimit.js';
 import { signSenderProof } from './sender.js';
 import { SENDER_SESSION_TTL_SEC, SESSION_TTL_SEC, SessionCutoffs, cleanHandle, mintSession, readSession, sessionKeyFrom } from './session.js';
@@ -106,6 +111,8 @@ export function createAttestor({
   sessionCutoffs = null,
   drops = null,
   dropLimits = {},
+  keeps = null,
+  keepLimits = {},
   publicOrigin = null,
   log = () => {},
 }) {
@@ -141,6 +148,10 @@ export function createAttestor({
   // Short-link reads (/d/<id>): their own per-visitor minute, so a room behind one NAT opening its links (and X's
   // crawler reading previews) never uses up the sign-in minute above, nor the other way round.
   const dropReadLimiter = new RateLimiter({ ...(dropLimits.readPerIp ?? DROP_DEFAULTS.readPerIp), now });
+  // Kept-card writes: per visitor, per X account a day, and for the whole site a day (the store bounds what is kept).
+  const keepIpLimiter = new RateLimiter({ ...(keepLimits.perIp ?? KEEP_DEFAULTS.perIp), now });
+  const keepOwnerLimiter = new RateLimiter({ ...(keepLimits.perOwnerDay ?? KEEP_DEFAULTS.perOwnerDay), now });
+  const keepDayLimiter = new RateLimiter({ ...(keepLimits.perDay ?? KEEP_DEFAULTS.perDay), now });
   const pageOrigin = publicOrigin ?? oauth?.returnOrigins?.[0] ?? null;
   // Tells write buckets apart in the log without keeping addresses: an HMAC under a key that lives only in this process.
   const ipTagKey = randomBytes(32);
@@ -252,6 +263,13 @@ export function createAttestor({
       }
       const handle = cleanHandle(b.handle);
       if (b.handle !== undefined && b.handle !== '' && !handle) throw new HttpError(400, 'bad_handle');
+      // full: the kept-cards page's mock sign-in (a full session, as its real sign-in, signin=full, gives).
+      if (b.full === true) {
+        return {
+          body: { signed_in: true, x_id: xId, handle, expires: Math.floor(now() / 1000) + sessionTtlSec },
+          cookie: sessionCookie(xId, handle),
+        };
+      }
       return {
         body: { signed_in: true, x_id: xId, handle, expires: Math.floor(now() / 1000) + senderSessionTtlSec, sender_only: true },
         cookie: sessionCookie(xId, handle, { senderOnly: true }),
@@ -306,6 +324,40 @@ export function createAttestor({
     return { id: put.id, path: `/d/${put.id}`, keep_days: drops.ttlDays };
   }
 
+  /**
+   * POST /keeps and /keeps/list (src/keeps.js): a full session's own kept cards. The id is always the session's, never
+   * the request's; a sender session (the send page's one-hour sign-in) is refused, as for /session/attest.
+   */
+  async function keepRoute(path, req) {
+    requirePageOrigin(req);
+    const ip = ipOf(req);
+    if (!ipLimiter.hit(ip)) throw new HttpError(429, 'rate_limited');
+    const s = currentSession(req);
+    if (!s) throw new HttpError(401, 'no_session');
+    if (s.senderOnly) throw new HttpError(401, 'sender_only_session');
+    const b = await readJson(req);
+    if (path === '/keeps/list') {
+      if (Object.keys(b).length) throw new HttpError(400, 'bad_request');
+      return { x_id: s.xId, keeps: keeps.list(s.xId) };
+    }
+    // Exactly { link }: nothing else is accepted, so no field can carry a card secret in (see src/keeps.js).
+    const fields = Object.keys(b);
+    if (fields.length !== 1 || fields[0] !== 'link') throw new HttpError(400, 'bad_keep');
+    const fragment = canonicalKeep(b.link);
+    if (!keepIpLimiter.hit(ip)) throw new HttpError(429, 'keep_rate_limited');
+    if (!keepOwnerLimiter.hit(s.xId)) throw new HttpError(429, 'keep_account_daily_limit');
+    if (!keepDayLimiter.hit('site')) throw new HttpError(429, 'keep_daily_limit');
+    let put;
+    try {
+      put = keeps.put(s.xId, fragment);
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 507) log({ event: 'keep_store_full', code: e.code, n: keeps.size });
+      throw e;
+    }
+    if (put.created) log({ event: 'keep_put', n: keeps.size, ip_tag: ipTag(ip) });
+    return { id: put.id, x_id: s.xId, count: keeps.count(s.xId) };
+  }
+
   /** GET /d/<id>: the preview page, or a plain "not found" page (never a JSON body: people and X's crawler land here). */
   function dropRoute(id, req, res) {
     if (!dropReadLimiter.hit(ipOf(req))) {
@@ -355,12 +407,14 @@ export function createAttestor({
     if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
     const stateCookie = (state) => `${stateName}=${stateHash(state)}; Max-Age=${STATE_COOKIE_MAX_AGE}; ${cookieAttrs}`;
     const authorize = (state, challenge) => buildAuthorizeUrl({ clientId: oauth.clientId, redirectUri: oauth.redirectUri, state, challenge, authorizeUrl });
-    if (q.get('signin') === '1') {
-      // Sign-in only (the send page, BACKLOG A2): sets the session, attests nothing. Card parameters are refused so a
-      // request cannot be one thing in the attestor's eyes and another in the page's.
+    if (q.get('signin') === '1' || q.get('signin') === 'full') {
+      // Sign-in only: sets the session, attests nothing. signin=1 (the send page, BACKLOG A2) gives a sender session;
+      // signin=full (the kept-cards page, BACKLOG D4) a full one, as a claim's sign-in does, so the page can list and
+      // open that account's kept cards. Card parameters are refused so a request cannot be one thing in the
+      // attestor's eyes and another in the page's.
       if (q.has('app_pk') || q.has('salts') || q.has('network')) throw new HttpError(400, 'signin_takes_no_card');
       const { verifier, challenge } = newPkce();
-      const state = pending.put({ verifier, returnTo, signinOnly: true });
+      const state = pending.put({ verifier, returnTo, signinOnly: true, full: q.get('signin') === 'full' });
       return { location: authorize(state, challenge), cookie: stateCookie(state) };
     }
     const network = parseNetwork(q.get('network'));
@@ -414,10 +468,10 @@ export function createAttestor({
       const xId = me.id;
       // X proved the id: remember this browser (B2) even if attesting below fails (e.g. rate limited). The send page's
       // sign-in (signin=1) gets a sender session only: 1 hour, no attestations.
-      cookies.push(sessionCookie(xId, me.username, { senderOnly: !!p.signinOnly }));
+      cookies.push(sessionCookie(xId, me.username, { senderOnly: !!p.signinOnly && !p.full }));
       res.setHeader('set-cookie', cookies);
       if (p.signinOnly) {
-        log({ event: 'oauth_signin', x_id: xId });
+        log({ event: 'oauth_signin', x_id: xId, ...(p.full ? { full: true } : {}) });
         return back({ signed_in: '1' });
       }
       const outs = attestFor(xId, p.salts, p.network, p.appPk);
@@ -459,6 +513,9 @@ export function createAttestor({
       if (req.method === 'POST' && ['/session', '/session/attest', '/session/end', '/session/sender', '/session/mock'].includes(url.pathname)) {
         const { body, cookie } = await sessionRoute(url.pathname, req);
         return sendJson(res, 200, body, cookie ? { 'set-cookie': cookie } : {}); // no CORS headers: same-origin only
+      }
+      if (keeps && req.method === 'POST' && (url.pathname === '/keeps' || url.pathname === '/keeps/list')) {
+        return sendJson(res, 200, await keepRoute(url.pathname, req)); // no CORS headers: same-origin only
       }
       if (drops && req.method === 'POST' && url.pathname === '/drops') return sendJson(res, 200, await putDrop(req));
       if (drops && (req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/d/')) return dropRoute(url.pathname.slice(3), req, res);

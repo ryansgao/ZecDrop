@@ -16,7 +16,7 @@
   <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network (NEAR on testnet, the key service on regtest) are mocked.</p>
 
   <section id="inapp" class="banner hint" hidden>
-    <p><b>You're in X's built-in viewer.</b> To keep the money in this browser you need Safari or Chrome. If you have Zodl, you can carry on here.</p>
+    <p><b>You're in X's built-in viewer.</b> You can carry on here: "Keep it with my X account" works in this viewer too, and so does Zodl's paste. To use Safari or Chrome instead:</p>
     <a id="open-safari" class="button" hidden>Open in Safari</a>
     <button id="copy-page" type="button">Copy this page's link</button>
     <span id="copy-page-note" class="small" hidden>Now open Safari or Chrome and paste it in the address bar.</span>
@@ -76,7 +76,6 @@
     </ol>
     <button id="copy-gift" class="primary" type="button">Copy link for Zodl</button>
     <p class="small" id="redeem-note">Until you redeem, anyone who gets this copied link can take the money, and other apps can read what you copy. Redeem soon. Cards are capped while this is in testing.</p>
-    <button type="button" disabled>Keep it in this browser (not built yet)</button>
     <p class="small">Card address: <code id="card-address" class="wrap"></code></p>
     <input id="clip-fallback" readonly hidden>
 
@@ -95,7 +94,9 @@
       <div id="here-actions">
         <button id="send-start" type="button">Send to my Zcash address</button>
         <button id="pass-start" type="button">Pass it on</button>
+        <button id="keep-start" type="button" hidden>Keep it with my X account</button>
       </div>
+      <p id="keep-why" class="small" hidden>No wallet yet? Keep moves the money into a new card that only your X account can open (the sender can no longer take it back). This site keeps that card's sealed copy for your account, never its key: open it later on any device by signing in with X, under <a href="/k">Your kept cards</a>.</p>
       <div id="send-form" hidden>
         <label for="send-to">Your Zcash address (a unified address, <span class="ua-prefix">u1</span>…)</label>
         <input id="send-to" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="u1…">
@@ -121,6 +122,13 @@
         <p id="new-card-restored" class="small" hidden>This browser made this new card earlier, to pass the card on. If the money was moved, it is in this new card.</p>
         <p class="small"><span id="new-holds">Holds <b id="new-total"></b> ZEC (<span id="new-amount"></span> ZEC plus the fee reserve that pays for its claim) once the money is moved into it and the transaction confirms.</span> Until it has all its confirmations below (about 4 minutes after it reaches a block), their page shows the card as empty or not confirmed yet. They paste the link into Zodl (Redeem Gift Card), or open it on this site to claim it in the browser:</p>
         <code id="new-here-link" class="wrap"></code>
+      </div>
+
+      <div id="kept" hidden>
+        <p id="kept-line" class="ok"></p>
+        <p class="small">A backup, if you want one: the keep link below opens the same card, and only for your X account. It is safe to save anywhere.</p>
+        <button id="copy-keep" type="button">Copy your keep link</button>
+        <a class="button" href="/k">Your kept cards</a>
       </div>
 
       <div id="tx" hidden>

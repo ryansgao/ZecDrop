@@ -460,13 +460,13 @@ export function engineErrorText(message, { amountRow = false } = {}) {
  */
 export function sweepFailureText({
   message, kind, newCard = false, mayHaveSent = false, refusal = null, rescan = null, sentKinds = null, movedEarlier = false,
-  cardGone = false,
+  cardGone = false, kept = false,
 }) {
   const cls = refusal ? 'refusal' : engineErrorKind(message);
   if (mayHaveSent) {
     const kinds = new Set(sentKinds?.length ? sentKinds : [kind]);
     const where = kinds.size > 1 ? 'to your address or into the new card above'
-      : kinds.has('pass') ? 'into the new card above' : 'to your address';
+      : kinds.has('pass') ? 'into the new card above' : kinds.has('keep') ? 'into the card kept with your X account' : 'to your address';
     const keep = newCard ? ' Keep the new card link above until this page shows the result: if the money moved, it is there.' : '';
     if (cls === 'lost') {
       return {
@@ -500,6 +500,8 @@ export function sweepFailureText({
     text += ' Nothing was moved into the new card that was shown, so do not send its link.';
   } else if (newCard && kind === 'pass') {
     text += ' Nothing has moved into the new card yet. Its link stays the same: the next try moves the money into it.';
+  } else if (kind === 'keep' && kept && !gone) {
+    text += ' The card kept with your X account stays listed (empty until the money moves): the next try moves the money into it.';
   }
   return { text, hideNewCard: newCard && gone && !earlier };
 }
@@ -507,10 +509,14 @@ export function sweepFailureText({
 /** The line above the transaction id once a sweep is handed to the network: in a block (`confirmed`) or not yet. */
 export function sentText({ kind, zec, confirmed = false, maybe = false }) {
   const amount = zec ? `${zec} ZEC` : 'the money';
-  const where = kind === 'pass' ? 'into the new card' : 'to your address';
+  const where = kind === 'pass' ? 'into the new card' : kind === 'keep' ? 'into the card kept with your X account' : 'to your address';
   if (maybe) return `Checking whether this transaction reached the network (if it did, ${amount} is on its way ${where}):`;
-  if (confirmed) return kind === 'pass' ? `Moved ${amount} into the new card. The old link is now empty.` : `Sent ${amount} to your address. This card is now empty.`;
-  return `Sent to the network: ${amount} on its way ${where}. Keep ${kind === 'pass' ? 'the old link' : 'this link'} until the first confirmation below.`;
+  if (confirmed) {
+    if (kind === 'pass') return `Moved ${amount} into the new card. The old link is now empty.`;
+    if (kind === 'keep') return `Moved ${amount} into the card kept with your X account. The old link is now empty, so the sender can no longer take it back.`;
+    return `Sent ${amount} to your address. This card is now empty.`;
+  }
+  return `Sent to the network: ${amount} on its way ${where}. Keep ${kind === 'pass' || kind === 'keep' ? 'the old link' : 'this link'} until the first confirmation below.`;
 }
 
 /**
@@ -525,13 +531,17 @@ export function watchLineText({ confirmations = 0, height = null, kind, failures
     return "Can't reach the Zcash network server to check on it just now; still trying. If it went out, it shows " +
       `${pass ? 'on the new card' : 'in your wallet'} within about 20 minutes. If not, open this card link again to check.`;
   }
-  if (confirmations >= wanted) return `${confirmations} confirmations (mined in block ${height}). Done${pass ? ': the new card can be claimed now.' : '.'}`;
+  const keep = kind === 'keep';
+  if (confirmations >= wanted) {
+    return `${confirmations} confirmations (mined in block ${height}). Done${pass ? ': the new card can be claimed now.' : keep ? ': your kept card can be opened and sent on now.' : '.'}`;
+  }
   return `${confirmations} of ${wanted} confirmations (mined in block ${height}).` + (pass ? ' The new card can be claimed once all are in.' : '') +
+    (keep ? ' Your kept card can be sent on once all are in.' : '') +
     (down ? " Can't reach the Zcash network server just now to count more; still trying." : '');
 }
 
 /** Another claim of the card is in a block, so the page's own sweep can never be. */
-export function sweepDroppedText({ pass = false, movedEarlier = false } = {}) {
+export function sweepDroppedText({ pass = false, keep = false, movedEarlier = false } = {}) {
   if (movedEarlier) {
     // The claim in a block may be the move into the new card that this browser started on an earlier visit or in another tab.
     return 'Another transaction moving this card\'s money was confirmed first, so the one from this visit was dropped. ' +
@@ -539,7 +549,7 @@ export function sweepDroppedText({ pass = false, movedEarlier = false } = {}) {
       'link, because if that move is the one that went through, the money is there.';
   }
   return 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed first. ' +
-    `Your transaction was dropped, so nothing reached ${pass ? 'the new card: do not send its link' : 'your address'}.`;
+    `Your transaction was dropped, so nothing reached ${pass ? 'the new card: do not send its link' : keep ? 'the card kept with your X account (it stays listed, empty)' : 'your address'}.`;
 }
 
 /** The page's sweep passed its expiry height without being mined, and the card still holds the money. */
@@ -1135,4 +1145,61 @@ export function postFirstText({ reclaim, short, keepDays }) {
 export function shortLinkFailText(code) {
   const why = Object.hasOwn(SHORT_FAILS, code) ? SHORT_FAILS[code] : 'the site did not answer';
   return `No short link this time (${why}). The long link above opens the same card; X shows it without a preview.`;
+}
+
+// ---- "Keep it with my X account" (BACKLOG D4; services/attestor src/keeps.js) ----
+
+/**
+ * The id the site files a kept card's fragment under: base64url of the first 12 bytes of
+ * SHA-256(utf8("zecdrop-keep-v1") || 0x00 || utf8(fragment)), 16 characters. The claim page checks the site's answer
+ * against it before any money moves into the kept card.
+ */
+export async function keepId(fragment) {
+  const bytes = new TextEncoder().encode(`zecdrop-keep-v1\0${fragment}`);
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).subarray(0, 12);
+  return btoa(String.fromCharCode(...h)).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+/**
+ * A kept card's shape (packages/seal parseSealedLink output): v=2, the recipient's envelope only, no amount, sender or
+ * proof. Keeping one again would only pay a second network fee to move the money between two cards of the same account,
+ * so the claim page does not offer it.
+ */
+export function isKeptCard(link) {
+  return !!link && link.version === 2 && !link.sender && link.amount === undefined && link.from === undefined && !link.proof;
+}
+
+const KEEP_FAILS = {
+  no_session: 'your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X again, then keep it',
+  sender_only_session: "this browser's sign-in is the send page's one-hour sign-in, which cannot keep cards. Sign in with X again, then keep it",
+  keeps_full_for_account: 'this X account already keeps the most cards this site holds for one account',
+  store_full: "the site's store of kept cards is full",
+  keep_rate_limited: 'this network kept many cards in the last hour. Try again in an hour',
+  keep_account_daily_limit: 'this X account kept many cards today. Try again tomorrow',
+  keep_daily_limit: 'the site kept its most cards for today. Try again tomorrow',
+  rate_limited: 'too many requests from this network just now. Wait a minute and try again',
+  keep_id_taken: 'the site already holds this exact card for another account',
+  mismatch: 'the site answered for another card or another account',
+  other_account: 'this browser is now signed in to another X account than the one that opened this card. Open the card ' +
+    'again as the account you want to keep it with',
+};
+
+/** Why a keep did not happen, in words, and that nothing moved (the money moves only after the site has the card). */
+export function keepErrorText(code) {
+  const why = Object.hasOwn(KEEP_FAILS, code) ? KEEP_FAILS[code] : 'the site did not answer';
+  return `Could not keep it with your X account: ${why}. Nothing moved: the money is still on this card. ` +
+    'You can also send it to your address or pass it on.';
+}
+
+/** The line once the site holds the kept card (before or while the money moves into it). */
+export function keptText({ xId, handle }) {
+  const who = handle ? `@${shownHandle(handle)} (X account #${xId})` : `X account #${xId}`;
+  return `Kept with ${who}. Only that account can open it, and the sender's copy can no longer take it back once the ` +
+    'money has moved. Find it again on any device under "Your kept cards": sign in with X there.';
+}
+
+/** One row of the kept-cards list: when it was kept, and on which network. */
+export function keptRowText({ t, n }) {
+  const net = n === 't' ? 'testnet' : n === 'r' ? 'regtest' : 'mainnet';
+  return `Kept ${Number.isSafeInteger(t) ? dayText(Math.floor(t / 1000)) : 'earlier'} · ${net}`;
 }

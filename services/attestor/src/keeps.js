@@ -1,0 +1,190 @@
+// "Keep it with my X account" (BACKLOG D4; docs/KEEP.md): after a card opens, the claim page sweeps it into a fresh card
+// sealed ONLY to the signed-in X id (no sender envelope, so nobody else can take it back) and sends that card's sealed
+// public fields here. This store keeps them under an HMAC of the X id, and only a sign-in session of that same id can
+// list them, so the recipient finds the card again on any device after an X sign-in.
+//
+// What is kept: the fragment `v=2&n=<t|r>&h=<birthday>&r=<envelope>`, nothing else. No amount, no sender, no proof, and
+// never a card secret: the parser accepts exactly these four keys, so a `key=` (a ZIP 324 secret), an `s=` envelope or
+// any other key is refused (400 bad_keep), as is a request body with any field besides `link`. The envelope opens only
+// through the key network for that X id (FORMAT-v1 section 3), so the store cannot open a card. A leak of the file alone
+// shows how many cards some unknown ids keep and when (the owner tag is an HMAC under a key the file does not hold);
+// with the key file too, which ids keep cards. Never the money.
+//
+// Separate from the short-link store (src/drops.js) on purpose: different lifetime (no expiry: a kept card has no
+// on-chain expiry and this is its store), different reader (a session of one id, not anyone with the id), different
+// bounds. Shared design: content-addressed ids, write-once, append-only JSONL next to the attestor key, bounded.
+// Unlike drops.jsonl, keeps.jsonl is never rewritten: a line that does not parse or match its id is skipped and logged,
+// and stays in the file for an operator to look at. Nothing here deletes a kept card.
+//
+//   id    = base64url(first 12 bytes of SHA-256(utf8("zecdrop-keep-v1") || 0x00 || utf8(fragment)))   16 characters
+//   owner = hex(HMAC-SHA256(keep key, utf8("zecdrop-keep-owner-v1") || 0x00 || utf8(<numeric X id>)))
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, concatBytes, hexToBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { HEIGHT_RE, checkEnvelope } from './drops.js';
+import { HttpError } from './http.js';
+import { isXId } from './identity.js';
+
+export const KEEP_ID_RE = /^[A-Za-z0-9_-]{16}$/;
+/** A kept fragment is ~280 characters (`v=2&n=t&h=<10 digits>&r=<247>`); anything longer is not one. */
+export const KEEP_MAX_LEN = 300;
+export const KEEP_DEFAULTS = Object.freeze({
+  maxEntries: 50_000, // ~20 MB at ~400 bytes a line
+  perOwner: 200, // kept cards one X account can hold here
+  perIp: { limit: 60, windowMs: 60 * 60 * 1000 },
+  perOwnerDay: { limit: 50, windowMs: 24 * 60 * 60 * 1000 },
+  perDay: { limit: 2_000, windowMs: 24 * 60 * 60 * 1000 },
+});
+
+const KEYS = ['v', 'n', 'h', 'r'];
+const NETWORKS = ['t', 'r']; // as for drops: mainnet sealed cards are refused everywhere (no gate yet)
+const OWNER_RE = /^[0-9a-f]{64}$/;
+const badKeep = () => new HttpError(400, 'bad_keep');
+
+/**
+ * Parses a kept card's fragment (with or without '#'), strictly: exactly v=2, n (t or r), h, r, in any order, each once,
+ * with r a v=2 envelope whose U is a valid G2 point. Returns the canonical fragment (keys in the order v, n, h, r).
+ * Throws HttpError 400 bad_keep otherwise.
+ */
+export function canonicalKeep(raw) {
+  if (typeof raw !== 'string') throw badKeep();
+  const frag = raw.replace(/^#/, '');
+  if (frag.length === 0 || frag.length > KEEP_MAX_LEN) throw badKeep();
+  const m = new Map();
+  for (const kv of frag.split('&')) {
+    const i = kv.indexOf('=');
+    if (i <= 0) throw badKeep();
+    const k = kv.slice(0, i);
+    if (!KEYS.includes(k) || m.has(k)) throw badKeep();
+    m.set(k, kv.slice(i + 1));
+  }
+  const link = Object.fromEntries(m);
+  if (link.v !== '2' || !NETWORKS.includes(link.n) || !HEIGHT_RE.test(link.h ?? '')) throw badKeep();
+  try {
+    checkEnvelope(link.r);
+  } catch {
+    throw badKeep();
+  }
+  return `v=2&n=${link.n}&h=${link.h}&r=${link.r}`;
+}
+
+/** The id of a canonical kept fragment (see top). */
+export function keepId(fragment) {
+  const h = sha256(concatBytes(utf8ToBytes('zecdrop-keep-v1'), new Uint8Array(1), utf8ToBytes(fragment)));
+  return Buffer.from(h.subarray(0, 12)).toString('base64url');
+}
+
+/** The store's owner tag for an X id under `key` (see top). */
+export function ownerTag(key, xId) {
+  if (!isXId(xId)) throw new Error('bad x id');
+  return bytesToHex(hmac(sha256, key, concatBytes(utf8ToBytes('zecdrop-keep-owner-v1'), new Uint8Array(1), utf8ToBytes(xId))));
+}
+
+/**
+ * The keep key (32 random bytes) in a 0600 JSON file next to the attestor key, created on first start. Its own file, not
+ * derived from the signing key: rotating the attestor key must not make every kept card unlistable.
+ */
+export function loadOrCreateKeepKey(path) {
+  if (existsSync(path)) {
+    const k = hexToBytes(JSON.parse(readFileSync(path, 'utf8')).keep_key);
+    if (k.length !== 32) throw new Error('bad keep key file');
+    return k;
+  }
+  const k = randomBytes(32);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, JSON.stringify({ keep_key: bytesToHex(k), note: 'HMAC key for the kept-card store (BACKLOG D4)' }) + '\n', {
+    mode: 0o600,
+    flag: 'wx',
+  });
+  return k;
+}
+
+const positiveInt = (name, v) => {
+  if (!Number.isSafeInteger(v) || v < 1) throw new RangeError(`${name} must be a positive whole number, not ${String(v)}`);
+  return v;
+};
+
+/**
+ * Write-once, append-only store of kept cards: id -> { owner, fragment, t (created, unix ms) }. In memory, and appended
+ * to a JSONL file when `path` is given. Bounded: at most `maxEntries` in all and `perOwner` per X id; no expiry.
+ */
+export class KeepStore {
+  constructor({ path = null, key, maxEntries = KEEP_DEFAULTS.maxEntries, perOwner = KEEP_DEFAULTS.perOwner, now = () => Date.now(), log = () => {} } = {}) {
+    if (!(key instanceof Uint8Array) || key.length !== 32) throw new Error('KeepStore needs a 32-byte key');
+    positiveInt('maxEntries', maxEntries);
+    positiveInt('perOwner', perOwner);
+    Object.assign(this, { path, key, maxEntries, perOwner, now, log, map: new Map(), owners: new Map() });
+    if (path && existsSync(path)) {
+      let skipped = 0;
+      for (const line of readFileSync(path, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        const e = KeepStore.#entry(line);
+        if (e && !this.map.has(e.id)) this.#add(e.id, e);
+        else if (!e) skipped += 1;
+      }
+      // Kept in the file as they are: an operator can look at them; nothing is rewritten away.
+      if (skipped) log({ event: 'keeps_skipped_on_load', n: skipped });
+    }
+  }
+
+  /** A stored line, checked: parses, canonical, id = its content's hash, owner a tag. Else null. */
+  static #entry(line) {
+    try {
+      const o = JSON.parse(line);
+      if (!KEEP_ID_RE.test(o?.id) || !OWNER_RE.test(o.o) || !Number.isSafeInteger(o.t)) return null;
+      const f = canonicalKeep(o.f);
+      return f === o.f && keepId(f) === o.id ? { id: o.id, owner: o.o, fragment: f, t: o.t } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #add(id, e) {
+    this.map.set(id, { owner: e.owner, fragment: e.fragment, t: e.t });
+    const ids = this.owners.get(e.owner) ?? [];
+    ids.push(id);
+    this.owners.set(e.owner, ids);
+  }
+
+  get size() {
+    return this.map.size;
+  }
+
+  /** How many cards `xId` keeps here. */
+  count(xId) {
+    return this.owners.get(ownerTag(this.key, xId))?.length ?? 0;
+  }
+
+  /** The cards `xId` keeps, newest first: [{ id, link, t }] (link = the canonical fragment). Re-checked against ids. */
+  list(xId) {
+    const out = [];
+    for (const id of this.owners.get(ownerTag(this.key, xId)) ?? []) {
+      const e = this.map.get(id);
+      if (e && keepId(e.fragment) === id) out.push({ id, link: e.fragment, t: e.t });
+    }
+    return out.sort((a, b) => b.t - a.t);
+  }
+
+  /**
+   * Keeps a canonical fragment for `xId`. The same fragment again for the same id returns its id (created false); the
+   * same fragment under another id, or a colliding id, is refused (409), never overwritten. 507 when full.
+   */
+  put(xId, fragment) {
+    const owner = ownerTag(this.key, xId);
+    const id = keepId(fragment);
+    const have = this.map.get(id);
+    if (have) {
+      if (have.owner === owner && have.fragment === fragment) return { id, created: false };
+      throw new HttpError(409, 'keep_id_taken');
+    }
+    if ((this.owners.get(owner)?.length ?? 0) >= this.perOwner) throw new HttpError(507, 'keeps_full_for_account');
+    if (this.map.size >= this.maxEntries) throw new HttpError(507, 'store_full');
+    const e = { owner, fragment, t: this.now() };
+    // Written before it counts as kept: the page moves money into the card only after this answers.
+    if (this.path) appendFileSync(this.path, JSON.stringify({ id, o: owner, f: fragment, t: e.t }) + '\n', { mode: 0o600 });
+    this.#add(id, e);
+    return { id, created: true };
+  }
+}

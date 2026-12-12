@@ -2452,3 +2452,267 @@ test('short-link store refusing or down: the send page posts the long link and s
   expect(await r.text()).toContain('the long link (it starts with');
   expect(problems).toEqual([]);
 });
+
+// ---- "Keep it with my X account" (BACKLOG D4) ----
+
+/**
+ * A small fake chain shared by every browser of a test: the claim engine's Web Worker is replaced by a stand-in that
+ * derives real card addresses with the card module (packages/card WASM), and asks the test (over /api/lightwalletd/stub/)
+ * what the chain says. Balances are by card address; a sweep moves a card's money to the address it names.
+ */
+function fakeChain() {
+  const balances = new Map();
+  const spent = new Map();
+  const sweeps = [];
+  let n = 0;
+  const answer = (op, b) => {
+    if (op === 'scan') {
+      const bal = balances.get(b.address) ?? 0;
+      if (bal > 0) return { result: summary({ balanceZats: bal, spendableZats: bal, sweepZats: bal - 10_000, passOnFaceZats: bal - 20_000 }) };
+      const sp = spent.get(b.address);
+      if (sp) return { result: { ...CLAIMED, spentZats: sp.zats, lastSpentHeight: sp.height, spentBy: [{ txid: sp.txid, height: sp.height }] } };
+      return { result: summary({ balanceZats: 0, spendableZats: 0, notes: 0, spendableNotes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null }) };
+    }
+    if (op === 'sweep') {
+      const bal = balances.get(b.from) ?? 0;
+      if (!bal) return { error: SPEND_CONFLICT };
+      const txid = (++n).toString(16).padStart(64, 'c');
+      balances.set(b.from, 0);
+      spent.set(b.from, { txid, height: TIP + 1, zats: bal });
+      balances.set(b.to, (balances.get(b.to) ?? 0) + bal - 10_000);
+      sweeps.push({ from: b.from, to: b.to, txid });
+      return { result: { txid, feeZats: 10_000, valueZats: bal - 10_000, spends: 1, targetHeight: TIP + 1, expiryHeight: TIP + 41 } };
+    }
+    if (op === 'status') return { result: { height: TIP + 1, tip: TIP + 10, confirmations: 10 } };
+    return { result: true };
+  };
+  const worker = `
+    import init, { makeCard, parseLink } from '/lib/card/zcard.js';
+    const ready = init({ module_or_path: '/lib/card/zcard_bg.wasm' });
+    let scanned = null;
+    const ask = async (op, body) => (await fetch('/api/lightwalletd/stub/' + op, { method: 'POST', body: JSON.stringify(body) })).json();
+    self.onmessage = async ({ data: m }) => {
+      const reply = (o) => self.postMessage({ id: m.id, ...o });
+      try {
+        await ready;
+        if (m.op === 'scan') {
+          scanned = parseLink(m.link).address;
+          return reply(await ask('scan', { address: scanned }));
+        }
+        if (m.op === 'passOnCard') {
+          const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) => x.toString(16).padStart(2, '0')).join('');
+          return reply({ result: makeCard(secret, 't', ${TIP}, '0.0499', null) });
+        }
+        if (m.op === 'sweep') return reply(await ask('sweep', { from: scanned, to: m.to }));
+        if (m.op === 'status') return reply(await ask('status', { txid: m.txid }));
+        return reply({ result: true });
+      } catch (e) {
+        reply({ error: String(e?.message ?? e) });
+      }
+    };`;
+  /** Routes a browser context through the fake chain (config with a light-wallet server, the stand-in worker). */
+  const use = async (context) => {
+    await context.route('**/api/config', async (route) => {
+      const body = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...body, lightwalletd: true, confirmPollMs: 50 } });
+    });
+    await context.route('**/js/engine-worker.js', (route) => route.fulfill({ contentType: 'text/javascript', body: worker }));
+    await context.route('**/api/lightwalletd/stub/**', (route) => {
+      const op = new URL(route.request().url()).pathname.split('/').pop();
+      return route.fulfill({ json: answer(op, JSON.parse(route.request().postData() || '{}')) });
+    });
+  };
+  return { balances, spent, sweeps, use };
+}
+
+test('keep it with my X account (D4): kept for 1234 only, listed and opened with one tap on a fresh browser; the sender can no longer take it back', async ({ browser, context, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page); // before the fake chain: the send page then watches no funding
+  await chain.use(context); // sealed to 1234, reclaim copy for 5678
+  chain.balances.set(card.address, 5_010_000);
+
+  // The recipient opens it and keeps it.
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  const calls = apiCalls(claim);
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#amount-note')).toContainText('0.0501');
+  await expect(claim.locator('#keep-start')).toBeVisible();
+  await expect(claim.locator('#keep-why')).toContainText('the sender can no longer take it back');
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#kept-line')).toHaveText(/^Kept with X account #1234\. Only that account can open it/);
+  await expect(claim.locator('#tx-line')).toHaveText('Moved 0.05 ZEC into the card kept with your X account. The old link is now empty, so the sender can no longer take it back.');
+  await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
+  // The site got the kept card before the money moved, and the money went to that card's address.
+  expect(calls.filter((p) => p.startsWith('/api/attestor/keeps'))).toEqual(['/api/attestor/keeps']);
+  expect(chain.sweeps).toHaveLength(1);
+  expect(chain.sweeps[0].from).toBe(card.address);
+  const keptAddress = chain.sweeps[0].to;
+  expect(chain.balances.get(keptAddress)).toBe(5_000_000);
+  // The keep link (a backup): a v=2 link with the recipient's envelope only, no reclaim copy, amount or sender.
+  await claim.locator('#copy-keep').click();
+  await expect(claim.locator('#copy-keep')).toHaveText('Copied: it opens only for your X account');
+  const keepLink = await clipboard(claim);
+  expect(keepLink).toMatch(new RegExp(`^${baseURL}/c#v=2&n=t&h=${TIP}&r=[A-Za-z0-9_-]{247}$`));
+  // Never a card key: nothing in this browser's storage or the keep request carries a zgift key.
+  expect(JSON.stringify(await claim.evaluate(() => ({ ...localStorage })))).not.toMatch(/zgift/);
+  // "Your kept cards" on this browser lists it; sign out there, and it lists nothing.
+  const list = await context.newPage();
+  await list.goto('/k');
+  await expect(list.locator('#list li')).toHaveCount(1);
+  await expect(list.locator('#list li')).toHaveAttribute('data-link', keepLink.split('#')[1]);
+  await list.locator('#signout-btn').click();
+  await expect(list.locator('#signin-btn')).toBeVisible();
+  await expect(list.locator('#list')).toBeHidden();
+  await list.reload();
+  await expect(list.locator('#signin-btn')).toBeVisible();
+  await expect(list.locator('#session')).toBeHidden();
+  expect(problems).toEqual([]);
+
+  // A fresh browser (nothing stored), and X's in-app viewer on an iPhone at that (no passkeys there): sign in with X on
+  // "Your kept cards", the card is listed, one tap opens it.
+  const fresh = await browser.newContext({ userAgent: IPHONE_X_APP_UA });
+  await fresh.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  await chain.use(fresh);
+  const k = await fresh.newPage();
+  const kProblems = guard(k, baseURL);
+  const kCalls = apiCalls(k);
+  await k.goto('/k');
+  await expect(k.locator('#signin')).toBeVisible();
+  await k.locator('#signin-btn').click();
+  await k.locator('#mock-id').fill('1234');
+  await k.locator('#mock-go').click();
+  await expect(k.locator('#session-name')).toHaveText('X account #1234');
+  await expect(k.locator('#list li')).toHaveCount(1);
+  await expect(k.locator('#list li p')).toHaveText(/^Kept \d{1,2} [A-Z][a-z]{2} \d{4} · testnet$/);
+  await expect(k.locator('#list li')).toHaveAttribute('data-link', keepLink.split('#')[1]);
+  await k.locator('#list li button').click();
+  await expect(k).toHaveURL(keepLink);
+  await expect(k.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(k.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  await expect(k.locator('#inapp')).toBeVisible();
+  await expect(k.locator('#race-note')).toBeHidden(); // no reclaim copy: nobody else can take it
+  await expect(k.locator('#card-address')).toHaveText(keptAddress);
+  await expect(k.locator('#amount-note')).toContainText('0.05');
+  await expect(k.locator('#here-actions')).toBeVisible();
+  await expect(k.locator('#keep-start')).toBeHidden(); // already kept
+  // One tap: no "Open the card as …" in between.
+  expect(kCalls.filter((p) => !['/api/config', '/api/attestor/session'].includes(p) && !p.startsWith('/api/lightwalletd/'))).toEqual([
+    '/api/attestor/session/mock', '/api/attestor/keeps/list', '/api/attestor/session/attest', '/api/near/claim',
+  ]);
+  // From there it is sent on as any card is.
+  await k.locator('#send-start').click();
+  expect(kProblems).toEqual([]);
+
+  // Another account lists nothing of it.
+  const other = await browser.newContext();
+  await chain.use(other);
+  const o = await other.newPage();
+  await o.goto('/k');
+  await o.locator('#signin-btn').click();
+  await o.locator('#mock-id').fill('9999');
+  await o.locator('#mock-go').click();
+  await expect(o.locator('#empty')).toBeVisible();
+  await expect(o.locator('#list li')).toHaveCount(0);
+
+  // The sender's reclaim copy still opens, but the original card is empty: there is nothing to take back.
+  const reclaim = await context.newPage();
+  await reclaim.goto(card.sealed);
+  await signIn(reclaim, '5678');
+  await expect(reclaim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(reclaim.locator('#opened-as')).toContainText('the sender');
+  await expect(reclaim.locator('#opened-as')).toContainText('It was already claimed, so there is nothing left to take back.');
+  await expect(reclaim.locator('#here-actions')).toBeHidden();
+  expect(chain.sweeps).toHaveLength(1);
+  expect(chain.balances.get(keptAddress)).toBe(5_000_000);
+  await fresh.close();
+  await other.close();
+});
+
+test('keep (D4): the site refusing or a signed-out browser moves nothing; a retry after reload reuses the same kept card', async ({ context, page, baseURL }) => {
+  const chain = fakeChain();
+  const card = await makeCard(page); // before the fake chain: the send page then watches no funding
+  await chain.use(context);
+  chain.balances.set(card.address, 5_010_000);
+  const claim = await context.newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+
+  // The store is full: the page says why, nothing moved, the buttons come back.
+  await claim.route('**/api/attestor/keeps', (r) => r.fulfill({ status: 507, json: { error: 'store_full' } }));
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#here-error')).toHaveText("Could not keep it with your X account: the site's store of kept cards is full. Nothing moved: the money is still on this card. You can also send it to your address or pass it on.");
+  await expect(claim.locator('#keep-start')).toBeEnabled();
+  await expect(claim.locator('#kept')).toBeHidden();
+  expect(chain.sweeps).toEqual([]);
+
+  // The site answers for another account: refused the same way.
+  await claim.unroute('**/api/attestor/keeps');
+  await claim.route('**/api/attestor/keeps', async (r) => {
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { ...(await res.json()), x_id: '9999' } });
+  });
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#here-error')).toContainText('the site answered for another card or another account. Nothing moved');
+  expect(chain.sweeps).toEqual([]);
+  await claim.unroute('**/api/attestor/keeps');
+
+  // Signed out meanwhile (on another tab): nothing moves either.
+  const other = await context.newPage();
+  await other.goto(card.sealed);
+  await other.locator('#signout-btn').click();
+  await expect(other.locator('#session')).toBeHidden();
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#here-error')).toContainText('your sign-in on this browser has ended');
+  expect(chain.sweeps).toEqual([]);
+
+  // Signed in again and reloaded: the kept card made above (kept on the site under 1234) is the one reused.
+  await claim.reload();
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#kept')).toBeVisible(); // restored from this browser
+  const restored = await claim.locator('#kept').getAttribute('data-link');
+  await claim.locator('#keep-start').click();
+  await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
+  expect(chain.sweeps).toHaveLength(1);
+  const listed = await claim.evaluate(async () => (await (await fetch('/api/attestor/keeps/list', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json()).keeps);
+  expect(listed.map((e) => `${baseURL}/c#${e.link}`)).toContain(restored);
+  expect(problems).toEqual([]);
+});
+
+test('kept cards page, real X sign-in (D4): a full sign-in with no card (signin=full) back to /k; the return fragment goes; errors in words', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, mode: 'real' } });
+  });
+  let start = null;
+  await page.route('**/api/attestor/oauth/start?*', async (route) => {
+    start = new URL(route.request().url());
+    await route.fulfill({ status: 200, contentType: 'text/plain', body: 'stop here' });
+  });
+  await page.goto('/k');
+  await page.locator('#signin-btn').click();
+  await expect.poll(() => start).not.toBeNull();
+  expect(Object.fromEntries(start.searchParams)).toEqual({ return_to: `${baseURL}/k`, signin: 'full' });
+  // Back from X: the attestor set a full session (here the mock one) and sent the browser to /k#signed_in=1.
+  const r = await page.request.post(`${baseURL}/api/attestor/session/mock`, { headers: { origin: baseURL }, data: { x_access_token: 'mock:4242', handle: 'carol', full: true } });
+  expect((await r.json()).sender_only).toBeUndefined();
+  await page.goto('/k#signed_in=1');
+  await expect(page.locator('#session-name')).toHaveText('@carol (X account #4242)');
+  await expect(page.locator('#empty')).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('');
+  // The send page's one-hour sign-in lists nothing: the page asks for an X sign-in.
+  await page.request.post(`${baseURL}/api/attestor/session/mock`, { headers: { origin: baseURL }, data: { x_access_token: 'mock:4242', handle: 'carol' } });
+  await page.goto('/k');
+  await expect(page.locator('#signin-btn')).toBeVisible();
+  await page.goto('/');
+  await page.goto('/k#error=x_denied');
+  await expect(page.locator('#error')).toHaveText('X sign-in was cancelled or refused. Try signing in again.');
+  expect(new URL(page.url()).hash).toBe('');
+  expect(problems).toEqual([]);
+});

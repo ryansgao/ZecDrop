@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Your kept cards · ZecDrop</title>
+<link rel="stylesheet" href="/css/pages.css">
+<script type="module" src="/js/kept.js"></script>
+</head>
+<body>
+<main>
+<p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. Unaudited: do not use real money. <a href="https://github.com/ryansgao/x.com-zec" rel="noopener noreferrer">Source on GitHub</a></p>
+  <h1>Your kept cards</h1>
+  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network are mocked.</p>
+  <p class="small">Cards you kept with your X account ("Keep it with my X account" on a card you opened). Only your X account can open them; this site holds their sealed copies, never their keys. Open one to send it to your Zcash address or pass it on.</p>
+
+  <section id="signin" hidden>
+    <p>Sign in with X to see the cards kept with your account. ZecDrop reads only your numeric account id, once, then cancels the permission at once. It can never post, read your messages, or follow anyone.</p>
+    <p class="small">This browser then stays signed in to ZecDrop for 30 days. Signing out on any browser ends it everywhere.</p>
+    <button id="signin-btn" class="primary" type="button">Sign in with X</button>
+    <div id="mock-signin" hidden>
+      <label for="mock-id">Mock X sign-in: your numeric X id</label>
+      <input id="mock-id" inputmode="numeric" autocomplete="off" placeholder="1234">
+      <button id="mock-go" class="primary" type="button">Continue as this account</button>
+    </div>
+  </section>
+
+  <section id="session" hidden>
+    <p class="small">Signed in as <b id="session-name"></b> on this browser. <button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></p>
+  </section>
+
+  <div id="error" class="error" role="alert" hidden></div>
+  <p id="loading" class="small" hidden>Reading your kept cards…</p>
+  <p id="empty" hidden>No cards are kept with this X account yet.</p>
+  <ul id="list" class="kept-list" hidden></ul>
+  <p id="local-note" class="small" hidden>Marked "this browser only": a card this browser kept a copy of that the site does not list for this account (for example, the site's answer was lost). It opens the same way.</p>
+</main>
+</body>
+</html>

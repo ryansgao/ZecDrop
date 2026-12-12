@@ -9,8 +9,8 @@
 // sweeps it to a unified address, "Pass it on" sweeps it into a brand-new card and hands out that card's link.
 // Design: docs/design.html sections 2, 2b and 4. Format: docs/FORMAT-v1.md sections 1-5 and 7.
 import {
-  appKeypair, ckdAppKey, ckdAppKeyFromScalar, ckdCheckKey, ckdUnmask, envelopeIdentity, envelopeSalt, identityPoint,
-  openEnvelope, openWithAppKey, parseSealedLink,
+  appKeypair, buildSealedLink, ckdAppKey, ckdAppKeyFromScalar, ckdCheckKey, ckdUnmask, envelopeIdentity, envelopeSalt, identityPoint,
+  linkMeta, openEnvelope, openWithAppKey, parseSealedLink, sealCard,
 } from '/lib/seal.browser.js';
 import {
   $, checkedSender, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, postJSON, readSession, setText, show,
@@ -23,6 +23,7 @@ import {
 } from './util.js';
 import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
+import { isKeptCard, keepErrorText, keepId, keptText } from './util.js'; // BACKLOG D4, own line for the same reason
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -30,10 +31,17 @@ const STASH = 'zcard-claim-pending';
 // tab) can still show the card. Not a secret: the card is sealed to an X account. The one-time app key never goes here.
 const CARD_KEPT = 'zcard-claim-card';
 const CARD_KEPT_MS = 15 * 60 * 1000;
+// "Keep it with my X account" (BACKLOG D4; the section at the end). Up here: the code below the card's load uses them.
+/** This browser's backup of kept cards: [{ x, f, t }] (X id, fragment, kept at). Not secret: each opens for one account. */
+const KEPT_LIST = 'zecdrop-kept';
+/** The kept card made for the card on this page, under the old card's address: a retry or a reload reuses it. */
+const KEEP_FOR = () => `zecdrop-keep:${$('card-address').textContent.trim()}`;
+/** Set by the kept-cards page in the tap that opens a card (this tab only): open it at once, no second tap. */
+const OPEN_KEPT = 'zecdrop-open-kept';
 const SIGNIN_DOWN = 'X sign-in is unavailable right now: the sign-in service did not answer. The card is safe on this page; ' +
   'try again in a minute.';
 const config = await loadConfig();
-const state = { link: null, frag: null, gift: null, net: null, role: null };
+const state = { link: null, frag: null, gift: null, net: null, role: null, xId: null };
 let attestorUp = null; // the sign-in service's last health check (checkAttestor): true, false, or not known yet
 
 show('dev-banner', config.mode === 'mock');
@@ -157,7 +165,12 @@ if (state.link) {
       .then((failed) => readSession().then((s) => showSession(s, { offerOpen: failed })));
   } else if (l.network !== 'm') {
     // Returning visitor (BACKLOG B2): signed in on this browser before, so one tap opens the card, with no trip to X.
-    readSession().then((s) => showSession(s, { offerOpen: true }));
+    // Coming from "Your kept cards" (BACKLOG D4), that tap was the one on the list: the card opens at once.
+    const fromList = takeOpenKept();
+    readSession().then((s) => {
+      showSession(s, { offerOpen: true });
+      if (s && fromList) sessionClaim().catch(showClaimError);
+    });
   }
 }
 
@@ -392,6 +405,7 @@ async function unsealed(secret, xId, role) {
   secret.fill(0);
   if (!card.link || !card.link.startsWith('https://gift.zodl.com/#')) throw new Error('card module gave no gift.zodl.com link');
   state.gift = card.link;
+  state.xId = xId;
   setText('opened-as', role === 'recipient'
     ? `Opened as X account #${xId}.`
     : `Opened as X account #${xId}, the sender: this is your reclaim copy. Redeeming it takes the money back.`);
@@ -496,7 +510,7 @@ function showAmount(sum) {
   // has sent it or the card is empty for good.
   show('amount-recheck', !here.done && !here.sent.length && st.state !== 'ready' && st.state !== 'claimed');
   if (st.state === 'claimed' && !here.sent.length) {
-    for (const id of ['zodl-head', 'get-zodl', 'zodl-steps', 'copy-gift', 'redeem-note', 'here-actions', 'send-form']) show(id, false);
+    for (const id of ['zodl-head', 'get-zodl', 'zodl-steps', 'copy-gift', 'redeem-note', 'here-actions', 'keep-why', 'send-form']) show(id, false);
     if (state.role === 'sender') setText('opened-as', `${$('opened-as').textContent.replace(/ Redeeming it takes the money back\.$/, '')} It was already claimed, so there is nothing left to take back.`);
   }
 }
@@ -559,7 +573,12 @@ function setupHere() {
     show('here-off', true);
     show('here-actions', false);
   }
+  // Keep (BACKLOG D4): a sealed card opened with an X sign-in, not a plain card link, and not already a kept card.
+  const keepable = !off && !!state.link && !!state.xId && !isKeptCard(state.link);
+  show('keep-start', keepable);
+  show('keep-why', keepable);
   restorePassOn();
+  if (keepable) restoreKept();
 }
 
 function step(name, st) {
@@ -568,7 +587,7 @@ function step(name, st) {
 }
 
 function hereButtons(on) {
-  for (const id of ['send-start', 'pass-start', 'send-go', 'amount-recheck']) $(id).disabled = !on;
+  for (const id of ['send-start', 'pass-start', 'keep-start', 'send-go', 'amount-recheck']) $(id).disabled = !on;
 }
 
 /** Engine errors arrive as "<kind>: <message>"; the page shows them in words with a next step (util.js). */
@@ -651,6 +670,18 @@ async function claimHere(kind, to) {
       keepPassOn(here.newCard);
       here.passing = true;
     }
+    if (kind === 'keep') {
+      // The kept card first: sealed to this account only, saved in this browser and on the site. Only once the site
+      // holds it does the money move, so it never sits in a card nobody can find again. A failure here moved nothing.
+      try {
+        here.keepCard ??= await makeKeptCard();
+      } catch (e) {
+        if (e.keep) refusal = e.message; // the site's or the sign-in's answer; an engine error keeps its own words
+        throw e;
+      }
+      showKept(here.keepCard);
+      to = here.keepCard.address;
+    }
     step('prove', 'active');
     const sweep = await here.engine.call('sweep', { to, endpoint }, (p) => {
       // From here on the transaction may be on the network, whatever its answer says (or if none comes).
@@ -692,7 +723,7 @@ async function claimHere(kind, to) {
     here.passing = here.sent.some((c) => c.kind === 'pass');
     const { text, hideNewCard } = sweepFailureText({
       message, kind, refusal, rescan, newCard: !!here.newCard && !$('new-card').hidden, mayHaveSent: here.sent.length > 0,
-      sentKinds: here.sent.map((c) => c.kind), movedEarlier: here.movedEarlier, cardGone,
+      sentKinds: here.sent.map((c) => c.kind), movedEarlier: here.movedEarlier, cardGone, kept: !!here.keepCard,
     });
     if (hideNewCard) passOnStartOver();
     setText('here-error', text);
@@ -834,7 +865,7 @@ function showSent(c, confirmed) {
   $('tx').dataset.txid = c.txid;
   setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, confirmed }));
   show('tx', true);
-  for (const id of ['here-error', 'here-progress', 'here-actions', 'send-form', 'new-saved-row', 'amount-recheck']) show(id, false);
+  for (const id of ['here-error', 'here-progress', 'here-actions', 'keep-why', 'send-form', 'new-saved-row', 'amount-recheck']) show(id, false);
   if (confirmed) {
     for (const n of ['scan', 'prove', 'send']) step(n, 'done');
     here.sent = [c];
@@ -864,6 +895,7 @@ function sendReplacesNewCard(mined) {
 /** Another claim is in a block, so none of this page's sweeps can ever be: say so, and nothing more to do here. */
 function showDropped() {
   const pass = here.sent.some((c) => c.kind === 'pass');
+  const keep = here.sent.some((c) => c.kind === 'keep');
   // The claim in a block may be the move into the new card started on an earlier visit: then the card stays.
   const movedEarlier = here.movedEarlier && !!here.newCard;
   here.sent = [];
@@ -873,7 +905,7 @@ function showDropped() {
   show('tx', false);
   if (pass && !movedEarlier) show('new-card', false);
   for (const id of ['here-actions', 'send-form', 'here-progress', 'new-saved-row']) show(id, false);
-  setText('here-error', sweepDroppedText({ pass, movedEarlier }));
+  setText('here-error', sweepDroppedText({ pass, keep, movedEarlier }));
   show('here-error', true);
   here.engine?.call('forget').catch(() => {});
 }
@@ -1361,6 +1393,7 @@ $('send-go').addEventListener('click', () => {
 });
 
 $('pass-start').addEventListener('click', () => claimHere('pass'));
+$('keep-start').addEventListener('click', () => claimHere('keep'));
 
 /** The new card's link is saved (copied, shared, or ticked by hand): the money may now move into it. */
 function newCardSaved(on = true) {
@@ -1397,4 +1430,105 @@ addEventListener('beforeunload', (e) => {
 
 $('copy-gift').addEventListener('click', async (ev) => {
   if (state.gift && (await copyText(state.gift, 'clip-fallback'))) flash(ev.target, 'Copied: now paste it in Zodl');
+});
+
+// ---- "Keep it with my X account" (BACKLOG D4; services/attestor src/keeps.js) ----
+// The card is swept into a fresh card sealed ONLY to the account that opened it (no reclaim envelope, so the sender's
+// copy can no longer take it back), and that card's sealed fields (v=2, n, h, r; never its key) go to the site, which
+// keeps them for that X account. "Your kept cards" (/k) lists them on any device after an X sign-in. This browser keeps
+// a copy too (a backup, never the store), and the keep link can be copied.
+
+
+function readJsonStore(store, key) {
+  try {
+    return JSON.parse(store.getItem(key) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+/** The card the kept-cards page asked to open in this tab, if it is this one and the tap was under 2 minutes ago. */
+function takeOpenKept() {
+  const m = readJsonStore(sessionStorage, OPEN_KEPT);
+  try {
+    sessionStorage.removeItem(OPEN_KEPT);
+  } catch {
+    // storage blocked: nothing was set either
+  }
+  const age = Date.now() - m?.t;
+  return !!m && m.f === state.frag && age >= 0 && age < 120_000;
+}
+
+function rememberKept(kept) {
+  try {
+    localStorage.setItem(KEEP_FOR(), JSON.stringify(kept));
+    const list = (readJsonStore(localStorage, KEPT_LIST) ?? []).filter((e) => e?.f !== kept.frag);
+    list.push({ x: kept.xId, f: kept.frag, t: Date.now() });
+    localStorage.setItem(KEPT_LIST, JSON.stringify(list.slice(-200)));
+  } catch {
+    // storage full or blocked: the site's copy is the store, and the keep link can still be copied
+  }
+}
+
+/** On opening a card this browser already started to keep (as the same account): show that kept card again. */
+function restoreKept() {
+  const k = readJsonStore(localStorage, KEEP_FOR());
+  if (!k || k.xId !== state.xId || typeof k.frag !== 'string' || typeof k.address !== 'string') return;
+  try {
+    if (!isKeptCard(parseSealedLink(`#${k.frag}`))) return;
+  } catch {
+    return;
+  }
+  here.keepCard = k;
+  showKept(k);
+}
+
+function showKept(k) {
+  readSession().then((s) => setText('kept-line', keptText({ xId: k.xId, handle: s?.x_id === k.xId ? s.handle : '' })));
+  setText('kept-line', keptText({ xId: k.xId }));
+  $('kept').dataset.link = `${location.origin}/c#${k.frag}`;
+  show('kept', true);
+}
+
+/** Makes (or finds again) the kept card for this card, saves it here and on the site, and returns { frag, address, xId }. */
+async function makeKeptCard() {
+  const xId = state.xId;
+  const fail = (code) => Object.assign(new Error(keepErrorText(code)), { keep: true });
+  // The site files it under the session's account: that must be the account that opened this card (and is sealed to).
+  const s = await readSession();
+  if (!s) throw fail('no_session');
+  if (normXId(s.x_id) !== xId) throw fail('other_account');
+  let kept = readJsonStore(localStorage, KEEP_FOR());
+  if (!(kept?.xId === xId && typeof kept.frag === 'string' && typeof kept.address === 'string')) {
+    const card = await here.engine.call('passOnCard', {});
+    if (!/^[0-9a-f]{64}$/.test(card?.secretHex || '') || !Number.isSafeInteger(card.height)) throw new Error('the claim engine made no new card');
+    // The money goes to the address of the key that is sealed, checked here rather than taken from the engine's word.
+    const check = await (await cardModule()).makeCard(card.secretHex, state.net, card.height, null);
+    if (check.address !== card.address) throw new Error('the new card does not match its key');
+    const kn = await cardKeyNetwork();
+    const fields = { network: state.net, height: card.height };
+    const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
+    let env;
+    try {
+      env = sealCard(secret, xId, state.net, kn.mpk, { meta: linkMeta(fields), ...(kn.hashToG1 ? { hashToG1: kn.hashToG1 } : {}) });
+    } finally {
+      secret.fill(0);
+    }
+    const frag = new URL(buildSealedLink({ origin: location.origin, ...fields, recipient: env.bytes })).hash.slice(1);
+    kept = { frag, address: card.address, xId };
+  }
+  rememberKept(kept);
+  let j;
+  try {
+    j = await postJSON('/api/attestor/keeps', { link: kept.frag });
+  } catch (e) {
+    throw fail(e.body?.error || (e.status ? e.message : 'unreachable'));
+  }
+  if (normXId(j.x_id) !== xId || j.id !== (await keepId(kept.frag))) throw fail('mismatch');
+  return kept;
+}
+
+$('copy-keep').addEventListener('click', async (ev) => {
+  const link = $('kept').dataset.link;
+  if (link && (await copyText(link, 'clip-fallback'))) flash(ev.target, 'Copied: it opens only for your X account');
 });

@@ -46,6 +46,10 @@ services:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN}
       DROPS_MAX: ${DROPS_MAX:-20000}
       DROPS_TTL_DAYS: ${DROPS_TTL_DAYS:-365}
+      # Kept cards (BACKLOG D4): keeps.jsonl + keeps-key.json in the same volume, no expiry, never rewritten
+      # (services/attestor src/keeps.js).
+      KEEPS_MAX: ${KEEPS_MAX:-50000}
+      KEEPS_PER_ACCOUNT: ${KEEPS_PER_ACCOUNT:-200}
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
     volumes:
       - attestor-data:/data

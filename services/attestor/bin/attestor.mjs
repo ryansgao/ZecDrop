@@ -10,11 +10,14 @@
 //      Short links (POST /drops, GET /d/<id>; src/drops.js): PUBLIC_ORIGIN (the pages' origin, for the preview's og:url and
 //      the same-origin check; default the first OAUTH_RETURN_ORIGINS), DROPS_MAX (20000), DROPS_TTL_DAYS (365). The store
 //      is drops.jsonl next to the key (the same persistent volume).
+//      Kept cards (POST /keeps, /keeps/list; src/keeps.js, BACKLOG D4): KEEPS_MAX (50000), KEEPS_PER_ACCOUNT (200). The store
+//      is keeps.jsonl and its HMAC key keeps-key.json, both next to the attestor key (created on first start).
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress, parseTrustedProxies } from '../src/http.js';
 import { loadOrCreateSigningKey } from '../src/keystore.js';
 import { DropStore } from '../src/drops.js';
+import { KeepStore, loadOrCreateKeepKey } from '../src/keeps.js';
 import { SessionCutoffs } from '../src/session.js';
 import { createAttestor } from '../src/server.js';
 import { createLookup } from '../src/lookup.js';
@@ -47,6 +50,10 @@ const dropBounds = {
   ...(env.DROPS_MAX ? { maxEntries: positiveIntEnv('DROPS_MAX') } : {}),
   ...(env.DROPS_TTL_DAYS ? { ttlDays: positiveIntEnv('DROPS_TTL_DAYS') } : {}),
 };
+const keepBounds = {
+  ...(env.KEEPS_MAX ? { maxEntries: positiveIntEnv('KEEPS_MAX') } : {}),
+  ...(env.KEEPS_PER_ACCOUNT ? { perOwner: positiveIntEnv('KEEPS_PER_ACCOUNT') } : {}),
+};
 const keyPath = env.ATTESTOR_KEY_PATH || fileURLToPath(new URL('../.dev-data/attestor-key.json', import.meta.url));
 const oauth = env.X_CLIENT_ID
   ? {
@@ -74,6 +81,13 @@ const a = createAttestor({
   drops: new DropStore({
     path: join(dirname(keyPath), 'drops.jsonl'),
     ...dropBounds,
+  }),
+  // Kept cards: no expiry and never rewritten (src/keeps.js); the HMAC key has its own file so a new attestor key
+  // does not make them unlistable.
+  keeps: new KeepStore({
+    path: join(dirname(keyPath), 'keeps.jsonl'),
+    key: loadOrCreateKeepKey(join(dirname(keyPath), 'keeps-key.json')),
+    ...keepBounds,
   }),
   publicOrigin: env.PUBLIC_ORIGIN || null,
   log: (e) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'attestor', ...e })),

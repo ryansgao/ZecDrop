@@ -77,7 +77,7 @@ test('static build has every page asset, the CSP and the routes', async () => {
   const { existsSync, readFileSync } = await import('node:fs');
   const web = new URL('..', import.meta.url).pathname;
   execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: web });
-  for (const f of ['send.html', 'claim.html', 'js/send.js', 'js/claim.js', 'js/common.js', 'js/util.js', 'css/pages.css',
+  for (const f of ['send.html', 'claim.html', 'kept.html', 'js/send.js', 'js/claim.js', 'js/kept.js', 'js/common.js', 'js/util.js', 'css/pages.css',
     'js/near-constants.js', 'js/dev-flag.js',
     'lib/seal.browser.js', 'lib/card/zcard.js', 'lib/card/zcard_bg.wasm', 'lib/qr.js']) assert.ok(existsSync(`${web}dist/${f}`), f);
   // The QR encoder ships as the pinned package's own file, byte for byte, and imports nothing (no other origin, no other file).
@@ -98,7 +98,7 @@ test('static build has every page asset, the CSP and the routes', async () => {
   assert.match(readFileSync(`${web}dist/js/dev-flag.js`, 'utf8'), /^export const DEV_SERVER = false;$/m); // no override in a deploy
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /script-src 'self' 'wasm-unsafe-eval'/);
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /Cache-Control: no-transform/);
-  assert.match(readFileSync(`${web}dist/_redirects`, 'utf8'), /^\/s \/send\.html 200\n\/c \/claim\.html 200\n$/);
+  assert.match(readFileSync(`${web}dist/_redirects`, 'utf8'), /^\/s \/send\.html 200\n\/c \/claim\.html 200\n\/k \/kept\.html 200\n$/);
 });
 
 test('reclaim id from a send link is never trusted silently (crafted /s#to=1234&a=0.5&from=9999)', () => {
@@ -1291,4 +1291,41 @@ test('F10: the send page\'s "Fund it" step says what is true per watch state: th
     assert.match(fundStepText(st, null), /nothing more to send/i, st);
     assert.doesNotMatch(fundStepText(st, null), /\bSend \d|scan the code/i, st);
   }
+});
+
+// ---- "Keep it with my X account" (BACKLOG D4) ----
+import { isKeptCard, keepErrorText, keepId, keptRowText, keptText } from '../js/util.js';
+
+test('kept cards: the id matches the attestor\'s (shared vector); only a recipient-only v=2 link with no fields is a kept card', async () => {
+  assert.equal(await keepId('v=2&n=t&h=1&r=x'), 'TJR6lXvphYvmZgPq');
+  assert.notEqual(await keepId('v=2&n=t&h=1&r=x'), await dropId('v=2&n=t&h=1&r=x'));
+  const kept = { version: 2, network: 't', height: 1, recipient: new Uint8Array(185) };
+  assert.equal(isKeptCard(kept), true);
+  for (const extra of [{ sender: new Uint8Array(185) }, { amount: '0.05' }, { from: 'bob' }, { proof: '1.2.x' }, { version: 1 }]) {
+    assert.equal(isKeptCard({ ...kept, ...extra }), false, JSON.stringify(Object.keys(extra)));
+  }
+  assert.equal(isKeptCard(null), false);
+});
+
+test('kept cards: words for keeping, a failed keep (nothing moved), the list rows and the sweep lines', () => {
+  assert.equal(keptText({ xId: '1234', handle: 'Alice' }).slice(0, 44), 'Kept with @alice (X account #1234). Only tha');
+  assert.match(keptText({ xId: '1234' }), /^Kept with X account #1234\. .*"Your kept cards": sign in with X there\.$/);
+  for (const code of ['no_session', 'sender_only_session', 'store_full', 'keeps_full_for_account', 'keep_daily_limit', 'mismatch', 'other_account', 'whatever']) {
+    const t = keepErrorText(code);
+    assert.match(t, /^Could not keep it with your X account: /, code);
+    assert.match(t, /Nothing moved: the money is still on this card\./, code);
+    assert.doesNotMatch(t, /_/, `${code}: no raw code`);
+  }
+  assert.match(keepErrorText('whatever'), /the site did not answer/);
+  assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 't' }), 'Kept 12 Dec 2026 · testnet');
+  assert.equal(sentText({ kind: 'keep', zec: '0.25', confirmed: true }),
+    'Moved 0.25 ZEC into the card kept with your X account. The old link is now empty, so the sender can no longer take it back.');
+  assert.match(sentText({ kind: 'keep', zec: '0.25' }), /on its way into the card kept with your X account\. Keep the old link/);
+  assert.match(watchLineText({ confirmations: 10, height: 5, kind: 'keep' }), /Done: your kept card can be opened and sent on now\.$/);
+  assert.match(sweepDroppedText({ keep: true }), /nothing reached the card kept with your X account \(it stays listed, empty\)\.$/);
+  const lost = "server: SendTransaction: code: 'Unknown error', message: \"JS API error: TypeError: network error\"";
+  assert.match(sweepFailureText({ message: lost, kind: 'keep', mayHaveSent: true }).text, /on its way into the card kept with your X account/);
+  // A failure before the site held the kept card: only the reason (nothing about a kept card that does not exist).
+  assert.equal(sweepFailureText({ message: 'x', kind: 'keep', refusal: keepErrorText('store_full') }).text, keepErrorText('store_full'));
+  assert.match(sweepFailureText({ message: 'x', kind: 'keep', kept: true, refusal: 'Wait for confirmations.' }).text, /stays listed .* the next try moves the money into it\.$/);
 });

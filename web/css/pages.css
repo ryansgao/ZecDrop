@@ -56,3 +56,6 @@ svg.qr { display: block; width: 100%; max-width: 15rem; height: auto; margin: 0.
 .wrap-any { word-break: break-all; }
 #fund-status[data-state="funded"] { color: var(--ok); font-weight: 600; }
 #fund-status[data-state="short"] { color: var(--err); }
+ul.kept-list { list-style: none; padding: 0; margin: 0.5rem 0 0; }
+ul.kept-list li { border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.5rem 0.8rem; margin: 0.5rem 0 0; }
+ul.kept-list li button { margin-top: 0.25rem; }

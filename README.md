@@ -13,6 +13,10 @@ only one X account can open it. Blockchain at Berkeley open-source project, star
 - `services/keyservice` — mock of the NEAR key network + gate (releases d = msk·Q on a valid attestation).
 - `services/attestor` — "signed in with X as #id" checker (X OAuth /2/users/me; mock mode).
 - `services/bot` — summoned `@zecdrop` reply bot (mock X client).
-- `web/` — send and claim pages (static, strict CSP); `web/probe` — week-0 phone probe.
+- `web/` — send (`/s`), claim (`/c`) and kept-cards (`/k`) pages (static, strict CSP); `web/probe` — week-0 phone probe.
+
+No wallet? "Keep it with my X account" on the claim page moves the money into a new card sealed only to your X account;
+the site keeps its sealed copy (never its key), and "Your kept cards" (`/k`) opens it on any device after an X sign-in
+(`docs/KEEP.md`).
 
 Status and what is mocked: see `STATUS.md`.

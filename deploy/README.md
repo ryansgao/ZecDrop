@@ -7,7 +7,7 @@ Three containers behind one loopback port. The static pages (`web/`, `npm run bu
 | Service | Image | Serves | State |
 |---|---|---|---|
 | `front` | `envoyproxy/envoy:v1.40.2` | `127.0.0.1:8820`: `/api/config` (fixed JSON, `config.json`), `/api/lightwalletd/*` (gRPC-web to a public testnet light-wallet server, six methods), `/api/attestor/*`, `/api/near/*`, `/d/*` (to the attestor, path unchanged), `/health`; anything else 404 | none |
-| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only. Also the short-link store: `POST /api/attestor/drops`, `GET /d/<id>` (`docs/SHORT-LINKS.md`) | Ed25519 key in the `attestor-data` volume, created on first start; short links in `drops.jsonl` in the same volume (public sealed fields only, bounded: `DROPS_MAX`, `DROPS_TTL_DAYS`) |
+| `attestor` | `Dockerfile.service`, `SERVICE=attestor` | X sign-in (OAuth 2.0 PKCE) → signed attestation; real mode only. Also the short-link store: `POST /api/attestor/drops`, `GET /d/<id>` (`docs/SHORT-LINKS.md`) | Ed25519 key in the `attestor-data` volume, created on first start; short links in `drops.jsonl` in the same volume (public sealed fields only, bounded: `DROPS_MAX`, `DROPS_TTL_DAYS`); kept cards (BACKLOG D4) in `keeps.jsonl` and their HMAC key in `keeps-key.json`, same volume (no expiry, never rewritten, bounded: `KEEPS_MAX`, `KEEPS_PER_ACCOUNT`) |
 | `relayer` | `Dockerfile.service`, `SERVICE=relayer` | `POST /claim` → `gate.claim` on NEAR testnet (`zcard-gate-fd10ef.testnet`), pays the gas | none; reads its NEAR key from `secrets/relayer-key.json` |
 
 All three run read-only, with no capabilities, as a non-root user. They share the `api` network (`172.30.82.0/24`):
@@ -28,6 +28,8 @@ Envoy has the fixed address `172.30.82.10`, and the services read `X-Forwarded-F
 | `RELAYER_ACCOUNT_ID` | yes | the NEAR account that signs claims and pays gas, e.g. `zcard-claim-fd10ef.testnet` |
 | `DROPS_MAX` | no | short links kept at most, default 20000 (~16 MB) |
 | `DROPS_TTL_DAYS` | no | days a short link lives, default 365 (the long link works after) |
+| `KEEPS_MAX` | no | kept cards held at most, default 50000 (~20 MB; `docs/KEEP.md`) |
+| `KEEPS_PER_ACCOUNT` | no | kept cards one X account can hold, default 200 |
 | `RELAYER_DAILY_CAP` | no | claims per 24 h, default 300 |
 | `NEAR_RPC_URL` | no | comma list, default FastNEAR then dRPC (testnet) |
 
@@ -51,7 +53,9 @@ Run from the repo root.
    holds the gate account's credentials (`contracts/gate/.near-credentials`), run
    `contracts/gate/scripts/set-attestor-key.sh <pubkey>`. The relayer picks the new key up within 5 minutes, or at the
    first claim whose signature check fails. The gate account, and so every sealed card, stays the same.
-   Keep the `attestor-data` volume: a new attestor key means running this step again.
+   Keep the `attestor-data` volume: a new attestor key means running this step again. The volume also holds
+   `keeps.jsonl` and `keeps-key.json` (BACKLOG D4): recipients' kept cards are found only through them, so the volume
+   must be backed up and never recreated empty.
 5. **Check.** `curl -s http://127.0.0.1:8820/health`, `.../api/attestor/health` (`"mode":"real"`),
    `.../api/near/health` and `.../api/near/config` (the gate, `v1.signer-prod.testnet`, domain 2, and the attestor key
    from step 4).
@@ -62,7 +66,8 @@ Run from the repo root.
 --force-recreate --no-deps front` rebuilds from the working tree. The second command is needed: `envoy.yaml` is a
 mounted file, so a change to it alone does not make Compose recreate the front, and Envoy keeps serving the old routes
 (seen 2026-12-11; recreating costs about a second of downtime).
-The pages host must forward `/d/*` to this host as it does `/api/*` (since BACKLOG A3/A4); without that, short links
+The kept-cards page `/k` (BACKLOG D4) is a static page of `web/dist` (its `_redirects` maps it to `kept.html`): it needs no
+forward, only the `/api/attestor/*` one it already has. The pages host must forward `/d/*` to this host as it does `/api/*` (since BACKLOG A3/A4); without that, short links
 404 at the pages host; the send page checks that its new short link answers before posting it, so it then falls back
 to long links (and says so) instead of posting dead ones. After the first deploy with short links, check live that
 the visitor's address reaches the attestor through that forward: make one card on `/s` from two different networks

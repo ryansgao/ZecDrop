@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress } from './attestor/src/http.js';
 import { loadOrCreateSigningKey } from './attestor/src/keystore.js';
 import { DropStore } from './attestor/src/drops.js';
+import { KeepStore } from './attestor/src/keeps.js';
+import { randomBytes } from 'node:crypto';
 import { createAttestor } from './attestor/src/server.js';
 import { loadOrCreateMsk } from './keyservice/src/msk-store.js';
 import { createKeyService } from './keyservice/src/server.js';
@@ -42,6 +44,9 @@ const attestor = createAttestor({
   // Short links in memory only (a dev run starts empty); every e2e card is written from one address, so its limit is raised.
   drops: new DropStore(),
   dropLimits: { perIp: { limit: 1000, windowMs: 60 * 60 * 1000 } },
+  // Kept cards (BACKLOG D4) in memory only, under a key for this run; one address and a few mock ids write them all.
+  keeps: new KeepStore({ key: new Uint8Array(randomBytes(32)) }),
+  keepLimits: { perIp: { limit: 1000, windowMs: 60 * 60 * 1000 }, perOwnerDay: { limit: 1000, windowMs: 24 * 60 * 60 * 1000 } },
   signingKey: loadOrCreateSigningKey(here('./attestor/.dev-data/attestor-key.json')),
   log: log('attestor'),
 });
