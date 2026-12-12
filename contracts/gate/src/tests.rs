@@ -37,8 +37,11 @@ fn set_context_from(predecessor: &str, prepaid_tgas: u64) {
 }
 
 fn gate() -> Gate {
+    // Initialised by the gate account itself (deploy + init in one transaction), then called by the relayer.
+    set_context_from("gate.testnet", 300);
+    let g = Gate::new(hex::encode(attestor().verifying_key().to_bytes()), SIGNER.parse().unwrap(), 2, "t".into());
     set_context(300);
-    Gate::new(hex::encode(attestor().verifying_key().to_bytes()), SIGNER.parse().unwrap(), 2, "t".into())
+    g
 }
 
 fn sign(tag: &[u8], identity: &str, pk: &[u8; 144], expiry: u64, key: &SigningKey) -> String {
@@ -232,14 +235,14 @@ fn too_little_gas_is_refused() {
 #[test]
 #[should_panic(expected = "network must be")]
 fn init_rejects_regtest_network() {
-    set_context(300);
+    set_context_from("gate.testnet", 300);
     let _ = Gate::new(hex::encode([1u8; 32]), SIGNER.parse().unwrap(), 2, "r".into());
 }
 
 #[test]
 #[should_panic(expected = "attestor_public_key must be 32 bytes of lowercase hex")]
 fn init_rejects_bad_attestor_key() {
-    set_context(300);
+    set_context_from("gate.testnet", 300);
     let _ = Gate::new("00".into(), SIGNER.parse().unwrap(), 2, "t".into());
 }
 
@@ -324,4 +327,13 @@ fn refused_rotation_keeps_the_old_key() {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.set_attestor_public_key("00".into())));
     assert!(r.is_err());
     assert_eq!(g.config().attestor_public_key, hex::encode(attestor().verifying_key().to_bytes()));
+}
+
+#[test]
+#[should_panic(expected = "Method new is private")]
+fn init_by_another_account_is_refused() {
+    // G2 review: with init in a separate transaction, a watcher could call `new` first with its own attestor key.
+    set_context_from("watcher.testnet", 300);
+    let mine = SigningKey::from_bytes(&[9u8; 32]);
+    Gate::new(hex::encode(mine.verifying_key().to_bytes()), SIGNER.parse().unwrap(), 2, "t".into());
 }

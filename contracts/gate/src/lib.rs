@@ -96,8 +96,15 @@ pub fn attestation_message(identity: &str, app_pk: &[u8; APP_PK_LEN], expiry: u6
 impl Gate {
     /// `attestor_public_key`: 32-byte Ed25519 key, hex. `signer_account_id`: `v1.signer-prod.testnet` or
     /// `v1.signer`. `domain_id`: the CKD domain whose MPK the seal uses. `network`: "t" or "m".
+    /// Callable only by this contract account itself (deploy and init in one transaction signed with the gate's own
+    /// key, `with-init-call new`): with init in a separate transaction, anyone watching the chain could call `new`
+    /// first with their own attestor key, and the gate could never be initialised again (G2 review).
     #[init]
+    #[private]
     pub fn new(attestor_public_key: String, signer_account_id: AccountId, domain_id: u64, network: String) -> Self {
+        // As in `set_attestor_public_key`: `#[private]` guards the exported entry point; this keeps it true for
+        // direct (unit-test) calls too.
+        require!(env::predecessor_account_id() == env::current_account_id(), "Method new is private");
         require!(network == "t" || network == "m", "network must be \"t\" or \"m\"");
         Self {
             attestor_public_key: decode_hex::<32>(&attestor_public_key, "attestor_public_key"),

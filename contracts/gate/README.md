@@ -11,7 +11,7 @@ Deployed on NEAR testnet and run end to end on 2026-12-04: see `docs/NEAR.md` at
 
 | Method | Arguments | Notes |
 |---|---|---|
-| `new` (init) | `attestor_public_key` (32 B hex), `signer_account_id`, `domain_id`, `network` (`"t"` or `"m"`) | Signer, domain and network never change later |
+| `new` (init) | `attestor_public_key` (32 B hex), `signer_account_id`, `domain_id`, `network` (`"t"` or `"m"`) | `#[private]`: only the gate account itself, so deploy and init go in one transaction (`with-init-call new`); otherwise a watcher could init it first with its own attestor key. Signer, domain and network never change later. (Since the G2 review; the live testnet gate was deployed before it and is not redeployed: it was initialised in the deploy transaction) |
 | `set_attestor_public_key` | `attestor_public_key` (32 B lowercase hex) | `#[private]`: only the gate account itself (a transaction signed with its own key). Logs `attestor_public_key changed from <old> to <new>`. A locked gate can never call it |
 | `config` (view) | — | `{ attestor_public_key, signer, domain_id, network, attest_tag, max_expiry_ahead_s }` |
 | `claim` | `identity` (77 chars, `zcard:v1:<network>:x:<64 hex>`), `expiry` (unix s), `attestation` (64 B hex), `app_public_key` (144 B hex = a·G1 ‖ a·G2) | Attach ≥ 50 Tgas (300 is safe), no deposit. The gate pays the signer's 1 yoctoNEAR deposit |
@@ -28,7 +28,7 @@ exact format, hex that is not lowercase or has the wrong length, a bad signature
 ## Build and test (Docker only)
 
 ```bash
-scripts/dock.sh cargo test                              # 27 unit tests on near-sdk's mocked chain
+scripts/dock.sh cargo test                              # 28 unit tests on near-sdk's mocked chain
 scripts/dock.sh cargo near build non-reproducible-wasm  # target/near/zcard_gate.wasm
 ```
 
