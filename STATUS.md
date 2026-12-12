@@ -87,7 +87,7 @@ sign-in, so the X redirect itself is not timed) and the relayer's own logs.
 | Claim page load after the sign-in return | 0.3-0.9 s | 0.4-0.6 s | 0.4 s |
 | Key release: relayer → NEAR gate → MPC answer | 8.5-9.2 s (submit 1.8-2.5 s, final 5.8-6.7 s) | 6.1-7.1 s (waits for the executed answer, not finality) | 6.3-7.0 s |
 | Key arrives → card open (unmask, check against the pinned master key, card module) | 0.35-0.6 s | 0.5-0.7 s (module loaded during the release) | 0.7 s |
-| Card open → Amount row from the chain (scan) | ~2.0 s | ~2.1 s | 2.8-5.8 s: mostly the light-wallet server's call times and the smoke card's age, plus the engine's WASM loading only after opening (fixed on branch r3-f9, not deployed); see below |
+| Card open → Amount row from the chain (scan) | ~2.0 s | ~2.1 s | 2.8-5.8 s: mostly the light-wallet server's call times and the smoke card's age, plus the engine's WASM loading only after opening (fixed in 6e551cb, not deployed); see below |
 | **Sign-in return → card open** | **~9-10 s** | **7.2-8.3 s** | **7.9-8.2 s** |
 | **Sign-in return → money visible (Amount row)** | ~11-12 s (sum of the rows) | 8.8-11.1 s | **10.7-13.9 s** |
 
@@ -97,7 +97,7 @@ smallest. (1) The light-wallet server: the read makes four calls one after anoth
 so the same build read the same smoke card (446 blocks) in 5.8 s and then 2.8 s, 40 s apart. (2) The smoke card's age:
 its birthday is fixed, so each run scans more blocks (de05522's ~2 s runs scanned 72-225 blocks, ca97382's 442-1211);
 an empty card reads in 1.6-1.9 s at 5 blocks, 2.3 s at 300 and 8-11 s at 1000-2000 (BACKLOG C4). (3) ca97382 loaded the
-claim engine's WASM only after the card opened (fixed on r3-f9, not deployed). Same card, same minutes, builds
+claim engine's WASM only after the card opened (fixed in 6e551cb, not deployed). Same card, same minutes, builds
 alternating, 2146-2150 blocks: ca97382 8.6 / 8.4 / 8.0 s with the WASM asked for 0-45 ms after opening; r3-f9
 8.5 / 6.8 / 8.6 s with it asked for 6.2-6.5 s before opening, during the key release. The live script logs
 `blocksScanned`, so compare smoke timings only between runs with similar counts.
