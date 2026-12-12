@@ -1,4 +1,4 @@
-// The H1 objective fixes (notes/design-h1/decisions.json "objective_fixes"; branch h-fix-plain): wrong or broken things
+// The H1 objective fixes (BACKLOG H1-F): wrong or broken things
 // on the pages, fixed without touching the look. Each test failed before its fix.
 import { bech32m } from '@scure/base';
 import { expect, test } from '@playwright/test';
@@ -21,6 +21,15 @@ test('every page links the source at its current name, and the landing page does
   await page.goto('/');
   await expect(page.locator('main')).toContainText('Got a ZecDrop link? Just open it.');
   await expect(page.locator('main')).not.toContainText('/c#');
+});
+
+test('no page sends a tester to a testnet Zodl: none exists, so the banner says to claim in the browser', async ({ page }) => {
+  for (const path of ['/', '/s', '/c']) {
+    await page.goto(path);
+    await expect(page.locator('#testnet-banner')).toContainText('no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it here in the browser.');
+    await expect(page.locator('body')).not.toContainText('testnet build of Zodl');
+    await expect(page.locator('body')).not.toContainText('redeem with a testnet wallet');
+  }
 });
 
 // ---- send page (items 3-8, 10-13; lead 7's A and B) ----
@@ -362,7 +371,7 @@ test('the "seen signed in" mark is kept by every page that reads the session: th
 
 test('Send by message on testnet: the recipient line and the payment request do not send anyone to the store Zodl (review 4)', async ({ page }) => {
   await makeBearer(page);
-  await expect(page.locator('#bearer-zodl-testnet')).toHaveText('Needs a testnet build of Zodl; the App Store and Play Store app opens main-network cards only.');
+  await expect(page.locator('#bearer-zodl-testnet')).toHaveText('On testnet, Zodl cannot open it today (no Zodl build opens testnet cards yet): the recipient claims it on this site in the browser.');
   await expect(page.locator('#bearer-zodl-testnet')).toBeVisible();
   await expect(page.locator('#fund-pay')).not.toContainText('Zodl');
 });
@@ -544,7 +553,7 @@ test('a testnet card: Put it in Zodl offers no store app (it opens main-network 
   await openBearerCard(page, 31);
   await expect(page.locator('#get-zodl')).toBeHidden();
   await expect(page.locator('#zodl-testnet')).toBeVisible();
-  await expect(page.locator('#zodl-testnet')).toHaveText('Needs a testnet build of Zodl; the App Store and Play Store app opens main-network cards only.');
+  await expect(page.locator('#zodl-testnet')).toHaveText('Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser on this page.');
   await expect(page.locator('#here-head')).toHaveText('Or send it to a wallet you already have');
   // A sealed card its recipient opened offers Keep: no app needed there.
   const link = await sealedCard(page);
@@ -644,7 +653,7 @@ test('Pass it on and Send to my address are never open together; the move button
   await expect(page.locator('#send-form')).toBeHidden();
   // A testnet card's new card: "paste it into Zodl" carries the testnet note (review round 2, finding 3).
   await expect(page.locator('#new-zodl-testnet')).toBeVisible();
-  await expect(page.locator('#new-card')).toContainText('They paste the link into Zodl (Redeem Gift Card), which needs a testnet build of Zodl for this card (the App Store and Play Store app opens main-network cards only), or open it on this site');
+  await expect(page.locator('#new-card')).toContainText('They paste the link into Zodl (Redeem Gift Card), which cannot open this testnet card today (no Zodl build opens testnet cards yet), or open it on this site');
   const field = page.locator('#new-link');
   expect(await field.evaluate((el) => el.tagName)).toBe('TEXTAREA');
   expect(parseFloat(await field.evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);

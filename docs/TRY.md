@@ -70,7 +70,7 @@ transactions, and a block can take several minutes to include ours. The main net
    - **Pass it on**: makes a new gift link (anyone with it can claim it). The money moves only after you copy or share
      the new link, or tick "I have saved this link", and tap the move button.
    - **Send to my Zcash address**: if you have a test-network wallet.
-   - **Copy link for Zodl**: for the Zodl wallet app. Zodl is a main-network wallet, so it may not take test cards.
+   - **Copy link for Zodl**: for the Zodl wallet app. Zodl is a main-network wallet and does not open test cards (it shows "Wrong Network"); on testnet, claim in the browser.
 
 The next card you open in the same browser needs one tap, with no trip to X (your sign-in lasts 30 days; "not you?"
 signs you out everywhere).

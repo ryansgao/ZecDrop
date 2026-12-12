@@ -583,7 +583,7 @@ const UA_PREFIX = { m: 'u1', t: 'utest1', r: 'uregtest1' };
 function setupHere() {
   show('here', true);
   // The store Zodl opens main-network cards only (it answered "Wrong Network" to a testnet card in the owner's final
-  // round, notes/raw/zodl-redeem-recording-2026-12-12.mov): no store links for any other network (H1 fix 17).
+  // round, BACKLOG G7): no store links for any other network (H1 fix 17).
   show('get-zodl', state.net === 'm');
   show('zodl-testnet', state.net !== 'm');
   show('new-zodl-testnet', state.net !== 'm'); // the new card in Pass it on is on the same network

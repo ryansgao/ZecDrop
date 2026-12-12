@@ -11,7 +11,7 @@
 </head>
 <body>
 <main>
-<p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. The App Store and Play Store Zodl is mainnet-only, so fund and redeem with a testnet wallet. Unaudited: do not use real money. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source on GitHub</a></p>
+<p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. The App Store and Play Store Zodl is mainnet-only, and no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it here in the browser. Unaudited: do not use real money. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source on GitHub</a></p>
   <h1 id="title">You've been sent ZEC</h1>
   <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network (NEAR on testnet, the key service on regtest) are mocked.</p>
 
@@ -74,7 +74,7 @@
     <p class="small" id="get-zodl">No wallet yet? Zodl is free, and it is the only wallet known to take this link directly: <a href="https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439" rel="noopener noreferrer">iPhone (App Store)</a> · <a href="https://play.google.com/store/apps/details?id=co.electriccoin.zcash" rel="noopener noreferrer">Android (Google Play)</a>. Install it, then come back to this page.</p>
     <ol id="zodl-steps">
       <li>Tap <b>Copy link for Zodl</b> (you stay on this page).</li>
-      <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem. <span id="zodl-testnet" hidden>Needs a testnet build of Zodl; the App Store and Play Store app opens main-network cards only.</span></li>
+      <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem. <span id="zodl-testnet" hidden>Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser on this page.</span></li>
     </ol>
     <button id="copy-gift" class="primary" type="button">Copy link for Zodl</button>
     <p class="small" id="redeem-note">Until you redeem, anyone who gets this copied link can take the money, and other apps can read what you copy. Redeem soon. Cards are capped while this is in testing.</p>
@@ -122,7 +122,7 @@
         <button id="share-new" type="button" hidden>Share…</button>
         <label id="new-saved-row" class="check" hidden><input type="checkbox" id="new-saved"><span>I have saved this link (copied, shared or written down). The money moves into the new card only after this.</span></label>
         <p id="new-card-restored" class="small" hidden>This browser made this new card earlier, to pass the card on. If the money was moved, it is in this new card.</p>
-        <p class="small"><span id="new-holds">Holds <b id="new-total"></b> ZEC (<span id="new-amount"></span> ZEC plus the fee reserve that pays for its claim) once the money is moved into it and the transaction confirms.</span> Until it has all its confirmations below (about 4 minutes after it reaches a block), their page shows the card as empty or not confirmed yet. They paste the link into Zodl (Redeem Gift Card)<span id="new-zodl-testnet" hidden>, which needs a testnet build of Zodl for this card (the App Store and Play Store app opens main-network cards only)</span>, or open it on this site to claim it in the browser:</p>
+        <p class="small"><span id="new-holds">Holds <b id="new-total"></b> ZEC (<span id="new-amount"></span> ZEC plus the fee reserve that pays for its claim) once the money is moved into it and the transaction confirms.</span> Until it has all its confirmations below (about 4 minutes after it reaches a block), their page shows the card as empty or not confirmed yet. They paste the link into Zodl (Redeem Gift Card)<span id="new-zodl-testnet" hidden>, which cannot open this testnet card today (no Zodl build opens testnet cards yet)</span>, or open it on this site to claim it in the browser:</p>
         <code id="new-here-link" class="wrap"></code>
       </div>
 
