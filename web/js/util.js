@@ -1376,7 +1376,7 @@ export const CONFIG_WAIT_MS = 10_000;
  *  measured (SLOWEST_MAKE.cardModule, 1.7x). A load cut here goes on in the background: the next tap picks it up, not
  *  starts again. The claim page sets no limit on it: it loads while the key is released, and a limit firing after that
  *  would throw the released key away (a new sign-in, key release and NEAR transaction); with the 4 MB claim engine
- *  loading alongside it took 29.6 s there on the same Slow 3G emulation (independent check, 2026-12-13). */
+ *  loading alongside it took 29.6 s there on the same Slow 3G emulation (independent check, 2026-12-12). */
 export const CARD_MODULE_WAIT_MS = 30_000;
 /** The key release (claim.js, POST /api/near/claim): usually 7-10 s, a slow one a minute or more. Above the relayer's 80 s
  *  budget and the proxy's 90 s (deploy/envoy.yaml), so a slow release still ends with the relayer's own near_timeout
@@ -1385,7 +1385,7 @@ export const NEAR_CLAIM_WAIT_MS = 100_000;
 
 /**
  * The slowest legitimate times measured for "Make card", ms (DevTools' Slow 3G: 2 s latency, 400 kbit/s, CPU x4; RUNS
- * cold-cache runs on 2026-12-13, see the module note above): `make` tap to result in Post mode, signed out, numeric
+ * cold-cache runs on 2026-12-12, see the module note above): `make` tap to result in Post mode, signed out, numeric
  * recipient (the session read was done before the tap); `cardModule` the part of it spent loading the card module;
  * `request` the slowest single site call (any page). Other profiles, same runs: SPREAD.
  */

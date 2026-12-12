@@ -1,5 +1,7 @@
 # ZecDrop backlog — to "finished" (agent-facing, started 2026-12-11)
 
+Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
+
 Owner: the ZecDrop build lead. Inputs: the four points of the
 2026-12-11 feedback round (local notes), `STATUS.md`, the open items it lists. Each item: id, outcome, check that
 proves it, state. States: `todo` · `doing` · `done <date> <evidence>` · `deferred <reason>`.
@@ -104,7 +106,9 @@ directly.
 
 | id | outcome | check | state |
 |---|---|---|---|
-| H1 | A design pass over every page (/, /s, /c, /k, /d preview): what a first-time sender and recipient see, in order, with the problems named and two or three options each | owner reviews the options page | todo |
+| H1 | A design pass over every page (/, /s, /c, /k, /d preview): what a first-time sender and recipient see, in order, with the problems named and two or three options each | owner reviews the options page | doing: the options page (10 decisions, 2-3 options each, phone and Mac mockups) is with the owner since 2026-12-12; nothing on it is built until he picks |
+| H1-F | The design pass's objective fixes, made directly: plain wording and next steps on every error, no unsealed key on screen, a made card kept until its replacement is drawn, time limits on every site call and on Make card, `/d` pages styled like the site with no CDN script injected (26 found; held for the owner's picks: the darker accent and the @handle-first label) | each fix has a test that failed before it (`web/test/plain.spec.mjs`, `make-limits.spec.mjs`, attestor `drops.test.mjs`); three branches each passed an independent check | doing: released and checked live, then done with the deployed commit (STATUS) |
+| H1-F2 | Three findings left from the last check of H1-F: money landing on the old card while a replace runs asks again; a mode switch stops a running make; ready marks cleared during the pre-question lookups | a failing test first for each, then an independent check | todo |
 | H2 | The chosen designs built, each page checked on a phone and a Mac | e2e + live screenshots; owner's look | todo (after H1) |
 
 ## I. Where people meet it (owner's priority 2, 2026-12-12)

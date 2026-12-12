@@ -1,5 +1,7 @@
 # Status (2026-12-12; deployed: API `6627c0b`, pages `41c54bd`)
 
+Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
+
 ## Now
 
 **Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: main `6627c0b` on the API host
