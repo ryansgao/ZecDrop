@@ -30,7 +30,10 @@ static_resources:
                 route_config:
                   name: api
                   response_headers_to_add:
-                    - header: { key: cache-control, value: no-store }
+                    # no-transform: Cloudflare's Web Analytics injects its beacon script into proxied HTML (the /d
+                    # pages) unless the answer says no-transform; this line overwrites the services' own header, so it
+                    # must carry it (H1 fix 15; plain no-store here undid the attestor's header live on 2026-12-12).
+                    - header: { key: cache-control, value: "no-store, no-transform" }
                       append_action: OVERWRITE_IF_EXISTS_OR_ADD
                     - header: { key: x-content-type-options, value: nosniff }
                       append_action: OVERWRITE_IF_EXISTS_OR_ADD

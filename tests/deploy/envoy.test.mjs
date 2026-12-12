@@ -93,6 +93,12 @@ function service() {
   const seen = [];
   const srv = http.createServer((req, res) => {
     seen.push({ path: req.url, headers: { ...req.headers } });
+    if (req.url.startsWith('/d/')) {
+      // As the attestor answers a short link (services/attestor/src/drops.js): HTML with no-transform.
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, no-transform' });
+      res.end('<!doctype html><title>ZecDrop</title>');
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}');
   });
@@ -215,6 +221,14 @@ test('the attestor and relayer routes get the visitor\'s address in x-forwarded-
     const res = await fetch(`${ctx.base}${p}`);
     await res.arrayBuffer();
     assert.equal(res.headers.get('strict-transport-security'), 'max-age=63072000', `${p}: HSTS on Envoy's own answer`);
+  }
+});
+
+test('no-transform reaches the edge on every answer, /d HTML included: without it Cloudflare injects its analytics script (H1 fix 15)', { skip: !haveImage && `no ${IMAGE} image` }, async () => {
+  for (const p of ['/d/AAAAAAAAAAAAAAAA', '/api/attestor/health', '/api/near/health', '/health', '/api/config', '/nothing-here']) {
+    const res = await fetch(`${ctx.base}${p}`, { headers: { accept: 'text/html' } });
+    await res.arrayBuffer();
+    assert.equal(res.headers.get('cache-control'), 'no-store, no-transform', `${p}: cache-control at the edge`);
   }
 });
 

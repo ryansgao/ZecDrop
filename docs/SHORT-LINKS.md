@@ -78,7 +78,7 @@ plus an "Open the card" link, so a person lands on the claim page with the full 
 `default-src 'none'; style-src 'self'`: no script or image, only the site's own stylesheet (`/css/pages.css`, served by
 the pages host, which is the page's origin through the `/d` forward; H1 fix 14); it never sees an unsealed key (the
 claim page, which can, is unchanged). `Cache-Control: no-store, no-transform`: without `no-transform` Cloudflare's Web
-Analytics injected its beacon script into the page, which the CSP then blocked (seen 2026-12-12; H1 fix 15). A refresh within the same site is not a jump to another app, and nothing runs before it.
+Analytics injected its beacon script into the page, which the CSP then blocked (seen 2026-12-12; H1 fix 15). The API host's front (`deploy/envoy.yaml`) sets the same header on every answer, since its value replaces the service's. A refresh within the same site is not a jump to another app, and nothing runs before it.
 
 | Link | Title | Description starts |
 |---|---|---|
