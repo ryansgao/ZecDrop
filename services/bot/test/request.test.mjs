@@ -169,12 +169,25 @@ test('help reply: fixed template, no link, nothing echoed; one per sender per UT
   assert.equal(client.posted[0].text, "I didn't understand that. Try: @zecdrop send @<name> $5");
   assert.ok(!/https?:|mallory|evil|1,000/.test(client.posted[0].text));
   assert.deepEqual(client.posted[0].excludeReplyUserIds.sort(), [ALICE, '666'].sort(), 'notifies no one but the sender');
-  assert.deepEqual(await bot.handleMention(mention('@zecdrop five')), { action: 'ignored', reason: 'bad_amount' });
+  assert.deepEqual(await bot.handleMention(mention('@zecdrop send five')), { action: 'ignored', reason: 'bad_amount' });
   assert.deepEqual(await bot.handleMention(mention('@alice nice', { display_text_range: [7, 11] })), { action: 'ignored', reason: 'not_summoned' });
   assert.equal(client.posted.length, 1);
   clock.t += 24 * 60 * 60 * 1000; // next UTC day
-  assert.equal((await bot.handleMention(mention('@zecdrop five'))).action, 'help');
+  assert.equal((await bot.handleMention(mention('@zecdrop send five'))).action, 'help');
   assert.equal(client.posted.length, 2);
+});
+
+test('casual mentions are not commands: no help reply (design 1.2 answers a rejected command, not praise)', async () => {
+  const { bot, client } = setup();
+  for (const text of ['thanks @zecdrop', 'shoutout to @zecdrop!', '@zecdrop is so cool', 'gm @zecdrop 👋', '@zecdrop @carol check this out', '@zecdrop @zecdrop']) {
+    const r = await bot.handleMention(mention(text));
+    assert.deepEqual(r, { action: 'ignored', reason: 'not_a_command' }, text);
+  }
+  assert.equal(client.posted.length, 0);
+  // A command that went wrong still gets the day's help: a verb first, or an amount in the first tokens.
+  assert.equal((await bot.handleMention(mention('@zecdrop send @carol'))).action, 'help');
+  const { bot: b2 } = setup();
+  assert.equal((await b2.handleMention(mention('@zecdrop @carol 10k'))).action, 'help');
 });
 
 test('stop: never answered again (commands, help), kept across a restart; others still answered', async () => {
@@ -237,7 +250,7 @@ test('open requests: 3 at once, released when the site says sent or expired; 10 
 test('replies per sender: 10 an hour, counting help replies', async () => {
   const { bot } = setup({ limits: { openRequestsAtOnce: 99, openRequestsPerDay: 99 } });
   const out = [];
-  out.push((await bot.handleMention(mention('@zecdrop five'))).action);
+  out.push((await bot.handleMention(mention('@zecdrop send five'))).action);
   for (let i = 0; i < 10; i++) out.push((await bot.handleMention(mention('@zecdrop send @carol 0.01'))).reason ?? 'replied');
   assert.equal(out[0], 'help');
   assert.deepEqual(out.slice(1), [...Array(9).fill('replied'), 'sender_rate_limited']);

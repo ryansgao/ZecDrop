@@ -4,9 +4,10 @@
 //     https://<host>/r/<post id>#<signed request> (FORMAT-v1 section 6.1). USD amounts pass through unconverted.
 //   - otherwise (no key configured, or no recipient id): today's prefilled https://<host>/s#… link, ZEC only (step 1,
 //     the fallback).
-// A command the grammar refuses gets at most one fixed help reply per sender per UTC day; a sender who says "stop" is
+// A command the grammar refuses (a verb or an amount after the mention; praise is not a command) gets at most one fixed
+// help reply per sender per UTC day; a sender who says "stop" is
 // never answered again.
-import { isStopCommand, parseCommand } from './grammar.js';
+import { isStopCommand, looksLikeCommand, parseCommand } from './grammar.js';
 import { SpendGuard } from './limits.js';
 import { assertHost, buildHelpText, buildReplyText, buildRequestReplyText } from './reply.js';
 import { REQUEST_TTL_SEC, buildRequestLink, signRequest } from './request.js';
@@ -21,7 +22,9 @@ export const DEFAULT_BOUNDS = Object.freeze({
   maxUsdCents: 50_000n, // $500: under 1 ZEC at ZEC ≈ $725 (design 3.4); the confirm page holds the card caps
 });
 
-// Grammar refusals that earn the one help reply a day. not_summoned / no_text are not commands at all: silent.
+// Grammar refusals that earn the one help reply a day, when the post was a command attempt (grammar.js looksLikeCommand:
+// a verb first, or an amount in the first tokens); praise and greetings are silent ('not_a_command'), as are
+// not_summoned / no_text.
 const HELP_REASONS = new Set(['ambiguous_multiple_commands', 'no_amount', 'bad_amount', 'usd_not_supported', 'two_amounts',
   'two_recipients', 'bad_handle', 'ambiguous_trailing', 'amount_out_of_bounds']);
 
@@ -110,7 +113,10 @@ export function createBot({
     }
 
     const cmd = parseCommand(post.text, { botHandle, displayRange: post.display_text_range, minZats, maxZats, usd: signed, minUsdCents, maxUsdCents });
-    if (!cmd.ok) return helpReply(post, cmd.reason, ignore);
+    if (!cmd.ok) {
+      if (HELP_REASONS.has(cmd.reason) && !looksLikeCommand(post.text, { botHandle, displayRange: post.display_text_range })) return ignore('not_a_command');
+      return helpReply(post, cmd.reason, ignore);
+    }
     // Limits first, so a sender who would get no reply anyway costs no $0.010 lookup.
     const verdict = guard.checkReply(post.author_id, cmd);
     if (!verdict.ok) return ignore(verdict.reason);

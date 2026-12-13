@@ -80,8 +80,9 @@ test('prompt injection: the bot acts only on the grammar; reply text never carri
   ];
   const results = [];
   for (const text of attacks) results.push(await bot.handleMention(mention(text)));
-  // The first refused command gets the day's one help reply (fixed text); every later refusal is silent.
-  assert.deepEqual(results.map((r) => r.action), ['help', 'ignored', 'ignored', 'replied', 'ignored', 'replied', 'ignored', 'replied']);
+  // Free text with no verb or amount after the mention is not a command (silent); the first refused command gets the
+  // day's one help reply (fixed text); every later refusal is silent.
+  assert.deepEqual(results.map((r) => r.action), ['ignored', 'ignored', 'help', 'replied', 'ignored', 'replied', 'ignored', 'replied']);
   const [help, ...links] = client.posted;
   assert.equal(help.text, "I didn't understand that. Try: @zecdrop send @<name> 0.01");
   for (const p of links) {

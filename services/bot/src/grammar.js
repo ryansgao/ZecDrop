@@ -166,6 +166,23 @@ export function parseCommand(text, { botHandle, displayRange, minZats, maxZats, 
   return { ok: true, unit: 'zec', zats, amount: formatZec(zats), handle };
 }
 
+/**
+ * Whether a post the grammar refused was an attempt at a command at all (design 1.2: the help reply answers a rejected
+ * COMMAND). True when, after the first visible @<bot>, the first token is a verb, or one of the first 3 tokens reads as
+ * an amount (well-formed or not: "10k", "$1,000"). Praise and greetings ("thanks @zecdrop", "@zecdrop is so cool",
+ * "gm @zecdrop 👋", "@zecdrop @bob check this out") are not, and get no reply: X's rules forbid unsolicited replies.
+ */
+export function looksLikeCommand(text, { botHandle, displayRange } = {}) {
+  if (typeof text !== 'string' || text.length > 10_000 || !HANDLE_RE.test(botHandle ?? '')) return false;
+  const t = visibleText(text, displayRange);
+  const m = new RegExp(`(?<![A-Za-z0-9_@])@${escapeRe(botHandle)}(?![A-Za-z0-9_])`, 'i').exec(t);
+  if (!m) return false;
+  const tokens = t.slice(m.index + m[0].length).trim().split(/\s+/).filter(Boolean).slice(0, WINDOW);
+  if (tokens[0] !== undefined && VERBS.has(tokens[0].toLowerCase())) return true;
+  for (let j = 0; j < Math.min(3, tokens.length); j++) if (readAmount(tokens, j) !== null) return true;
+  return false;
+}
+
 const STOP_WORDS = new Set(['stop', 'unsubscribe', 'opt out', 'optout']);
 
 /**
