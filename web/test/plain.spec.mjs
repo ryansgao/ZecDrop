@@ -182,6 +182,25 @@ test('phone: the short link is shown whole without its scheme, never cut off, it
   expect(await shown.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).overflowX === 'visible')).toBe(true);
   const [a, b] = [await shown.boundingBox(), await page.locator('#copy-post-link').boundingBox()];
   expect(a.height).toBeLessThan(50); // at most two lines
+  // When it wraps, it wraps between the site and the path, never inside the host or the short id (checker nit 4).
+  const tops = await shown.evaluate((el) => {
+    const out = [];
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      for (let i = 0; i < n.length; i++) {
+        const r = document.createRange();
+        r.setStart(n, i);
+        r.setEnd(n, i + 1);
+        out.push([n.data[i], Math.round(r.getBoundingClientRect().top)]);
+      }
+    }
+    return out;
+  });
+  const text = tops.map(([c]) => c).join('');
+  const cut = text.indexOf('/d/') + 1; // the host with its slash, then "d/<id>"
+  expect(cut).toBeGreaterThan(0);
+  expect(new Set(tops.slice(0, cut).map(([, t]) => t)).size).toBe(1);
+  expect(new Set(tops.slice(cut).map(([, t]) => t)).size).toBe(1);
   expect(a.x + a.width).toBeLessThanOrEqual(b.x);
   for (const sel of ['#post-link', '#sealed']) expect(parseFloat(await page.locator(sel).evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
 });
