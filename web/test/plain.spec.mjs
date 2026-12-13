@@ -160,8 +160,9 @@ test('a card with no reclaim copy: step 3 says the take-back link is the only wa
   await waitMade(page, '#result');
   await expect(page.locator('#backup-head')).toHaveText('3. Save your take-back link (your only way back)');
   await expect(page.locator('#backup-how')).toHaveText('To take the money back, tap Copy take-back link for this site, open the copied link in your browser and use Send to my Zcash address.');
-  // Two take-back buttons, told apart by where the link opens (review round 2, finding 2).
-  // A testnet card: no Zodl build opens it, so its copy button names no Zodl (H1-F3).
+  // Two take-back copies: the claim-page link, named for this site (review round 2, finding 2), and the unsealed backup.
+  // A testnet card: no Zodl build opens it, so the backup's button names no Zodl (H1-F3); on mainnet it reads
+  // "Copy take-back link for Zodl".
   await expect(page.locator('#copy-backup')).toHaveText('Copy unsealed backup');
   await expect(page.locator('#copy-backup-here')).toHaveText('Copy take-back link for this site');
   // The key is copied, never shown (G2: an unsealed link does not stay on screen; a screenshot of the result is safe).
