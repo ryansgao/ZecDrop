@@ -403,7 +403,7 @@ function keepForRetry(e, app, expiry, run, xId) {
 function retryExpired() {
   const { wait } = state.retry;
   dropRetry();
-  if (!isOpened() && !$('claim-error').hidden) setText('claim-error', `Could not open the card: ${keyWaitText(wait, false)}`);
+  if (!isOpened() && !$('claim-error').hidden) setText('claim-error', `Couldn't open the card: ${keyWaitText(wait, false)}`);
 }
 
 /** The kept app key is wiped after use, unless that use failed the same way and kept it again. */
@@ -1769,10 +1769,15 @@ $('copy-keep').addEventListener('click', async (ev) => {
 
 // ---- presentation (design Z2): the heading, the opened ticket's big amount, X's viewer strip. No behaviour here. ----
 
-/** The opened card's frame: unit, and X's viewer strip moved under the sub-line of the opened screen. */
+/**
+ * The opened card's frame: unit, X's viewer strip moved under the sub-line of the opened screen, and the session line
+ * ("Signed in as … · Not you? Sign out") moved above the opened screen's Details, so Sign out stays on the page once
+ * the sealed screen is gone.
+ */
 function openedFrame(net) {
   for (const el of document.querySelectorAll('.unit-name')) el.textContent = unitOf(net);
   $('opened-as').after($('inapp'));
+  $('opened-fold').before($('session'));
 }
 
 /** The big amount in the opened ticket. */

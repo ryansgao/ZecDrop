@@ -289,8 +289,10 @@ main.claim:has(#opened:not([hidden])) .dashes > i { background: var(--accent); }
 main.claim:has(#tx:not([hidden])) .sl, main.claim:has(#kept:not([hidden])) .sl { display: none !important; }
 main.claim:has(#tx:not([hidden])) .sl[data-s="done"], main.claim:has(#kept:not([hidden])) .sl[data-s="done"] { display: inline !important; }
 main.claim:has(#tx:not([hidden])) .dashes > i, main.claim:has(#kept:not([hidden])) .dashes > i { background: var(--ok); }
-/* Opening: the progress takes the button's place inside the ticket. */
-main.claim:has(#open-steps:not([hidden])) #signin-btn, main.claim:has(#open-steps:not([hidden])) #session-open { display: none; }
+/* Opening: the progress takes the button's place inside the ticket while it runs; a failed step or an error brings the
+   buttons (and the signed-in row) back for the retry. */
+main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #signin-btn,
+main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #session-open { display: none; }
 /* The empty card: Check again is the screen's primary. */
 main.claim:has(#opened-amount[data-state="unfunded"]) #amount-recheck {
   width: 100%; min-height: 52px; border-radius: 12px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-size: 17px;
@@ -307,7 +309,10 @@ main.claim:has(#send-form:not([hidden])) #send-start.primary { background: var(-
 #claim-error.as-sub { border: 0; background: none; padding: 0; margin-top: 8px; font-size: 17px; color: var(--muted); }
 #claim-error.as-sub::first-line { color: var(--muted); font-weight: 400; }
 #claim-error.as-sub > p:first-child { color: var(--muted); font-weight: 400; }
-#claim-error[hidden] + #wrong-signout { display: none; }
+#card:has(#claim-error[hidden]) #wrong-signout, #card:has(#claim-error[hidden]) #wrong-v2 { display: none; }
+/* "Open the card as …" belongs to the session line: signed out, it goes with it. */
+#card:has(#session[hidden]) #session-open { display: none; }
+#opened > #session { margin-top: 20px; font-size: 14px; }
 
 /* ---- kept page (/k) ---- */
 ul.kept-list { list-style: none; padding: 0; margin: 0; }
@@ -330,8 +335,8 @@ main[data-kind="plain"] .inapp-sealed, main:not([data-kind="plain"]) .inapp-plai
 #inapp { margin-top: 16px; }
 #inapp + .ticket, #inapp + #here-off { margin-top: 16px; }
 #copy-page-note { font-size: 14px; }
-#card-ticket:has(#session:not([hidden])) #signin-note, #card-ticket:has(#open-steps:not([hidden])) #signin-note { display: none; }
-#card-ticket:has(#open-steps:not([hidden])) #session { display: none; }
+#card-ticket:has(#session:not([hidden])) #signin-note, main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #signin-note { display: none; }
+main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #session { display: none; }
 /* Wrong X account: the error is the sub-line, the ticket has no lower half, Sign out is the amber button. */
 #card:has(#claim-error.as-sub:not([hidden])) #who { display: none; }
 #card:has(#claim-error.as-sub:not([hidden])) #card-ticket .ticket-split, #card:has(#claim-error.as-sub:not([hidden])) #signin-note,
