@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatZec, parseZec } from '../src/amount.js';
-import { parseCommand, visibleText } from '../src/grammar.js';
+import { WINDOW, parseCommand, readAmount, visibleText } from '../src/grammar.js';
 
 const opts = { botHandle: 'zecdrop', minZats: 100_000n, maxZats: 100_000_000n };
 const p = (text, extra = {}) => parseCommand(text, { ...opts, ...extra });
@@ -21,6 +21,20 @@ test('amounts: exact integer zats, canonical output, strict syntax', () => {
 
 test('valid commands', () => {
   assert.deepEqual(p('@zecdrop 0.05'), { ok: true, zats: 5_000_000n, amount: '0.05', handle: null });
+  const ok = (text, amount, handle) => assert.deepEqual(p(text), { ok: true, zats: parseZec(amount), amount, handle }, text);
+  // design 1.2: verbs, either order, "to", units zec / zcash / taz in any case, glued or apart, before or after
+  ok('@zecdrop send @bob 0.01', '0.01', 'bob');
+  ok('@zecdrop 0.01 @bob', '0.01', 'bob');
+  ok('@zecdrop give @bob 0.5 zec', '0.5', 'bob');
+  ok('@zecdrop TIP 0.05', '0.05', null);
+  ok('@zecdrop Pay 0.2 ZEC to @bob', '0.2', 'bob');
+  ok('@zecdrop send to @bob 0.5 zcash', '0.5', 'bob');
+  ok('@zecdrop @bob 0.5ZEC', '0.5', 'bob');
+  ok('@zecdrop send ZEC 0.5 @bob', '0.5', 'bob');
+  ok('@zecdrop tip 0.1 taz', '0.1', null);
+  ok('@zecdrop 0.1Zcash', '0.1', null);
+  ok('@zecdrop send 0.05 to celebrate', '0.05', null); // "to" not followed by @handle just ends the command
+  ok('@zecdrop 1 🎉🎉', '1', null); // past the command, non-ASCII is ignored like any other word
   assert.deepEqual(p('@ZecDrop 0.050 @Bob_1'), { ok: true, zats: 5_000_000n, amount: '0.05', handle: 'Bob_1' });
   assert.equal(p('gm @zecdrop 1 for the thread').handle, null);
   assert.equal(p('@zecdrop\n0.5\n@carol').handle, 'carol');
@@ -38,27 +52,93 @@ test('reply prefix outside display_text_range never counts as a summons', () => 
   assert.equal(p(t3, { displayRange: [7, Array.from(t3).length] }).amount, '0.05');
 });
 
-test('rejected: not summoned, no/bad amount, bounds, lookalike handles, ambiguity', () => {
+test('rejected: every reject reason, each tested', () => {
   const cases = {
+    // summons
     'send 0.05 to alice': 'not_summoned',
     '@zecdropx 0.05': 'not_summoned',
     'email@zecdrop 0.05': 'not_summoned',
-    '@zecdrop': 'no_amount',
     '@zecdrop0.05': 'not_summoned',
-    '@zecdrop 0.05zec': 'bad_amount',
-    '@zecdrop five': 'bad_amount',
-    '@zecdrop $5': 'bad_amount',
-    '@zecdrop ０.０５': 'bad_amount',
-    '@zecdrop 0.0001': 'amount_out_of_bounds',
-    '@zecdrop 2': 'amount_out_of_bounds',
-    '@zecdrop 99999999': 'amount_out_of_bounds',
-    '@zecdrop 0.05 @this_handle_is_too_long': 'bad_handle',
-    '@zecdrop 0.05 @bob!': 'bad_handle',
     '@zecdrop 0.05 @zecdrop': 'ambiguous_multiple_commands',
     '@zecdrop 0.05 @ZECDROP': 'ambiguous_multiple_commands',
     '@zecdrop 0.05 and also @zecdrop 0.9 @evil': 'ambiguous_multiple_commands',
+    // no amount
+    '@zecdrop': 'no_amount',
+    '@zecdrop   ': 'no_amount',
+    '@zecdrop send': 'no_amount',
+    '@zecdrop send @bob': 'no_amount',
+    '@zecdrop to @bob': 'no_amount',
+    // bad amount
+    '@zecdrop five': 'bad_amount',
+    '@zecdrop ０.０５': 'bad_amount', // non-ASCII digits
+    '@zecdrop 1,000': 'bad_amount',
+    '@zecdrop 0,05': 'bad_amount',
+    '@zecdrop 1e3': 'bad_amount',
+    '@zecdrop 10k': 'bad_amount',
+    '@zecdrop 1m zec': 'bad_amount',
+    '@zecdrop 01': 'bad_amount',
+    '@zecdrop 1.': 'bad_amount',
+    '@zecdrop .5': 'bad_amount',
+    '@zecdrop -1': 'bad_amount',
+    '@zecdrop +1': 'bad_amount',
+    '@zecdrop 0.123456789': 'bad_amount',
+    '@zecdrop 0.05zecs': 'bad_amount',
+    '@zecdrop zec 1e3': 'bad_amount',
+    '@zecdrop send to 0.05': 'bad_amount',
+    // USD: no price source in the repo, so every USD form is refused (never read as ZEC)
+    '@zecdrop $5': 'usd_not_supported',
+    '@zecdrop send @bob $10': 'usd_not_supported',
+    '@zecdrop $10.50': 'usd_not_supported',
+    '@zecdrop 10$': 'usd_not_supported',
+    '@zecdrop 10 usd': 'usd_not_supported',
+    '@zecdrop 10USD': 'usd_not_supported',
+    '@zecdrop 10 dollars': 'usd_not_supported',
+    '@zecdrop send @carol $10 zcash': 'usd_not_supported',
+    '@zecdrop $10 zec': 'usd_not_supported',
+    '@zecdrop 0.05 $1': 'usd_not_supported',
+    // two of a part
+    '@zecdrop 0.05 0.1': 'two_amounts',
+    '@zecdrop 0.05 zec 1 zec': 'two_amounts',
+    '@zecdrop send @bob @carol 0.05': 'two_recipients',
+    '@zecdrop 0.05 @bob to @carol': 'two_recipients',
+    // handles
+    '@zecdrop 0.05 @this_handle_is_too_long': 'bad_handle',
+    '@zecdrop 0.05 @bob!': 'bad_handle',
+    '@zecdrop send @bob. 0.05': 'bad_handle',
+    '@zecdrop 0.05 to @': 'bad_handle',
+    // after the command: a recipient or amount still in the window is never silently dropped
+    '@zecdrop 0.05 for @carol': 'ambiguous_trailing',
+    '@zecdrop 0.05 thanks ＠carol': 'ambiguous_trailing',
+    '@zecdrop 0.05 or maybe 0.1': 'ambiguous_trailing',
+    '@zecdrop 0.05 not $5': 'ambiguous_trailing',
+    // bounds: 0.001 .. 1 ZEC
+    '@zecdrop 0.0001': 'amount_out_of_bounds',
+    '@zecdrop 0.00099999': 'amount_out_of_bounds',
+    '@zecdrop 2': 'amount_out_of_bounds',
+    '@zecdrop 1.00000001 zec': 'amount_out_of_bounds',
+    '@zecdrop 99999999': 'amount_out_of_bounds',
   };
   for (const [text, reason] of Object.entries(cases)) assert.deepEqual(p(text), { ok: false, reason }, text);
+  // A verb only leads; later it is an ordinary word that ends the command.
+  assert.equal(p('@zecdrop 0.05 send').ok, true);
+  assert.equal(p('@zecdrop 0.05 send @bob').reason, 'ambiguous_trailing');
+  assert.equal(p('@zecdrop 0.001').amount, '0.001');
+  assert.equal(p('@zecdrop 1 zec').amount, '1');
+  assert.equal(p(null).reason, 'no_text');
+  assert.equal(p('x'.repeat(10_001)).reason, 'no_text');
+  // Every reason the parser can give is covered above.
+  const seen = new Set([...Object.values(cases), 'no_text', 'ambiguous_trailing']);
+  for (const r of ['not_summoned', 'ambiguous_multiple_commands', 'no_amount', 'bad_amount', 'usd_not_supported', 'two_amounts',
+    'two_recipients', 'bad_handle', 'ambiguous_trailing', 'amount_out_of_bounds', 'no_text']) assert.ok(seen.has(r), r);
+});
+
+test('window: only the first 5 tokens after the mention are read', () => {
+  assert.equal(WINDOW, 5);
+  assert.equal(p('@zecdrop send to @bob 0.5 zec').handle, 'bob');
+  assert.equal(p('@zecdrop 0.05 a b c d @carol').handle, null, '6th token: past the window, ignored');
+  assert.equal(p('@zecdrop 0.05 a b c @carol').reason, 'ambiguous_trailing', '5th token: inside the window');
+  assert.equal(readAmount(['zec'], 0), null);
+  assert.deepEqual(readAmount(['0.5', 'ZEC'], 0), { kind: 'zec', zats: 50_000_000n, used: 2 });
 });
 
 test('prompt injection: free text never changes amount or recipient', () => {
