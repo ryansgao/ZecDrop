@@ -20,7 +20,7 @@ import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from '../js/util.js';
 import { FROM_CHECKED, FROM_UNCHECKED, amountBeforeOpenLine, unitOf, watchTitleText } from '../js/util.js'; // design-z2
 import { BAD_LINK_TEXT, engineErrorDetail, replaceCardQuestion, SENDER_CHECK_FAILED_TEXT, staleCardText } from '../js/util.js'; // H1 fixes
-import { redeemNoteText } from '../js/util.js'; // design Z2 gaps
+import { keptRowLines, noBreakName, redeemNoteText } from '../js/util.js'; // design Z2 gaps
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
   assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
@@ -1838,4 +1838,21 @@ test('design Z2 G3: the opened card\'s Details says who a copied link lets take 
   assert.equal(redeemNoteText({ sealed: true }), "A copied link opens only for this card's X account.");
   assert.equal(redeemNoteText({ sealed: true, hasSenderCopy: true }), "A copied link opens only for this card's X account and the sender's take-back account.");
   for (const hasSenderCopy of [false, true]) assert.doesNotMatch(redeemNoteText({ sealed: true, hasSenderCopy }), /anyone/);
+});
+
+test('design Z2 G7: a kept-list row leads with the amount and the time, never a bare "Card"; an X account name never breaks', () => {
+  const t = Date.UTC(2026, 11, 12, 20, 5);
+  const tz = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    assert.deepEqual(keptRowLines({ t, n: 't', z: '5000000' }), { title: '0.05 testnet ZEC', sub: 'Kept 12 Dec 2026, 12:05' });
+    assert.deepEqual(keptRowLines({ t, n: 't', z: '5000000', local: true }), { title: '0.05 testnet ZEC', sub: 'Kept 12 Dec 2026, 12:05 · this browser only' });
+    assert.deepEqual(keptRowLines({ t, n: 't' }), { title: 'Kept 12 Dec 2026, 12:05', sub: 'Amount shows when you open it' });
+    assert.deepEqual(keptRowLines({ n: 'r', local: true }), { title: 'Kept earlier · regtest', sub: 'Amount shows when you open it · this browser only' });
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
+  assert.equal(noBreakName('Kept with X account #1234. Only that account'), 'Kept with X\u00a0account\u00a0#1234. Only that account');
+  assert.equal(noBreakName('@bob'), '@bob');
 });

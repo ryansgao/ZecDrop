@@ -1441,6 +1441,22 @@ export function keptAmountText({ z, n }) {
   return `${zatsToZec(BigInt(z))} ${unitOf(n)}`;
 }
 
+/**
+ * A kept-cards row's two lines (design Z2 G7): the amount and then when it was kept, or, when this browser does not know
+ * the amount, when it was kept and then where the amount shows. Never a bare "Card". { title, sub }.
+ */
+export function keptRowLines({ t, n, z, local = false }) {
+  const amount = keptAmountText({ z, n });
+  const when = keptRowText({ t, n });
+  const only = local ? ' · this browser only' : '';
+  return amount ? { title: amount, sub: `${when}${only}` } : { title: when, sub: `Amount shows when you open it${only}` };
+}
+
+/** "X account #1234" with no-break spaces, so the name never breaks across two lines (design Z2 G7). */
+export function noBreakName(text) {
+  return String(text).replace(/X account #/g, 'X\u00a0account\u00a0#');
+}
+
 // ---- time limits (a request or step that never answers must not leave a page waiting for minutes) ----
 // One home for the pages' limits. The legitimate times they are set against are an EMULATION, not phones: the live site
 // driven by tests/testnet/make-timing-live.mjs on one machine (Chromium at 390x844, cold cache, CPU slowed 4x, the network

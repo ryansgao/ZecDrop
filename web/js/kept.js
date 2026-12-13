@@ -6,7 +6,7 @@
 import { parseSealedLink } from '/lib/seal.browser.js';
 import { $, loadConfig, postJSON, readSession, setText, show } from './common.js';
 import { markSignedIn } from './common.js'; // H1 review, own line: keeps merges small
-import { isKeptCard, keptAmountText, keptRowText, normXId, oauthErrorText, sendSignInReturn } from './util.js';
+import { isKeptCard, keptRowLines, noBreakName, normXId, oauthErrorText, sendSignInReturn } from './util.js';
 
 const KEPT_LIST = 'zecdrop-kept'; // claim.js: this browser's backup, [{ x, f, t, z? }] (z: zats moved in)
 const OPEN_KEPT = 'zecdrop-open-kept'; // claim.js takeOpenKept: open this card at once (this tab, 2 minutes)
@@ -54,7 +54,7 @@ async function refresh() {
   if (!xId) return signedOut();
   show('signin', false);
   markSignedIn(true); // the send page's check reads it (review 2)
-  setText('session-name', s.handle ? `@${s.handle}` : `X account #${xId}`);
+  setText('session-name', s.handle ? `@${s.handle}` : noBreakName(`X account #${xId}`));
   show('session', true);
   show('loading', true);
   let server = [];
@@ -98,17 +98,13 @@ function row(r) {
   const li = document.createElement('li');
   li.dataset.link = r.f;
   const p = document.createElement('p');
-  // The amount leads when this browser knows it (rows kept the same day then differ); else the row is titled "Card".
-  // The date is always the muted line under it, so every row reads the same way.
-  const amount = keptAmountText(r);
-  p.textContent = amount || 'Card';
-  const sub = [keptRowText(r), r.local ? 'this browser only' : ''].filter(Boolean).join(' · ');
-  if (sub) {
-    const l2 = document.createElement('span');
-    l2.className = 'l2';
-    l2.textContent = sub;
-    p.append(l2);
-  }
+  // The amount leads when this browser knows it (rows kept the same day then differ), else when it was kept (keptRowLines).
+  const { title, sub } = keptRowLines(r);
+  p.textContent = title;
+  const l2 = document.createElement('span');
+  l2.className = 'l2';
+  l2.textContent = sub;
+  p.append(l2);
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'pill'; // one pill per row: several rows never show several amber buttons

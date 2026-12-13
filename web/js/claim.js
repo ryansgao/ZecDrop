@@ -29,7 +29,7 @@ import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the
 import { BAD_LINK_TEXT, engineErrorDetail } from './util.js'; // H1 fixes, own line for the same reason
 import { markSignedIn, setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
 import { amountBeforeOpenLine, FROM_CHECKED, FROM_UNCHECKED, shownHandle, unitOf, watchTitleText } from './util.js'; // design Z2, own line for the same reason
-import { redeemNoteText } from './util.js'; // design Z2 gaps, own line for the same reason
+import { noBreakName, redeemNoteText } from './util.js'; // design Z2 gaps, own line for the same reason
 
 /** A plain card's sub-line once the heading carries the amount (design Z2 G6: the amount said once), or with none stated. */
 const PLAIN_SUB = 'Someone sent you ZEC by link. Choose where it goes.';
@@ -125,7 +125,7 @@ if (returned) {
     if (returned.kind === 'success') {
       readSession().then((s) => {
         if (!s) return;
-        const name = s.handle ? `@${s.handle}` : `X account #${s.x_id}`;
+        const name = s.handle ? `@${s.handle}` : noBreakName(`X account #${s.x_id}`);
         setText('bad-link', `You came back from X sign-in, but this tab lost the card. Open the card link again, then tap Open the card as ${name}.`);
       });
     }
@@ -1256,11 +1256,11 @@ function showSession(s, { offerOpen }) {
     setText('claim-error', cannotOpenText(nameFor(s.x_id)));
     show('wrong-signout', true);
   }
-  if (s && isOpened() && state.xId === s.x_id && $('opened-as').textContent === openedAsText(`X account #${s.x_id}`)) {
+  if (s && isOpened() && state.xId === s.x_id && $('opened-as').textContent === openedAsText(noBreakName(`X account #${s.x_id}`))) {
     setText('opened-as', openedAsText(nameFor(s.x_id)));
   }
   if (s) {
-    const name = s.handle ? `@${s.handle}` : `X account #${s.x_id}`;
+    const name = s.handle ? `@${s.handle}` : noBreakName(`X account #${s.x_id}`);
     setText('session-name', name);
     setText('session-open', `Open the card as ${name}`);
   }
@@ -1482,7 +1482,7 @@ function cannotOpenText(name) {
 /** "@bob" when this browser's session is X account `xId` and has a handle, else "X account #N". */
 function nameFor(xId) {
   const s = state.session;
-  return s && s.x_id === xId && s.handle ? `@${s.handle}` : `X account #${xId}`;
+  return s && s.x_id === xId && s.handle ? `@${s.handle}` : noBreakName(`X account #${xId}`);
 }
 
 function openedAsText(name) {
@@ -1748,8 +1748,8 @@ function restoreKept() {
 }
 
 function showKept(k) {
-  readSession().then((s) => setText('kept-line', keptText({ xId: k.xId, handle: s?.x_id === k.xId ? s.handle : '' })));
-  setText('kept-line', keptText({ xId: k.xId }));
+  readSession().then((s) => setText('kept-line', noBreakName(keptText({ xId: k.xId, handle: s?.x_id === k.xId ? s.handle : '' }))));
+  setText('kept-line', noBreakName(keptText({ xId: k.xId })));
   $('kept').dataset.link = `${location.origin}/c#${k.frag}`;
   show('kept', true);
 }

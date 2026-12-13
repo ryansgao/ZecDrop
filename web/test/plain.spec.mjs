@@ -884,6 +884,8 @@ test('engine errors with no written sentence, and a refusal in the node\'s own w
   });
   await openBearerCard(page, 32);
   await page.locator('#send-start').click();
+  // The send form is its own screen: the "Choose where it goes" line is gone once the choice is made (design Z2 G7).
+  await expect(page.locator('#opened-as')).toBeHidden();
   await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
   await page.locator('#send-go').click();
   const err = page.locator('#here-error');

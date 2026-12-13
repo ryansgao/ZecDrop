@@ -502,3 +502,5 @@ main.claim:has(#tx:not([hidden])) #kept > .actions { margin-top: 0; } /* ticket 
 main:has(#fund-status:is([data-state="seen"], [data-state="funded"], [data-state="claimed"])) .o-wait .wt[data-s] { display: none; }
 main.claim:has(#opened-amount:is([data-state="ready"], [data-state="pending"], [data-state="partial"])) #amount-row { display: none; }
 main.claim:has(#opened-amount:is([data-state="ready"], [data-state="pending"], [data-state="partial"])) #opened-amount { margin-top: 0; }
+/* Design Z2 G7: the send form is its own screen; "Choose where it goes" is said before the choice, not after it. */
+main.claim:has(#send-form:not([hidden])) #opened-as { display: none; }

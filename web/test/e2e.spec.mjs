@@ -3014,7 +3014,9 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await expect(claim.locator('#keep-start')).toBeVisible();
   await expect(claim.locator('#opened-fold .keep-fact')).toContainText("The sender can't take it back then.");
   await claim.locator('#keep-start').click();
-  await expect(claim.locator('#kept-line')).toHaveText(/^Kept with X account #1234\. Only that account can open it/);
+  await expect(claim.locator('#kept-line')).toHaveText(/^Kept with X\saccount\s#1234\. Only that account can open it/);
+  // The identity never breaks across lines (design Z2 G7): its spaces are no-break spaces.
+  expect(await claim.locator('#title').evaluate((e) => e.textContent)).toBe('Kept with X\u00a0account\u00a0#1234');
   await expect(claim.locator('#tx-line')).toHaveText("0.05 testnet ZEC is in the card kept with your X account. The sender can't take it back anymore.");
   await expect(claim.locator('#kept-line')).toBeHidden(); // one success line once the money is in a block (H1 fix 23)
   await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
@@ -3061,9 +3063,9 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await k.locator('#mock-go').click();
   await expect(k.locator('#session-name')).toHaveText('X account #1234');
   await expect(k.locator('#list li')).toHaveCount(1);
-  // A fresh browser knows no amount: the row is titled "Card", with the date as its muted line (design Z2 recheck 2).
-  await expect(k.locator('#list li p')).toHaveText(/^CardKept \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}$/);
-  await expect(k.locator('#list li p .l2')).toHaveText(/^Kept \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}$/);
+  // A fresh browser knows no amount: the row leads with when it was kept, never a bare "Card" (design Z2 G7).
+  await expect(k.locator('#list li p')).toHaveText(/^Kept \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}Amount shows when you open it$/);
+  await expect(k.locator('#list li p .l2')).toHaveText('Amount shows when you open it');
   await expect(k.locator('#list li')).toHaveAttribute('data-link', keepLink.split('#')[1]);
   await k.locator('#list li button').click();
   await expect(k).toHaveURL(keepLink);
