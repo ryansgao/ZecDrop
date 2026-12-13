@@ -27,6 +27,8 @@ const USD_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]?[1-9])?$/;
 const EXP_RE = /^[1-9][0-9]{0,10}$/;
 const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
 export const REQUEST_NETWORKS = Object.freeze(['t', 'r']);
+/** services/bot/src/dev-key.js: its seed is published, so real mode refuses it (bin/attestor.mjs). */
+export const DEV_BOT_REQUEST_PUBKEY = 'f777ef973cca713d8151acd04e6c082b1113c4c8307559a06c66a96efa327bdd';
 
 export const requestMessage = (fields) => concatBytes(utf8ToBytes(REQUEST_TAG), new Uint8Array(1), utf8ToBytes(fields));
 

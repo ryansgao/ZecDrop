@@ -28,7 +28,7 @@ import { loadOrCreateSigningKey } from '../src/keystore.js';
 import { DropStore } from '../src/drops.js';
 import { KeepStore, loadOrCreateKeepKey } from '../src/keeps.js';
 import { createPriceQuote } from '../src/price.js';
-import { RequestStore, parseBotPublicKey } from '../src/requests.js';
+import { DEV_BOT_REQUEST_PUBKEY, RequestStore, parseBotPublicKey } from '../src/requests.js';
 import { SessionCutoffs } from '../src/session.js';
 import { createAttestor } from '../src/server.js';
 import { createLookup } from '../src/lookup.js';
@@ -75,6 +75,8 @@ if (env.BOT_REQUEST_PUBKEY) {
   } catch (e) {
     fail(e.message);
   }
+  // The dev test key's seed is published (services/bot/src/dev-key.js): anyone could sign requests with it.
+  if (mode === 'real' && env.BOT_REQUEST_PUBKEY === DEV_BOT_REQUEST_PUBKEY) fail('BOT_REQUEST_PUBKEY is the published dev test key: run services/bot/bin/request-keygen.mjs for a real one');
 }
 const priceOn = (env.PRICE_QUOTES ?? (mode === 'real' ? '1' : '0')) === '1';
 if (!['0', '1', undefined].includes(env.PRICE_QUOTES)) fail(`PRICE_QUOTES must be 1 or 0, not "${env.PRICE_QUOTES}"`);

@@ -234,3 +234,24 @@ test('bounds: per-account marks an hour; a full store is 507', async () => {
     f.close();
   }
 });
+
+test('GET /pubkey names the pinned bot key; real mode refuses the published dev key and a malformed one', async () => {
+  const s = await start();
+  try {
+    assert.equal((await (await fetch(`${s.base}/pubkey`)).json()).bot_request_pubkey, BOT_PUB_HEX);
+  } finally {
+    s.close();
+  }
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const { DEV_BOT_REQUEST_PUBKEY } = await import('../src/requests.js');
+  const bin = fileURLToPath(new URL('../bin/attestor.mjs', import.meta.url));
+  const run = (env) => spawnSync(process.execPath, [bin], { encoding: 'utf8', timeout: 10_000, env: { PATH: process.env.PATH, ATTESTOR_MODE: 'real', ATTESTOR_KEY_PATH: '/nonexistent/k.json', ...env } });
+  const dev = run({ BOT_REQUEST_PUBKEY: DEV_BOT_REQUEST_PUBKEY });
+  assert.equal(dev.status, 2);
+  assert.match(dev.stderr, /published dev test key/);
+  const bad = run({ BOT_REQUEST_PUBKEY: 'abc' });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /64 lowercase hex/);
+  assert.equal(run({ BOT_REQUEST_PUBKEY: BOT_PUB_HEX, PRICE_QUOTES: 'yes' }).status, 2);
+});

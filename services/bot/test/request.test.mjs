@@ -314,3 +314,8 @@ test('RealXClient: the replied-to author\'s handle comes from includes.users (la
   assert.equal(posts[0].in_reply_to_username, 'Bob_1');
   assert.equal(posts[0].author_username, 'sender');
 });
+
+test('dev key: the published test key matches its pinned public key (services/dev.mjs, the web e2e tests)', async () => {
+  const { DEV_REQUEST_PUBKEY, devRequestKey } = await import('../src/dev-key.js');
+  assert.equal(publicKeyHex(devRequestKey()), DEV_REQUEST_PUBKEY);
+});

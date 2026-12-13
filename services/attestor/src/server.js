@@ -1,5 +1,6 @@
 // Attestor / sign-in checker (FORMAT-v1 section 5).
-//   GET  /pubkey                                            -> { pubkey, mode }   (hex Ed25519; key service / gate are configured with it)
+//   GET  /pubkey                                            -> { pubkey, mode[, bot_request_pubkey] }   (hex Ed25519; key service / gate
+//                                                              are configured with pubkey; bot_request_pubkey when /requests is on)
 //   GET  /health                                            -> { ok: true, mode }
 //   POST /attest { x_access_token, x_id, salt, network, app_pk } -> { identity, attestation, expiry }   MOCK MODE ONLY
 //   GET  /oauth/start?return_to=&app_pk=&network=&salts=<hex>[,<hex>]   -> 302 to X's authorize page (PKCE S256)
@@ -615,7 +616,9 @@ export function createAttestor({
         });
         return res.end();
       }
-      if (req.method === 'GET' && url.pathname === '/pubkey') return sendJson(res, 200, { pubkey, mode }, cors);
+      // bot_request_pubkey: the bot key this attestor pins for /requests (a cross-check for the /r page, which pins its
+      // own copy; the dev server passes it to the pages).
+      if (req.method === 'GET' && url.pathname === '/pubkey') return sendJson(res, 200, { pubkey, mode, ...(botPublicKey ? { bot_request_pubkey: bytesToHex(botPublicKey) } : {}) }, cors);
       if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true, mode }, cors);
       if (req.method === 'GET' && url.pathname === '/lookup') {
         if (!lookup) throw new HttpError(503, 'lookup_not_configured');
