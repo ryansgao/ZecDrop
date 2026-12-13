@@ -77,8 +77,8 @@ async function postModeSignedIn(page, to) {
   await page.locator('#sender-mock-id').fill('5678');
   await page.locator('#sender-mock-handle').fill('bob');
   await page.locator('#sender-mock-go').click();
-  await expect(page.locator('#sender-name')).toHaveText('@bob (X account #5678)');
-  await expect(page.locator('#from-info')).toContainText('the account you are signed in with');
+  await expect(page.locator('#sender-name')).toHaveText('@bob');
+  await expect(page.locator('#from-info')).toContainText("the account you're signed in with");
   await page.locator('#to').fill(to);
 }
 
@@ -218,7 +218,7 @@ test('send page: a session read that does not answer stops "Make card" where thi
   await session.free();
   await page.locator('#make').click();
   await waitMade(page, '#result');
-  await expect(page.locator('#sender-line')).toContainText('not signed in with X'); // true now: the site said so
+  await expect(page.locator('#sender-line')).toContainText("You're not signed in"); // true now: the site said so
 });
 
 test('send page: a session read that does not answer, on a browser never seen signed in, makes the card without the sender proof and offers the sign-in (review R11)', async ({ page }) => {
@@ -231,8 +231,9 @@ test('send page: a session read that does not answer, on a browser never seen si
   await page.locator('#make').click();
   await page.clock.fastForward(MAKE_REQUEST_WAIT_MS + 1_000);
   await waitMade(page, '#result');
+  await page.locator('#to-step-1').click(); // the sign-in offer is on the form (step 1)
   await expect(page.locator('#sender-signin')).toBeVisible();
-  await expect(page.locator('#sender-line')).toContainText('not signed in with X');
+  await expect(page.locator('#sender-line')).toContainText("You're not signed in");
   expect(new URLSearchParams((await page.locator('#sealed').inputValue()).split('#')[1]).get('p')).toBeNull();
   await session.free();
 });

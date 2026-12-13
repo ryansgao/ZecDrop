@@ -8,8 +8,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
-const STILL_WAITING = 'Still waiting for the key network. It can take a minute or more; keep this page open. The card stays sealed and safe while you wait.';
-const TRY_AGAIN = 'Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.';
+const STILL_WAITING = 'Still unlocking. It can take a minute. Keep this page open.';
+const TRY_AGAIN = 'Tap Try again and keep this page open.';
 
 /** Fails the test on any CSP violation, page error, or request that leaves our origin. */
 function guard(page, origin) {
@@ -28,6 +28,11 @@ function guard(page, origin) {
 /** Makes a testnet card for X id `to` with reclaim id 5678 on /s; returns its sealed link. */
 async function makeCard(page, { to = '1234', from = '5678' } = {}) {
   await page.goto(`/s#to=${to}&a=0.05&from=${from}`);
+  // The same link again on this page is the same document (no reload): its last card shows; Back reaches the form.
+  if ((await page.locator('main').getAttribute('data-step')) !== '1') {
+    await page.locator('#to-step-1').click();
+    await expect(page.locator('main')).toHaveAttribute('data-step', '1');
+  }
   await expect(page.locator('#height')).not.toHaveValue('');
   await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
   await page.locator('#from-confirm').check();
@@ -68,6 +73,9 @@ function apiCalls(page) {
 
 test.beforeEach(async ({ context, baseURL }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL });
+  // A second card made on the same send page asks before it replaces the first, whose link was not copied (H1 fix 11;
+  // tested in plain.spec.mjs): the sender says yes.
+  context.on('page', (p) => p.on('dialog', (d) => d.accept().catch(() => {})));
 });
 
 test('a slow key release: past 15 s the page says it is still working (keep the page open), then the card opens', async ({ page, baseURL }) => {
@@ -104,7 +112,7 @@ test('the connection drops while waiting: said in plain words, the key step fail
   await claim.goto(sealed);
   await signIn(claim, '1234');
   await expect(claim.locator('#claim-error')).toHaveText(
-    `Could not open the card: The connection to this site dropped or could not be made. The card stays sealed and safe. ${TRY_AGAIN}`,
+    `Couldn't open the card: The connection dropped. The card stays sealed and safe. ${TRY_AGAIN}`,
     { timeout: 30_000 },
   );
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
@@ -116,7 +124,7 @@ test('the connection drops while waiting: said in plain words, the key step fail
   plan = 'timeout';
   await claim.locator('#retry-key').click();
   await expect(claim.locator('#claim-error')).toHaveText(
-    `Could not open the card: The key network is taking longer than usual to answer. The card stays sealed and safe. ${TRY_AGAIN}`,
+    `Couldn't open the card: The key network is slow. The card stays sealed and safe. ${TRY_AGAIN}`,
   );
   await expect(claim.locator('#retry-key')).toBeVisible();
   plan = 'pass';
@@ -168,7 +176,7 @@ test('returning visitor: a key release that times out keeps the sign-in; Try aga
   await expect.poll(() => bodies.length).toBe(1);
   await expect(again.locator('#session-open')).toBeDisabled(); // pending: no second tap
   release();
-  await expect(again.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 30_000 });
+  await expect(again.locator('#claim-error')).toContainText('The key network is slow.', { timeout: 30_000 });
   await expect(again.locator('#ostep-key')).toHaveAttribute('data-state', 'failed');
   await expect(again.locator('#retry-key')).toBeVisible();
   await expect(again.locator('#session-open')).toBeVisible();
@@ -222,7 +230,7 @@ test('returning visitor: signed out in another tab after a timeout, Try again se
   const end = await claim.evaluate(() => fetch('/api/attestor/session/end', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status));
   expect(end).toBe(200);
   await again.locator('#retry-key').click();
-  await expect(again.locator('#claim-error')).toHaveText('Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
+  await expect(again.locator('#claim-error')).toHaveText('Your sign-in has ended. Sign in with X again.');
   await expect(again.locator('#retry-key')).toBeHidden();
   await expect(again.locator('#signin-btn')).toBeVisible();
   await expect(again.locator('#opened')).not.toHaveAttribute('data-ready', '1');
@@ -260,7 +268,7 @@ test('returning visitor: another account signs in elsewhere after a timeout; loo
   const before = bodies.length;
   await again.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(again.locator('#retry-key')).toBeHidden();
-  await expect(again.locator('#claim-error')).toHaveText('This browser is now signed in as another X account, so the earlier request was not sent. The card stays sealed and safe. Start again from the button above.');
+  await expect(again.locator('#claim-error')).toHaveText('This browser is now signed in as another account, so nothing was sent. Open the card again.');
   await expect(again.locator('#session-open')).toHaveText('Open the card as X account #9999');
   await expect(again.locator('#opened')).not.toHaveAttribute('data-ready', '1');
   expect(bodies).toHaveLength(before);
@@ -289,7 +297,7 @@ for (const status of [429, 403]) {
       : route.continue()));
     await again.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await again.locator('#retry-key').click();
-    await expect(again.locator('#claim-error')).toHaveText('Could not check your sign-in just now, so nothing was sent. The card stays sealed and safe. Tap Try again in a moment.');
+    await expect(again.locator('#claim-error')).toHaveText("Couldn't check your sign-in, so nothing was sent. Tap Try again.");
     await expect(again.locator('#retry-key')).toBeVisible();
     await expect(again.locator('#signin-btn')).toBeHidden();
     expect(bodies).toHaveLength(1);
@@ -352,13 +360,13 @@ test('X sign-in return: a timed-out key release offers Try again, which re-sends
   let plan = 'timeout';
   const bodies = await claimRoute(claim, () => plan);
   await claim.goto(`/c#${ret}`);
-  await expect(claim.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toContainText('The key network is slow.', { timeout: 30_000 });
   await expect(claim.locator('#claim-error')).toContainText(TRY_AGAIN);
   expect(new URL(claim.url()).hash).toBe(`#${frag}`); // the attestations are still gone from the address bar
   plan = 'pass';
   await claim.locator('#retry-key').click();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
-  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234.');
+  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234. Choose where it goes.');
   expect(bodies).toEqual([bodies[0], bodies[0]]);
   expect(problems).toEqual([]);
 });
@@ -391,7 +399,7 @@ test("sender's reclaim copy: a timeout on the first (recipient) key release says
   const bodies = await claimRoute(claim, () => plan);
   await claim.goto(sealed);
   await signIn(claim, '5678');
-  await expect(claim.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 30_000 });
+  await expect(claim.locator('#claim-error')).toContainText('The key network is slow.', { timeout: 30_000 });
   await expect(claim.locator('#claim-error')).not.toContainText("can't open");
   plan = 'pass';
   await claim.locator('#retry-key').click();
@@ -418,12 +426,12 @@ test('the amount read never holds up the card: with the chain read hanging, the 
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect.poll(() => chain.length).toBeGreaterThan(0); // the scan started, after the card key was known
-  await expect(claim.locator('#amount-note')).toHaveText(/^the link says 0\.05 ZEC; (checking|Connecting to) the Zcash network…$/);
+  await expect(claim.locator('#opened-amount')).toHaveText(/^(Checking the Zcash network…|Connecting…)$/);
   await claim.locator('#copy-gift').click();
   expect(await claim.evaluate(() => navigator.clipboard.readText())).toMatch(/^https:\/\/gift\.zodl\.com\/#/);
   await expect(claim.locator('#ostep-open')).toHaveAttribute('data-state', 'done');
   for (const r of chain) await r.abort('failed').catch(() => {});
-  await expect(claim.locator('#amount-note')).toContainText('could not read the Zcash network just now');
+  await expect(claim.locator('#opened-amount')).toContainText('could not read the Zcash network just now');
   expect(problems).toEqual([]);
 });
 
@@ -450,7 +458,7 @@ test('the claim engine loads while the key is released, so the amount read does 
   await expect(claim.locator('#opened')).toBeHidden();
   release();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
-  await expect(claim.locator('#amount-note')).toContainText('could not read the Zcash network just now');
+  await expect(claim.locator('#opened-amount')).toContainText('could not read the Zcash network just now');
   expect(engineWasm).toEqual([1]); // one engine, loaded once: the scan after opening reused it
   expect(problems).toEqual([]);
 });
@@ -498,7 +506,7 @@ test.describe('slow key network (dev stack with DEV_MPC_DELAY_MS)', () => {
     await claim.clock.fastForward(16_000);
     await expect(claim.locator('#progress')).toHaveText(STILL_WAITING);
     // The relayer stops waiting at 4 s with near_timeout; the MPC's answer lands at 6 s.
-    await expect(claim.locator('#claim-error')).toContainText('taking longer than usual', { timeout: 15_000 });
+    await expect(claim.locator('#claim-error')).toContainText('The key network is slow.', { timeout: 15_000 });
     await expect(claim.locator('#progress')).toBeHidden();
     await claim.locator('#retry-key').click();
     await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 15_000 });

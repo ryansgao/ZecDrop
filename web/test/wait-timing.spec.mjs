@@ -55,12 +55,12 @@ for (let run = 0; run < RUNS; run++) {
     await claim.locator('#mock-id').fill('1234');
     await claim.evaluate(() => {
       window.__t = {};
-      const amount = document.getElementById('amount-note');
+      const amount = document.getElementById('opened-amount');
       const before = amount.textContent;
       new MutationObserver(() => {
         if (document.getElementById('opened').dataset.ready === '1') window.__t.open ??= Date.now();
         const a = amount.textContent;
-        if (/could not read|on the Zcash network|is empty/.test(a) && a !== before) window.__t.amount ??= Date.now();
+        if (/could not read|on the Zcash network|has left/i.test(a) && a !== before) window.__t.amount ??= Date.now();
       }).observe(document.body, { subtree: true, attributes: true, childList: true, characterData: true });
       document.getElementById('mock-go').addEventListener('click', () => (window.__t.tap = Date.now()), { capture: true });
     });
@@ -79,7 +79,7 @@ for (let run = 0; run < RUNS; run++) {
       amount_row: ms('amount'),
       open_to_chain_request: t.chain && t.open ? t.chain - t.open : null,
       open_to_amount_row: t.amount && t.open ? t.amount - t.open : null,
-      amount_text: await claim.locator('#amount-note').textContent(),
+      amount_text: await claim.locator('#opened-amount').textContent(),
     }));
   });
 }
