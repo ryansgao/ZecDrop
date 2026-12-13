@@ -1,4 +1,4 @@
-# Status (2026-12-12; deployed: API `c8b44c7`, pages `026cba8`)
+# Status (2026-12-12; deployed: API `c8b44c7`, pages `772f2b8`)
 
 Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
 
@@ -16,7 +16,11 @@ stylesheet, the preview tags and the refresh to `/c#`. The design choices themse
 00:20Z (BACKLOG H1-F2): money landing on the card on the page during a replace asks again, and a mode switch stops a
 running make; release gate and post-deploy check ok, live JS equal to the commit. Fourth pages release `026cba8` at
 00:35Z (BACKLOG H1-F3): on a testnet card, error, share and copy texts name a step that works there instead of Zodl;
-mainnet wording unchanged; release gate and post-deploy check ok, live JS and claim page equal to the commit.
+mainnet wording unchanged; release gate and post-deploy check ok, live JS and claim page equal to the commit. Fifth pages release `772f2b8` at
+01:05Z (after review of H1-F3): the claim page's note that money in the old Orchard pool stays on the card is now
+shown (it was set, then overwritten), also on Pass it on's first screen; on testnet the send page's backup button reads
+'Copy unsealed backup' and the no-Orchard address refusal names a testnet wallet; release gate and post-deploy check ok,
+live JS equal to the commit.
 
 **Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: main `6627c0b` on the API host
 (rebuilt, Envoy front recreated 2026-12-12 12:47Z) and the pages (Worker `76d5803c`). It carries the G2 security review's
