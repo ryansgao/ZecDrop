@@ -879,6 +879,16 @@ test('money in the old Orchard pool beside the rest: the lines shown before and 
     `when you tap Move the money into the new card. ${ORCHARD_STAYS}`);
 });
 
+test('a claimed card that still holds money in the old Orchard pool says so, never "nothing is left" (testnet card)', async ({ page }) => {
+  await claimConfig(page);
+  await stubEngine(page, { scan: [{ result: summary({ balanceZats: 0, spendableZats: 0, spentZats: 25_010_000, lastSpentHeight: TIP - 20,
+    unsupportedOrchardZats: 5_010_000, sweepZats: 0 }) }] });
+  await openBearerCard(page, 47);
+  await expect(page.locator('#opened-amount')).toHaveText('already claimed: only 0.0501 ZEC in the old Orchard pool is left on this card');
+  await expect(page.locator('#amount-warn')).toContainText('the money was moved out of it, except 0.0501 ZEC in the old Orchard pool, which stays on ' +
+    'the card: this page cannot move it, and no wallet opens testnet cards yet.');
+});
+
 test('Pass it on and Send to my address are never open together; the move button sits under the save tick; the new link wraps at 16 px (items 7, 8, 24)', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await claimConfig(page);

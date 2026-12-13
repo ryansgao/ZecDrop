@@ -646,6 +646,16 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   assert.deepEqual(serverBehind({ birthday: 990, tip: 1000 }, NOW), null); // unknown: not behind
   // A claimed card is claimed even on a slow server (the spend is in a block it has).
   assert.equal(cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 5, lastSpentHeight: 90, tip: 100, tipTime: 1 }, NOW).state, 'claimed');
+  // Claimed, but money in the old Orchard pool (not in the balance) is still on the card: said, never "nothing is left".
+  for (const network of ['testnet', 'regtest']) {
+    const orchardLeft = cardChainState({ ...claimedArgs, network, unsupportedOrchardZats: 5_010_000 }, NOW);
+    assert.equal(orchardLeft.state, 'claimed', network);
+    assert.equal(orchardLeft.text, 'already claimed: only 0.0501 ZEC in the old Orchard pool is left on this card', network);
+    assert.match(orchardLeft.warn, /^The link says 0\.05 ZEC, but this card was already claimed about 5 minutes ago: the money was moved out of it, except 0\.0501 ZEC in the old Orchard pool, which stays on the card: this page cannot move it, and no wallet opens testnet cards yet\. If you claimed it yourself/, network);
+    assert.equal(sweepRefusalText({ ...claimedArgs, network, unsupportedOrchardZats: 5_010_000 }, NOW), orchardLeft.warn, network);
+  }
+  const orchardLeftMain = cardChainState({ ...claimedArgs, network: 'mainnet', unsupportedOrchardZats: 5_010_000 }, NOW);
+  assert.match(orchardLeftMain.warn, /the money was moved out of it, except 0\.0501 ZEC in the old Orchard pool, which stays on the card: this page cannot move it, but Zodl can\. If you claimed/);
   // amountOnChainText is the same text
   assert.deepEqual(amountOnChainText({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 5_010_000, lastSpentHeight: 988, tip: 1000 }, NOW),
     { text: claimed.text, warn: claimed.warn });

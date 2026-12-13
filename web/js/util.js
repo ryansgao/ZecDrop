@@ -360,17 +360,24 @@ export function serverBehind({ birthday, tip, tipTime } = {}, nowMs = Date.now()
  */
 export function cardChainState({
   stated, balanceZats, spendableZats, blocksToWait = 0, spentZats = 0, lastSpentHeight = null, tip, tipTime = null,
-  birthday, minConfirmations = 10, keepable = false, network = null,
+  birthday, minConfirmations = 10, keepable = false, network = null, unsupportedOrchardZats = 0,
 } = {}, nowMs = Date.now()) {
   const bal = BigInt(balanceZats ?? 0);
   const spendable = BigInt(spendableZats ?? 0);
   if (bal === 0n) {
     if (BigInt(spentZats ?? 0) > 0n) {
       const ago = Number.isFinite(lastSpentHeight) && Number.isFinite(tip) ? agoText(tip - lastSpentHeight) : '';
+      // The balance leaves out money in the old Orchard pool, which a sweep here never moves: it may still be on the card.
+      const orchard = BigInt(unsupportedOrchardZats ?? 0);
+      const z = zatsToZec(orchard);
       return {
         state: 'claimed',
-        text: 'already claimed: nothing is left on this card',
-        warn: `${stated ? `The link says ${stated} ZEC, but this` : 'This'} card was already claimed${ago}: the money was moved out of it. ` +
+        text: orchard > 0n ? `already claimed: only ${z} ZEC in the old Orchard pool is left on this card` : 'already claimed: nothing is left on this card',
+        warn: `${stated ? `The link says ${stated} ZEC, but this` : 'This'} card was already claimed${ago}: the money was moved out of it` +
+          (orchard > 0n
+            ? `, except ${z} ZEC in the old Orchard pool, which stays on the card: this page cannot move it, ` +
+              `${zodlOpens(network) ? 'but Zodl can' : 'and no wallet opens testnet cards yet'}. `
+            : '. ') +
           'If you claimed it yourself (here or in a wallet), the money is in your wallet, or in the new card link you were shown then' +
           `${keepable ? ', or under Your kept cards if you kept it with your X account' : ''}. ` +
           'If not, the sender may have taken it back, or someone else had the link: ask the sender.',
