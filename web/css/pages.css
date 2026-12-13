@@ -34,7 +34,7 @@ header.top a.brand, header.top > a:first-child { font-size: 15px; font-weight: 7
 .banner.dev code { font-size: 12px; }
 
 /* ---- headline ---- */
-h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; text-wrap: balance; }
 @media (max-width: 480px) { h1 { font-size: 30px; } }
 .sub { font-size: 17px; line-height: 1.45; color: var(--muted); margin-top: 8px; }
 h1 + .ticket, .sub + .ticket, .sub + .inapp, .sub + .alert, h1 + .alert { margin-top: 24px; }
@@ -88,7 +88,7 @@ input, select, textarea { font: inherit; font-size: 16px; color: inherit; }
 .amount-in:focus-within { border-bottom: 2px solid var(--accent-strong); }
 .amount-in input { flex: 1; min-width: 0; border: 0 !important; padding: 4px 0 !important; font-size: 40px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 @media (min-width: 481px) { .amount-in input { font-size: 48px; } }
-.amount-in input::placeholder { color: var(--line); }
+.amount-in input::placeholder { color: var(--muted); opacity: 0.45; }
 .amount-in .unit { font-size: 17px; font-weight: 700; color: var(--muted); white-space: nowrap; }
 ::placeholder { color: var(--muted); opacity: 0.7; }
 /* 16 px: iOS Safari zooms into any focused field under 16 px and does not zoom back. */
@@ -177,10 +177,23 @@ main:has(#fund-status[data-state="funded"]) .fundwait .dot::after { content: "";
 main:has(#fund-status[data-state="short"]) .fundwait .dot, main:has(#fund-status[data-state="stopped"]) .fundwait .dot { animation: none; background: var(--err); border-color: var(--err); }
 main:has(#fund-status[data-state="claimed"]) .fundwait .dot, main:has(#fund-status[data-state="off"]) .fundwait .dot { animation: none; border-color: var(--muted); }
 .mirror .wline { display: none; }
+/* The share step's waiting row: the title and one short line, per #fund-status[data-state] (static spans, no JS). */
+.mirror .wl { display: none; font-size: 14px; color: var(--muted); margin-top: 2px; }
+.mirror .wl[data-s="waiting"] { display: block; }
+main:has(#fund-status[data-state=""]) .mirror .wl, main:has(#fund-status[data-state="seen"]) .mirror .wl, main:has(#fund-status[data-state="funded"]) .mirror .wl, main:has(#fund-status[data-state="short"]) .mirror .wl, main:has(#fund-status[data-state="claimed"]) .mirror .wl, main:has(#fund-status[data-state="off"]) .mirror .wl, main:has(#fund-status[data-state="stopped"]) .mirror .wl { display: none; }
+main:has(#fund-status[data-state=""]) .mirror .wl[data-s=""], main:has(#fund-status[data-state="seen"]) .mirror .wl[data-s="seen"], main:has(#fund-status[data-state="funded"]) .mirror .wl[data-s="funded"], main:has(#fund-status[data-state="short"]) .mirror .wl[data-s="short"], main:has(#fund-status[data-state="claimed"]) .mirror .wl[data-s="claimed"], main:has(#fund-status[data-state="off"]) .mirror .wl[data-s="off"], main:has(#fund-status[data-state="stopped"]) .mirror .wl[data-s="stopped"] { display: block; }
+/* Step 1, X mode: the From-you half in the same rhythm as the rest of the ticket. */
+.ticket > .x-only { display: flex; flex-direction: column; gap: 12px; }
+.ticket > .x-only > * { margin: 0; }
+.ticket > .x-only > .ticket-split { margin: 8px 12px !important; }
+.ticket > .x-only:has(#sender-session:not([hidden])) #from-you { display: none; }
+.ticket > .x-only:has(#from-info:not([hidden])) #from-help { display: none; }
+.ticket > .x-only > .field > label { margin-bottom: 0; }
+#backup-block > * + * { margin-top: 8px; }
+#bearer-actions > #share-link.secondary { order: 1; }
 
 /* ---- boxes ---- */
 .error { border: 1px solid color-mix(in srgb, var(--err) 50%, transparent); border-radius: 12px; padding: 12px 14px; background: var(--surface); font-size: 15px; color: var(--ink); margin-top: 16px; }
-.error::first-line { color: var(--err); font-weight: 600; }
 .error > p, .error > details { margin: 0; }
 .error > details { margin-top: 8px; }
 .error > details > summary { font-size: 14px; }
@@ -188,8 +201,12 @@ main:has(#fund-status[data-state="claimed"]) .fundwait .dot, main:has(#fund-stat
 .alert.note { background: var(--accent-soft); border-radius: 12px; padding: 12px 14px; font-size: 15px; color: var(--ink); }
 .alert.note.loss { background: var(--surface); border: 1px solid color-mix(in srgb, var(--err) 50%, transparent); }
 .inapp { background: var(--chip); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
-.inapp p { display: inline; }
-.inapp .textlink { font-size: 14px; margin-left: 4px; }
+.inapp p { display: block; }
+.inapp .textlink { display: inline-block; font-size: 14px; margin-top: 6px; }
+#copy-page-note { display: block; margin-top: 6px; }
+/* A plain card's strip sits in its ticket as one more line (design Z2 recheck: not a fourth block). */
+#opened-ticket > .inapp { background: none; padding: 0; border-radius: 0; color: var(--muted); }
+main.claim:has(#inapp:not([hidden])) #bearer-note { display: none; }
 .ok { color: var(--ok); font-weight: 700; }
 .small { font-size: 14px; color: var(--muted); }
 .warn-text { color: var(--err); }
@@ -227,9 +244,10 @@ svg.qr { display: block; width: 100%; height: auto; }
 .display .unit { font-size: 17px; color: var(--muted); margin-left: 6px; }
 .wrap-any { word-break: break-all; }
 code.wrap { display: block; word-break: break-all; font-size: 13px; margin-top: 4px; color: var(--ink); }
-.mock-box { border: 1px dashed var(--line); border-radius: 12px; padding: 12px; }
-.mock-box > * + * { margin-top: 10px; }
-.mock-box input { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 6px 0; }
+.mock-box { border: 1px dashed var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.mock-box input { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 6px 0; outline: none; }
+.mock-box input:focus { border-bottom: 2px solid var(--accent-strong); padding-bottom: 5px; }
+.mock-box .label + input { margin-top: -6px; }
 
 /* ---- send page (/s): one step at a time, chosen by main[data-step] ---- */
 main.send .prog .sl[data-s="1"] { display: inline; }
@@ -280,7 +298,8 @@ main:has(#x-fields[hidden]) .x-only { display: none; }
 /* ---- claim page (/c) ---- */
 main.claim .steps-row { display: none; }
 main.claim:has(#card:not([hidden])) .steps-row, main.claim:has(#opened:not([hidden])) .steps-row { display: flex; }
-main.claim[data-kind="plain"] .steps-row { display: none !important; }
+main.claim[data-kind="plain"] .steps-row .prog { display: none; }
+main.claim[data-kind="plain"]:not(:has(#here-back.on)) .steps-row { display: none !important; }
 main.claim .dashes > i:nth-child(1) { background: var(--accent); }
 main.claim .sl[data-s="1"] { display: inline; }
 main.claim:has(#opened:not([hidden])) .sl[data-s="1"] { display: none; }
@@ -298,16 +317,41 @@ main.claim:has(#opened-amount[data-state="unfunded"]) #amount-recheck {
   width: 100%; min-height: 52px; border-radius: 12px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-size: 17px;
 }
 main.claim:has(#opened-amount[data-state="unfunded"]) #recheck-row > span { display: none; }
-main.claim:has(#send-form:not([hidden])) #keep-start.primary { background: var(--surface); border-color: var(--line); color: var(--ink); }
-main.claim:has(#send-form:not([hidden])) #send-start.primary { background: var(--surface); border-color: var(--line); color: var(--ink); }
 #here-actions { display: flex; flex-direction: column; gap: 12px; }
 #here-actions > #keep-why { margin-top: -4px; }
-#send-form { display: flex; flex-direction: column; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+/* One amber button: Keep when it is offered, else Send. The other ways are text links (zec2url). */
+#here-actions > #send-start, #here-actions > #pass-start {
+  width: auto; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--ink); align-self: flex-start;
+  font-size: 15px; text-decoration: underline; text-decoration-color: var(--line); text-decoration-thickness: 2px; text-underline-offset: 4px;
+}
+#here-actions > #send-start:hover, #here-actions > #pass-start:hover { text-decoration-color: var(--ink); }
+#here-actions > #keep-why + #send-start { margin-top: 8px; }
+#here-actions > #send-start + #pass-start, #here-actions > #send-form + #pass-start { margin-top: 4px; }
+#here-actions:not(:has(#keep-start:not([hidden]))) > #send-start {
+  width: 100%; min-height: 52px; padding: 0 16px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent); color: var(--accent-ink);
+  align-self: stretch; font-size: 17px; text-decoration: none;
+}
+/* The send form is the screen's one task: the other choices step aside (‹ Back brings them back). */
+#send-form { display: flex; flex-direction: column; gap: 12px; }
+main.claim:has(#send-form:not([hidden])) :is(#keep-start, #keep-why, #send-start, #gift-links, #here-actions > #pass-start) { display: none; }
+/* Pass it on, once its new card is shown: its own screen. Before the move the old card's ticket (and its progress list)
+   is not shown; while the move runs, only its progress. */
+#pass-sub { display: none; margin-top: 8px; }
+main.claim:has(#new-card:not([hidden])) #pass-sub { display: block; }
+main.claim:has(#new-card:not([hidden])) :is(#gift-links, .keep-fact, #bearer-note, #claimed-kept) { display: none; }
+/* The other choices come back only with an error to recover from (an expired or dropped move), where Back is not offered. */
+main.claim:has(#new-card:not([hidden])):not(:has(#here-error:not([hidden]))) #here-actions { display: none; }
+main.claim:has(#new-card:not([hidden])):not(:has(#step-prove:is([data-state="active"], [data-state="done"], [data-state="failed"]))) #opened-ticket { display: none; }
+main.claim:has(#new-card:not([hidden])) #opened-ticket > :not(#steps):not(#here-progress):not(#here-balance) { display: none; }
+main.claim:has(#new-card:not([hidden])):has(#step-prove:is([data-state="active"], [data-state="done"], [data-state="failed"])) #pass-sub,
+main.claim:has(#tx:not([hidden])) #pass-sub { display: none; }
+main.claim:has(#new-card:not([hidden])) #new-card { margin-top: 24px; }
+main.claim:has(#step-confirm[data-state="done"]) #new-holds { display: none; }
+#gift-links:not(:has(> :not([hidden]))) { display: none; }
 #send-form details { margin-top: 0; }
 #new-card .row + .row { margin-top: 16px; }
 #new-saved-row { margin-top: 8px; }
 #claim-error.as-sub { border: 0; background: none; padding: 0; margin-top: 8px; font-size: 17px; color: var(--muted); }
-#claim-error.as-sub::first-line { color: var(--muted); font-weight: 400; }
 #claim-error.as-sub > p:first-child { color: var(--muted); font-weight: 400; }
 #card:has(#claim-error[hidden]) #wrong-signout, #card:has(#claim-error[hidden]) #wrong-v2 { display: none; }
 /* "Open the card as …" belongs to the session line: signed out, it goes with it. */
@@ -348,22 +392,30 @@ main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #session { displ
 }
 #claim-error:not(.as-sub) { order: 5; }
 #card { display: flex; flex-direction: column; }
+#card:has(#session:not([hidden])) .who-signin, main.claim:has(#open-steps:not([hidden])) .who-signin { display: none; }
+#card:has(#inapp:not([hidden])) #signin-note { display: none; }
+#session > button { white-space: nowrap; flex: none; }
+#card > #wrong-v2 { order: 0; }
+#card:has(#claim-error.as-sub:not([hidden])) #open-steps { display: none; }
 /* Once the card is open, the opened screen replaces the sealed one. */
 main.claim:has(#opened:not([hidden])) #card { display: none; }
 #card > .actions { order: 4; }
 #card > details.fold { order: 6; }
 #card > #claim-error.as-sub { order: 0; }
+#card > #claim-error.as-sub + #wrong-v2 { margin-top: 4px; }
 #card > #who, #card > #inapp { order: 0; }
 #card > #card-ticket { order: 3; }
 .actions-in { display: flex; flex-direction: column; gap: 12px; }
 /* The opened ticket */
 #opened { display: flex; flex-direction: column; }
 #opened > #here-off { margin-top: 24px; }
-#opened .amount-label, #empty-wait { display: none; }
-main.claim:has(#opened-amount[data-state="unfunded"]) .amount-label, main.claim:has(#opened-amount[data-state="unfunded"]) #empty-wait { display: flex; }
-main.claim:has(#opened-amount[data-state="unfunded"]) #opened-big { display: none; }
-main.claim:has(#opened-amount[data-state="unfunded"]) #opened-amount { font-size: 16px; font-weight: 700; color: var(--ink); margin-top: 4px; }
-main.claim:has(#opened-amount[data-state="unfunded"]) #moves-all, main.claim:has(#opened-amount[data-state="unfunded"]) #race-note { display: none; }
+#empty-wait { display: none; }
+#opened-big { font-size: 16px; font-weight: 700; }
+/* The empty card: the ticket is the waiting row and Check again; nothing to claim until the money arrives, so the
+   claim choices wait too (the heading already says it is empty). */
+main.claim:has(#opened-amount[data-state="unfunded"]) #empty-wait { display: flex; margin-top: 0; }
+main.claim:has(#opened-amount[data-state="unfunded"]) :is(#amount-row, #opened-amount, #opened-ticket > .ticket-split, #moves-all, #race-note) { display: none; }
+main.claim:has(#opened-amount[data-state="unfunded"]) :is(#here-actions, #gift-links) { display: none; }
 .wt-static { display: block; font-size: 17px; font-weight: 700; }
 #opened-ticket:has(#race-note:not([hidden])) #moves-all { display: none; }
 #opened-ticket .display { margin-top: 0; }
@@ -377,11 +429,7 @@ main.claim:has(#new-card:not([hidden])) #opened-as { display: none; }
 #here > #here-actions { margin-top: 24px; }
 #gift-links { margin-top: 16px; gap: 4px; }
 #bearer-note, #claimed-kept { margin-top: 16px; }
-#here-actions:not(:has(#keep-start:not([hidden]))) #send-start {
-  background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
-}
-main.claim:has(#send-form:not([hidden])) #send-start { background: var(--surface) !important; border-color: var(--line) !important; color: var(--ink) !important; }
-#new-saved-row + #pass-start, #new-saved-row + #pass-start:disabled { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); margin-top: 12px; }
+#new-saved-row + #pass-start, #new-saved-row + #pass-start:disabled { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); margin-top: 16px; }
 #new-card { margin-top: 24px; }
 #new-saved-row { margin-top: 16px; }
 #share-new { margin-top: 12px; }
@@ -403,3 +451,10 @@ main:has(#keep-start[hidden]) .keep-fact { display: none; }
 #here-error { margin-top: 16px; }
 #opened-fold { order: 10; }
 main.claim:has(#tx:not([hidden])) #gift-links { display: none; }
+
+/* kept page: one Details per screen */
+main.kept:has(#signin:not([hidden])) #local-fold { display: none; }
+/* While the card opens, the dev sign-in box it came from goes with the button (dev only). */
+main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #mock-signin { display: none; }
+/* The pay step's copy pills share one width, so the column's right edge is straight. */
+.ticket.pay .row > .pill { min-width: 128px; }
