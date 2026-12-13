@@ -397,12 +397,15 @@ export function cardChainState({
     }
     const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
     const shows = isTestNetwork(network)
-      ? `Test-network payments can take 10 minutes or more, and it can be moved about ${confirmMin} minutes after it shows up.`
-      : `A payment shows up about a minute after it's sent, and can be moved about ${confirmMin} minutes later.`;
+      ? 'Test-network payments can take 10 minutes or more.'
+      : "A payment shows up about a minute after it's sent.";
+    // One sentence above the card (the heading already says it is empty); the timing of the claim goes in the waiting
+    // row inside the card (`waitLine`, design Z2).
     return {
       state: 'unfunded',
       text: 'Not there yet',
-      warn: `${stated ? `The link says ${stated} ${unit}, but nothing` : 'Nothing'} has arrived yet. ${shows} Tap Check again then.`,
+      warn: `${stated ? `The link says ${stated} ${unit}.` : 'Nothing has arrived yet.'} ${shows}`,
+      waitLine: `It can be claimed about ${confirmMin} minutes after it shows up. Tap Check again then; if it stays empty, ask the sender.`,
     };
   }
   const wait = blocksToWait > 0 ? `in ${blocksWaitText(blocksToWait)}` : 'in a few minutes';
@@ -437,7 +440,7 @@ export function sweepRefusalText(sum, nowMs = Date.now(), { sealed = false } = {
   // is free, while each reopen of the link counts against the card's few opens an hour (relayer per-identity limit).
   const stay = sealed ? ` ${SEALED_STAY}` : '';
   if (st.state === 'behind') return `${st.text} ${st.warn}${stay}`;
-  if (st.state === 'unfunded') return `${st.warn}${stay}`;
+  if (st.state === 'unfunded') return `Nothing has arrived on this card yet, so nothing moved. Tap Check again in a few minutes.${stay}`;
   const wait = sum.blocksToWait > 0 ? `in ${blocksWaitText(sum.blocksToWait)}` : 'in a few minutes';
   if (st.state === 'pending') return `Not confirmed yet, so nothing moved. Try again ${wait}.${stay}`;
   if (st.state === 'partial') {
@@ -686,7 +689,7 @@ export function sentText({ kind, zec, confirmed = false, maybe = false, network 
 /** The title over the confirmations line (watchLineText): what the watch is waiting for, or that it is done. */
 export function watchTitleText({ confirmations = 0, failures = 0, wanted = 10 }) {
   if (!confirmations) return failures >= 3 ? 'Checking' : 'Waiting for the first block';
-  return confirmations >= wanted ? 'Done' : `${confirmations} of ${wanted} confirmations`;
+  return confirmations >= wanted ? 'Confirmed' : `${confirmations} of ${wanted} confirmations`;
 }
 
 /**
@@ -707,7 +710,7 @@ export function watchLineText({ confirmations = 0, height = null, kind, failures
   }
   const keep = kind === 'keep';
   if (confirmations >= wanted) {
-    return `In block ${height}.${pass ? ' Done. The new card can be claimed now.' : keep ? ' Done. You can send it on now.' : ''}`;
+    return `In block ${height}.${pass ? ' The new card can be claimed now.' : keep ? ' You can send it on now.' : ''}`;
   }
   return `In block ${height}.` + (down ? " Can't reach the Zcash server to count more; still trying." : '');
 }

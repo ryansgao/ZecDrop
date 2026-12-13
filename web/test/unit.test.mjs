@@ -639,7 +639,9 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   const unfunded = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: FRESH, minConfirmations: 10, network: 'm' }, NOW);
   assert.equal(unfunded.state, 'unfunded');
   assert.equal(unfunded.text, 'Not there yet');
-  assert.equal(unfunded.warn, "The link says 0.05 ZEC, but nothing has arrived yet. A payment shows up about a minute after it's sent, and can be moved about 5 minutes later. Tap Check again then.");
+  // Design Z2: one sentence above the card; when it can be claimed and the next step are the waiting row's line.
+  assert.equal(unfunded.warn, "The link says 0.05 ZEC. A payment shows up about a minute after it's sent.");
+  assert.equal(unfunded.waitLine, 'It can be claimed about 5 minutes after it shows up. Tap Check again then; if it stays empty, ask the sender.');
   assert.doesNotMatch(unfunded.warn, /already claimed|has left/);
   // A server whose newest block is old, or that is below the card's birthday, cannot see the money: not "empty".
   const stale = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 40 * 60 }, NOW);
@@ -677,7 +679,7 @@ test('sweep refusals: empty, nothing confirmed, part confirmed (no partial sweep
   assert.equal(sweepRefusalText({ ...base, balanceZats: 10_010_000, spendableZats: 5_010_000, blocksToWait: 4 }, NOW),
     "0.05 of 0.1001 testnet ZEC isn't confirmed yet, so nothing moved. Try again in about 4 blocks (2 min).");
   assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 9, lastSpentHeight: 999 }, NOW), /^This card was already claimed/);
-  assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 0 }, NOW), /^Nothing has arrived yet/);
+  assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 0 }, NOW), /^Nothing has arrived on this card yet, so nothing moved\. Tap Check again/);
   // Paid straight to the card address, less than the claim's network fee (the engine's sweep is 0): refused in words
   // before the engine is asked to build it.
   assert.equal(sweepRefusalText({ ...base, balanceZats: 1_500, spendableZats: 1_500, feeZats: 0, sweepZats: 0 }, NOW),
@@ -693,8 +695,13 @@ test('sweep refusals: empty, nothing confirmed, part confirmed (no partial sweep
 const DOWN_502 = "server: GetLatestBlock: code: 'Unknown error', message: \"invalid content type: application/json\", source: InvalidContentType(\"application/json\")";
 const DOWN_REFUSED = "server: GetLatestBlock: code: 'Unknown error', message: \"JS API error: TypeError: fetch failed\"";
 /** The Amount row's warning for an empty card that is `behind` (an old server tip) or `unfunded`. */
-const stateWarn = (kind) => cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990,
-  tipTime: kind === 'behind' ? Date.now() / 1000 - 40 * 60 : Date.now() / 1000 - 20 }).warn;
+// The next step an empty card names: the warning for a server that is behind; for a card nothing reached yet, the waiting
+// row's line inside the card (design Z2), as the warning above it is one short sentence.
+const stateWarn = (kind) => {
+  const st = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990,
+    tipTime: kind === 'behind' ? Date.now() / 1000 - 40 * 60 : Date.now() / 1000 - 20 });
+  return kind === 'unfunded' ? st.waitLine : st.warn;
+};
 const DOWN_ENVOY = "server: GetLatestBlock: code: 'The service is currently unavailable', message: \"upstream connect error\"";
 const RATE_LIMITED = "server: GetLatestBlock: code: 'The service is currently unavailable', message: \"local_rate_limited\"";
 const TRUNCATED = 'scan: server stopped at block 120, tip is 160';
@@ -875,9 +882,10 @@ test('sent, confirmations, dropped and expired lines: "now empty" only once it i
   assert.equal(watchTitleText({ kind: 'pass', confirmations: 3 }), '3 of 10 confirmations');
   assert.equal(watchLineText({ kind: 'pass', confirmations: 3, height: 200 }), 'In block 200.');
   assert.match(watchLineText({ kind: 'send', confirmations: 3, height: 200, failures: 4 }), /Can't reach the Zcash server to count more; still trying\.$/);
-  assert.equal(watchTitleText({ kind: 'pass', confirmations: 10 }), 'Done');
-  assert.equal(watchLineText({ kind: 'pass', confirmations: 10, height: 200 }), 'In block 200. Done. The new card can be claimed now.');
-  assert.equal(watchLineText({ kind: 'keep', confirmations: 10, height: 200 }), 'In block 200. Done. You can send it on now.');
+  // "Done" is the step row's word; the title and line do not repeat it (design Z2 recheck).
+  assert.equal(watchTitleText({ kind: 'pass', confirmations: 10 }), 'Confirmed');
+  assert.equal(watchLineText({ kind: 'pass', confirmations: 10, height: 200 }), 'In block 200. The new card can be claimed now.');
+  assert.equal(watchLineText({ kind: 'keep', confirmations: 10, height: 200 }), 'In block 200. You can send it on now.');
   assert.match(sweepDroppedText({ pass: true }), /was confirmed first\. Your transaction was dropped, so nothing reached the new card: do not send its link\.$/);
   assert.match(sweepDroppedText(), /nothing reached your address\.$/);
   assert.equal(sweepExpiredText({ newCard: true }),
@@ -1384,7 +1392,7 @@ test('kept cards: words for keeping, a failed keep (nothing moved), the list row
   assert.equal(sentText({ kind: 'keep', zec: '0.25', confirmed: true }),
     "0.25 testnet ZEC is in the card kept with your X account. The sender can't take it back anymore.");
   assert.match(sentText({ kind: 'keep', zec: '0.25' }), /moving into the card kept with your X account\. Keep the old link/);
-  assert.match(watchLineText({ confirmations: 10, height: 5, kind: 'keep' }), /Done\. You can send it on now\.$/);
+  assert.match(watchLineText({ confirmations: 10, height: 5, kind: 'keep' }), /^In block 5\. You can send it on now\.$/);
   assert.match(sweepDroppedText({ keep: true }), /nothing reached the card kept with your X account \(it stays listed, empty\)\.$/);
   const lost = "server: SendTransaction: code: 'Unknown error', message: \"JS API error: TypeError: network error\"";
   assert.match(sweepFailureText({ message: lost, kind: 'keep', mayHaveSent: true }).text, /on its way into the card kept with your X account/);
@@ -1482,7 +1490,7 @@ test('a card to yourself: the reclaim error names the field to empty and why, an
   assert.match(RECLAIM_IS_RECIPIENT_TEXT, /\bEmpty\b/);
   assert.match(RECLAIM_IS_RECIPIENT_TEXT, /to yourself/);
   const send = readFileSync(new URL('../js/send.js', import.meta.url), 'utf8');
-  assert.match(send, /fail\(RECLAIM_IS_RECIPIENT_TEXT\)/);
+  assert.match(send, /fail\(RECLAIM_IS_RECIPIENT_TEXT, 'from'\)/); // shown under the take-back field
 });
 
 // ---- time limits on the pages' requests and steps (a stalled request must never leave a page waiting for minutes) ----
@@ -1627,10 +1635,11 @@ test('H1 fix 9: wait times on the test network say 10 minutes or more (mainnet k
   // Claim page, nothing arrived yet: testnet says 10 minutes or more and to tap Check again (this line does not update itself).
   const NOW = 1_765_000_000_000;
   const args = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 30, minConfirmations: 10 };
-  const t = cardChainState({ ...args, network: 'testnet' }, NOW).warn;
+  const tst = cardChainState({ ...args, network: 'testnet' }, NOW);
+  const t = tst.warn;
   assert.match(t, T10);
   assert.doesNotMatch(t, /about a minute/);
-  assert.match(t, /Tap Check again then\.$/);
+  assert.match(tst.waitLine, /Tap Check again then; if it stays empty, ask the sender\.$/);
   assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).warn, /about a minute after it's sent/);
   // Claim page, a sent sweep before its first block (title «Waiting for the first block», watchTitleText).
   assert.equal(watchLineText({ kind: 'send', network: 't' }), 'On the test network this can take 10 minutes or more.');
