@@ -106,17 +106,19 @@
 
   <section id="bearer-result" hidden>
     <div class="step-2">
-      <h1 tabindex="-1">Pay <span class="fund-amount"></span> <span class="unit-name">testnet ZEC</span></h1>
+      <h1 tabindex="-1"><span class="h-pay">Pay <span class="fund-amount"></span> <span class="unit-name">testnet ZEC</span></span><span class="h-seen">Payment seen</span><span class="h-paid">Paid</span><span class="h-claimed">Already claimed</span></h1>
       <p class="sub fund-ask">Includes a 0.0001 fee reserve for the claim, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
       <p class="sub fund-done" hidden></p>
       <p class="stale-note alert note" role="status" hidden></p>
       <div class="ticket pay">
         <div class="fund-slot"></div>
-        <div class="row o-addr"><span class="v mono"><span class="addr-short"></span></span><button id="copy-bearer-address" class="pill" type="button">Copy address</button></div>
+        <div class="row o-addr"><span class="k label addr-k">Card address</span><span class="v mono"><span class="addr-short"></span></span><button id="copy-bearer-address" class="pill" type="button">Copy address</button></div>
         <code id="bearer-address" class="key-holder"></code>
-        <div class="row o-back"><span class="v">Your copy of the link<span class="l2">Opens on this site. It's your way back if nobody claims it.</span></span><button id="copy-bearer-here" class="pill" type="button">Copy</button></div>
       </div>
       <div class="fund-after-slot"></div>
+      <div class="wayback">
+        <div class="row"><span class="v">Your copy of the link<span class="l2">Opens on this site. It's your way back if nobody claims it.</span></span><button id="copy-bearer-here" class="pill" type="button">Copy</button></div>
+      </div>
       <details class="fold">
         <summary>Details</summary>
         <ul>
@@ -153,18 +155,20 @@
 
   <section id="result" hidden>
     <div class="step-2">
-      <h1 tabindex="-1">Pay <b id="fund-amount" class="fund-amount"></b> <span class="unit-name">testnet ZEC</span></h1>
+      <h1 tabindex="-1"><span class="h-pay">Pay <b id="fund-amount" class="fund-amount"></b> <span class="unit-name">testnet ZEC</span></span><span class="h-seen">Payment seen</span><span class="h-paid">Paid</span><span class="h-claimed">Already claimed</span></h1>
       <p class="sub fund-ask">Includes a 0.0001 fee reserve for the claim, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
       <p class="sub fund-done" hidden></p>
       <p class="stale-note alert note" role="status" hidden></p>
       <div class="ticket pay">
         <div class="fund-slot"></div>
-        <div class="row o-addr"><span class="v mono"><span class="addr-short"></span></span><button id="copy-address" class="pill" type="button">Copy address</button></div>
+        <div class="row o-addr"><span class="k label addr-k">Card address</span><span class="v mono"><span class="addr-short"></span></span><button id="copy-address" class="pill" type="button">Copy address</button></div>
         <code id="address" class="key-holder"></code>
-        <div class="row o-back" id="wayback-none"><span class="v">Take-back link<span class="l2" id="backup-how">Your only way back. Keep it private; open it on this site to take the money back.</span></span><button id="copy-backup-here" class="pill" type="button">Copy</button></div>
-        <div class="row o-back" id="wayback-copy"><span class="v">Your card link<span class="l2" id="wayback-copy-line"></span></span><button id="copy-post-link-2" class="pill" type="button">Copy</button></div>
       </div>
       <div class="fund-after-slot"></div>
+      <div class="wayback">
+        <div class="row" id="wayback-none"><span class="v">Take-back link<span class="l2" id="backup-how">Your only way back. Keep it private; open it on this site to take the money back.</span></span><button id="copy-backup-here" class="pill" type="button">Copy</button></div>
+        <div class="row" id="wayback-copy"><span class="v">Your card link<span class="l2" id="wayback-copy-line"></span></span><button id="copy-post-link-2" class="pill" type="button">Copy</button></div>
+      </div>
       <details class="fold">
         <summary>Details</summary>
         <ul>
@@ -179,8 +183,8 @@
       <p class="sub" id="post-sub" hidden></p>
       <p class="sub" id="post-untagged" hidden></p>
       <div class="ticket">
-        <textarea id="post-link" readonly rows="2" spellcheck="false"></textarea>
-        <div class="row end"><span></span><button id="copy-post-link" class="pill" type="button">Copy link</button></div>
+        <textarea id="post-link" class="key-holder" readonly rows="2" spellcheck="false" tabindex="-1" aria-hidden="true"></textarea>
+        <div class="row" id="post-link-row"><span class="v mono one-line" id="post-link-shown"></span><button id="copy-post-link" class="pill" type="button">Copy link</button></div>
         <div class="ticket-split"></div>
         <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b><span class="wl" data-s="">Looking for your payment.</span><span class="wl" data-s="waiting">They can claim it once your payment arrives.</span><span class="wl" data-s="seen">Arrived. It can be claimed after a few more blocks.</span><span class="wl" data-s="funded">It can be claimed now.</span><span class="wl" data-s="short">Not all of it arrived. Step 2 says what is missing.</span><span class="wl" data-s="claimed">The money has left this card.</span><span class="wl" data-s="off">This page can't watch this network.</span><span class="wl" data-s="stopped">Can't reach the Zcash network. Retrying.</span></div></div>
       </div>
@@ -226,8 +230,9 @@
   <div id="fund-after">
     <button id="to-step-3" class="textlink" type="button"><span class="next-skip">Skip to sharing ›</span><span class="next-primary">Next: share it</span></button>
     <a id="fund-uri" class="button secondary">Open in a wallet app</a>
-    <div class="links"><button id="copy-request" class="textlink" type="button">Copy payment request</button></div>
   </div>
+  <!-- Moved to the top of the shown result's step-2 Details by js/send.js: the pay screen keeps one secondary button. -->
+  <li id="request-row" hidden><button id="copy-request" class="textlink" type="button">Copy payment request</button> <span class="l2">The address and amount in one, for a wallet that takes a payment request.</span></li>
   <input id="clip-fallback" readonly hidden>
   <p class="foot" id="testnet-banner">Test network: coins here (TAZ) have no value. Unaudited. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source</a></p>
 </main>

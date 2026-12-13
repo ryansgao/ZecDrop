@@ -128,6 +128,10 @@ test('payment request: the QR code scans to zcash:<card address>?amount=<face va
   await expect(page.locator('#fund-uri')).toHaveText('Open in a wallet app'); // the request itself is not shown as text
   await page.locator('#copy-amount').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('0.0501');
+  // One secondary on the pay screen (design Z2 recheck): Copy payment request is the first line of step 2's Details.
+  await expect(page.locator('#copy-request')).toBeHidden();
+  await page.locator('#bearer-result .step-2 details.fold summary').click();
+  await expect(page.locator('#bearer-result .step-2 details.fold li').first()).toHaveAttribute('id', 'request-row');
   await page.locator('#copy-request').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(want);
   // No store Zodl named as the way to pay a testnet card (H1 review 4).
@@ -274,21 +278,27 @@ test('the "Fund it" step says what is true: the ask, then the missing amount, th
   await expect(ask).toBeVisible();
   await expect(ask).toHaveText('Includes a 0.0001 fee reserve for the claim, so they get at least 0.05 testnet ZEC.');
   await expect(page.locator('#bearer-result h1 .fund-amount')).toHaveText('0.0501');
+  await expect(page.locator('#bearer-result .step-2 h1')).toHaveText('Pay 0.0501 testnet ZEC', { useInnerText: true });
   await expect(done).toBeHidden();
   await expect(copy).toBeVisible();
   await front();
   await expect(status).toHaveAttribute('data-state', 'short');
   await expect(ask).toBeHidden();
   await expect(done).toHaveText('Send the missing 0.0001 testnet ZEC.');
+  await expect(page.locator('#bearer-result .step-2 h1')).toHaveText('Pay 0.0501 testnet ZEC', { useInnerText: true });
   await expect(copy).toBeVisible();
   await front();
   await expect(status).toHaveAttribute('data-state', 'seen');
-  await expect(done).toHaveText('Paid. Nothing more to send; waiting for confirmations.');
+  await expect(done).toHaveText('Nothing more to send. Waiting for confirmations.');
   await expect(copy).toBeHidden();
   await expect(page.locator('#bearer-result .addr-short')).toBeVisible(); // the address is still shown, for the record
+  await expect(page.locator('#bearer-result .addr-k')).toBeVisible(); // and labelled, once its Copy button is gone
+  // The heading follows the payment (design Z2 recheck): never "Pay …" once it is paid.
+  await expect(page.locator('#bearer-result .step-2 h1')).toHaveText('Payment seen', { useInnerText: true });
   await front();
   await expect(status).toHaveAttribute('data-state', 'funded');
-  await expect(done).toHaveText('Paid. Nothing more to send.');
+  await expect(done).toHaveText('Nothing more to send.');
+  await expect(page.locator('#bearer-result .step-2 h1')).toHaveText('Paid', { useInnerText: true });
   await expect(copy).toBeHidden();
   // A new card starts with the ask again (a regtest card on this testnet site: not watched, so it stays that way).
   await toStep(page, 1);
@@ -296,6 +306,8 @@ test('the "Fund it" step says what is true: the ask, then the missing amount, th
   await page.locator('#network').selectOption('r');
   await page.locator('#make').click();
   await expect(status).toHaveAttribute('data-state', 'off');
+  await expect(page.locator('#bearer-result .step-2 h1')).toHaveText('Pay 0.0501 testnet ZEC', { useInnerText: true });
+  await expect(page.locator('#bearer-result .addr-k')).toBeHidden();
   await expect(ask).toBeVisible();
   await expect(done).toBeHidden();
   await expect(copy).toBeVisible();
@@ -312,6 +324,7 @@ test('a card already claimed under the sealed result: nothing more to send, no C
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'claimed');
   await expect(page.locator('#result .fund-ask')).toBeHidden();
   await expect(page.locator('#result .fund-done')).toHaveText('Nothing more to send. The money has moved out.');
+  await expect(page.locator('#result .step-2 h1')).toHaveText('Already claimed', { useInnerText: true });
   await expect(page.locator('#copy-address')).toBeHidden();
 });
 

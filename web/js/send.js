@@ -690,8 +690,9 @@ async function makeBearer(live) {
   setText('bearer-link-line', testnet ? 'For Zodl on mainnet. Nothing opens it on testnet yet.' : "Hidden here because it's the money.");
   if (testnet) {
     // Testnet (H1-F4): no Zodl build opens the card, so the link for this site is the card link and the step's one amber
-    // button. The gift.zodl.com form that Copy link and Share hand out (D4) stays, second and plain.
-    $('bearer-link-row').before($('bearer-here-row'));
+    // button. The gift.zodl.com form that Copy link and Share hand out (D4) stays, in the step's Details: nothing on
+    // testnet opens it, so it is not a row beside the card link (design Z2 recheck).
+    $('bearer-result').querySelector('.step-3 details.fold').append($('bearer-link-row'));
     $('copy-bearer-here-2').className = 'primary';
     $('copy-bearer-here-2').textContent = 'Copy link';
     $('bearer-actions').prepend($('copy-bearer-here-2'));
@@ -700,6 +701,7 @@ async function makeBearer(live) {
     $('bearer-link-row').append($('copy-link'));
     $('share-link').className = 'secondary';
   } else {
+    $('bearer-result').querySelector('.step-3 .ticket').prepend($('bearer-link-row'));
     $('bearer-link-row').after($('bearer-here-row'));
     $('copy-bearer-here-2').className = 'pill';
     $('copy-bearer-here-2').textContent = 'Copy';
@@ -846,6 +848,8 @@ async function makeSealed(live) {
 
   $('sealed').value = sealed;
   $('post-link').value = state.postLink;
+  setText('post-link-shown', state.postLink); // one line, cut with an ellipsis; Copy link copies the whole one
+  $('post-link-shown').title = state.postLink;
   // With a short link the long one is the copy that does not depend on this site's store (which keeps a short link
   // for a limited time): shown open, not tucked away. Without, the long link is the one to post, shown above.
   show('long-link', !!short.url);
@@ -1074,6 +1078,8 @@ function startFunding(section, card, { amount, network }) {
   const want = zecToZats(amount) + FEE_RESERVE_ZATS;
   $(section).querySelector('.fund-slot').append($('fund-pay'));
   $(section).querySelector('.fund-after-slot').append($('fund-after'));
+  $(section).querySelector('.step-2 details.fold ul').prepend($('request-row')); // the pay screen keeps one secondary
+  show('request-row', true);
   show('fund-warn', false);
   show('fund-check-error', false);
   show('fund-pay', true);
