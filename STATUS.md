@@ -2,6 +2,18 @@
 
 Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
 
+## Finish line for the club's evaluation (set 2026-12-13)
+The club evaluates once, when all of this is done:
+1. **Polished site live.** Every page restyled to a launchable-product bar: the task first, three numbered steps, few
+   words, safety notes in one line or a fold-out; no button on a testnet card that hands out a link nothing opens there
+   (BACKLOG H1-F4).
+2. **Chrome extension** (BACKLOG I1): start a card from X; testnet.
+3. **Reply bot** (BACKLOG E1): in if its X account exists in time; otherwise left out of this round, and said so.
+4. **The mainnet gate asked.** The NEAR MPC maintainers are asked whether this use of confidential key derivation is
+   sound. Their answer is not needed for the testnet evaluation; mainnet waits for it.
+5. **One evaluation round** with everything above in place.
+Mainnet is not part of this round.
+
 ## Now
 
 **H1 objective fixes live (2026-12-12, main `c8b44c7`, API host and pages; BACKLOG H1-F).** Plain wording and a next step on
