@@ -198,9 +198,11 @@ $('mode-bearer').addEventListener('change', modeChanged);
 // Bot send link: #to=<recipient id>&a=<amount>&from=<sender id> (FORMAT-v1 §6). The page shows each value and lets
 // the user correct it; nothing is acted on until "Make card" is tapped. Neither to= nor from= is trusted silently:
 // anyone can write a send link, so a recipient or a reclaim account taken from it needs an explicit tick
-// (recipientNeedsConfirm, reclaimNeedsConfirm).
+// (recipientNeedsConfirm, reclaimNeedsConfirm). The extension's h=<handle> (when x.com shows no numeric id) fills the
+// field as @handle for the usual lookup, and needs the same tick; the card is keyed to the id the lookup returns.
 const frag = parseSendFragment(location.hash);
 if (frag.to) $('to').value = frag.to;
+else if (frag.handle) $('to').value = `@${frag.handle}`;
 if (frag.amount) $('amount').value = frag.amount;
 $('from').value = frag.from || '';
 // The reclaim field follows the signed-in sender until the user types in it.
@@ -384,7 +386,7 @@ async function lookup() {
 }
 /** The recipient came from the link: a tap to see the account on X, and the tick that says it is the person meant. */
 function toConfirmRow() {
-  const need = !!state.recipient && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to });
+  const need = !!state.recipient && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to, linkHandle: frag.handle });
   if (need) {
     $('to-profile').href = xProfileLink(state.recipient.id); // same tab, only on the sender's tap
     setText('to-profile', state.recipient.handle ? `@${normHandle(state.recipient.handle)} on X` : `X account #${state.recipient.id} on X`);
@@ -632,7 +634,7 @@ function formChecks({ toLooked = false, fromLooked = false, senderRead = false }
   if (post && !rec && (toLooked || !$('to').value.trim())) {
     return fail(state.recipientLookupDown && $('to').value.trim() ? LOOKUP_DOWN : config.lookup || config.devResolver ? "Enter who it's for: their @handle." : 'Enter their X account number.');
   }
-  if (post && rec && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
+  if (post && rec && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to, linkHandle: frag.handle }) && !$('to-confirm').checked) {
     toConfirmRow();
     return fail(`The link you opened chose who gets it: ${accountName(rec)}. Anyone can write such a link. ` +
       'Check the account on X, then tick "Yes, this is who I mean", or change it.');

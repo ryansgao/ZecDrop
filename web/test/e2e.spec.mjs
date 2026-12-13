@@ -619,6 +619,115 @@ test('crafted /s#to=<id>: the recipient needs "this is the person I mean", with 
   expect(problems).toEqual([]);
 });
 
+test('send link handle hint /s#h=<handle> (the extension, when x.com hides the id): X mode, To filled as @handle and looked up, the same tick as a linked to=, the card keyed to the id the lookup returned', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const api = apiCalls(page);
+  await page.goto('/s#h=Alice&a=0.5');
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#to')).toHaveValue('@Alice'); // the hint's case kept
+  await expect(page.locator('#amount')).toHaveValue('0.5');
+  await expect(page.locator('#to-info')).toContainText('✓ @alice · joined 2019 · 1,200 followers · X account #1234');
+  // The link chose the handle, not the sender: the same tick and same-tab profile tap (by the id) as a linked to=.
+  await expect(page.locator('#to-confirm-row')).toBeVisible();
+  await expect(page.locator('#to-confirm')).not.toBeChecked();
+  await expect(page.locator('#to-profile')).toHaveAttribute('href', 'https://x.com/i/user/1234');
+  await expect(page.locator('#to-profile')).toHaveText('@alice on X');
+  await expect(page.locator('#height')).not.toHaveValue('');
+
+  // Without the tick: refused, nothing made.
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('The link you opened chose who gets it: @alice (X account #1234). Anyone can write such a link.');
+  await expect(page.locator('#result')).toBeHidden();
+  expect(api.filter((p) => p.startsWith('/api/attestor/drops'))).toEqual([]);
+
+  // Editing the field drops the tick and the line; the same handle in another case is the same account: the tick again.
+  await page.locator('#to-confirm').check();
+  await page.locator('#to').fill('@ALICE');
+  await expect(page.locator('#to-confirm')).not.toBeChecked();
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-confirm-row')).toBeVisible();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('The link you opened chose who gets it: @alice (X account #1234)');
+
+  // Ticked: made, posted to the account the lookup returned.
+  await page.locator('#to-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post to @alice');
+  const sealed = await page.locator('#sealed').inputValue();
+
+  // The card is sealed to X account #1234 (the lookup's id), never to the handle text: #1234 opens it.
+  const claim = await page.context().newPage();
+  const claimProblems = guard(claim, baseURL);
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234. Choose where it goes.');
+  await claim.close();
+
+  // A handle the sender typed over the hint is their own choice: no tick.
+  await toStep(page, 1);
+  await page.locator('#to').fill('@bob');
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-info')).toContainText('✓ @bob');
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post to @bob');
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
+});
+
+test('send link handle hint: to= wins over h=, and an invalid h= is ignored without a word', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const api = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/api/dev/x-user') api.push(u.search); });
+  await page.goto('/s#to=9999&h=alice&a=0.5');
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#to')).toHaveValue('9999');
+  await expect(page.locator('#to-info')).toContainText('X account #9999');
+  await expect(page.locator('#to-profile')).toHaveText('@mallory on X');
+  await expect(page.locator('#to-confirm-row')).toBeVisible();
+  expect(api.some((q) => q.includes('handle='))).toBe(false); // the hint is never looked up
+  for (const bad of ['@alice', 'abcdefghijklmnop', 'al-ice', '%40alice']) {
+    await page.goto(`/s#h=${bad}&a=0.5`);
+    await expect(page.locator('#mode-bearer')).toBeChecked(); // not a send link: the default mode
+    await expect(page.locator('#amount')).toHaveValue('0.5');
+    await expect(page.locator('#to')).toHaveValue('');
+    await expect(page.locator('#form-error')).toBeHidden();
+  }
+  expect(api.some((q) => q.includes('handle='))).toBe(false);
+  expect(problems).toEqual([]);
+});
+
+test('send link handle hint with the production lookup (no dev resolver): the handle goes to the site lookup, the tick is needed, the card is made for the id it returned', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devResolver: false, lookup: true } });
+  });
+  const asked = [];
+  await page.route('**/api/attestor/lookup*', (route) => {
+    asked.push(new URL(route.request().url()).searchParams.get('handle'));
+    return route.fulfill({ status: 200, json: { id: '1234', handle: 'alice', created_at: '2015-01-01T00:00:00Z', followers: 10 } });
+  });
+  await page.goto('/s#h=Alice&a=0.5');
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#to')).toHaveValue('@Alice');
+  await expect(page.locator('#to-info')).toContainText('✓ @alice · joined 2015 · 10 followers · X account #1234');
+  expect(asked).toEqual(['Alice']);
+  await expect(page.locator('#to-confirm-row')).toBeVisible();
+  await expect(page.locator('#to-profile')).toHaveAttribute('href', 'https://x.com/i/user/1234');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('The link you opened chose who gets it: @alice (X account #1234)');
+  await page.locator('#to-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post to @alice');
+  expect(problems).toEqual([]);
+});
+
 test('the recipient label offers "or @handle" only when a handle can be looked up', async ({ page }) => {
   for (const [cfg, shown, id] of [[{ devResolver: false, lookup: true }, true, '9999'], [{ devResolver: false, lookup: false }, false, '8888']]) {
     await page.unroute('**/api/config');
