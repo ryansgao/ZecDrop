@@ -1,8 +1,18 @@
-# Status (2026-12-12; deployed: API `6627c0b`, pages `41c54bd`)
+# Status (2026-12-12; deployed: API `c8b44c7`, pages `c8b44c7`)
 
 Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
 
 ## Now
+
+**H1 objective fixes live (2026-12-12, main `c8b44c7`, API host and pages; BACKLOG H1-F).** Plain wording and a next step on
+every error the design pass found, no unsealed key on screen, a made card kept until its replacement is drawn, time limits
+on every site call and on Make card, `/d` short-link pages styled like the site, and testnet text that no longer sends
+anyone to a testnet Zodl (none exists: testnet cards are claimed in the browser). First pages release `0dd61b0` at
+23:48Z; second release `c8b44c7` at 00:09Z added the API host fix for Cloudflare's script injection on `/d` (its front
+replaced the attestor's `no-transform`; `deploy/envoy.yaml`, test through Envoy) and the testnet Zodl wording. Checked
+live after each: the release gate and the post-deploy open check (`ship-pages.py`) ok; the live JS and CSS equal the
+commit; `/d/<id>` as Twitterbot and as an iPhone browser answers `no-store, no-transform` with no script, the site
+stylesheet, the preview tags and the refresh to `/c#`. The design choices themselves (BACKLOG H1) wait for the owner.
 
 **Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: main `6627c0b` on the API host
 (rebuilt, Envoy front recreated 2026-12-12 12:47Z) and the pages (Worker `76d5803c`). It carries the G2 security review's
