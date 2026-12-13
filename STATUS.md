@@ -1,4 +1,4 @@
-# Status (2026-12-12; deployed: API `c8b44c7`, pages `5a4d1bc`)
+# Status (2026-12-12; deployed: API `c8b44c7`, pages `026cba8`)
 
 Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
 
@@ -14,7 +14,9 @@ live after each: the release gate and the post-deploy open check (`ship-pages.py
 commit; `/d/<id>` as Twitterbot and as an iPhone browser answers `no-store, no-transform` with no script, the site
 stylesheet, the preview tags and the refresh to `/c#`. The design choices themselves (BACKLOG H1) wait for the owner. Third pages release `5a4d1bc` at
 00:20Z (BACKLOG H1-F2): money landing on the card on the page during a replace asks again, and a mode switch stops a
-running make; release gate and post-deploy check ok, live JS equal to the commit.
+running make; release gate and post-deploy check ok, live JS equal to the commit. Fourth pages release `026cba8` at
+00:35Z (BACKLOG H1-F3): on a testnet card, error, share and copy texts name a step that works there instead of Zodl;
+mainnet wording unchanged; release gate and post-deploy check ok, live JS and claim page equal to the commit.
 
 **Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: main `6627c0b` on the API host
 (rebuilt, Envoy front recreated 2026-12-12 12:47Z) and the pages (Worker `76d5803c`). It carries the G2 security review's
