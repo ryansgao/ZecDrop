@@ -1,4 +1,4 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12), the G2 review (rev 7, 2026-12-12) and the send link's handle hint (rev 8, 2026-12-12)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12), the G2 review (rev 7, 2026-12-12), the send link's handle hint (rev 8, 2026-12-12) and the bot's signed request (rev 9, 2026-12-13)
 
 The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
 never needed to open a card.
@@ -11,9 +11,15 @@ never needed to open a card.
 | Sealed link | send page, Post to @handle | `https://<host>/c#v=2&n=t&h=…&r=…[&s=…][&a=…][&from=…][&p=…]` (`v=1` links still open) | 2, 2.1, 3 |
 | Short link | send page, Post to @handle, when the site stores the sealed link | `https://<host>/d/<16-character id>` | 2.2 |
 | Kept card | claim page, Keep it with my X account | a sealed `v=2` link with only `r`: `https://<host>/c#v=2&n=t&h=…&r=…`, also kept by the site | 2.3 |
+| Signed request (rev 9; built, not deployed) | the reply bot, with a request key | `https://<host>/r/<post id>#v=1&n=t&p=…&from=…&to=…[&h=…]&a=…&u=…&e=…&sig=…` | 6.1 |
 
 Testnet sealed cards are opened through the NEAR gate and the claim relayer (sections 3.1, 4); regtest cards through
 the mock key service (section 4); mainnet sealed cards are refused (no gate).
+
+Rev 9 (2026-12-13) adds the bot's **signed request** (section 6.1), the link behind the one-tap flow of
+`docs/research/bot-design-2026-12.md` §1.3: the bot signs sender, recipient, amount and expiry with an Ed25519 key of
+its own, and the site keeps only "this post's request was sent, as this card". Cards, envelopes and every older link
+are unchanged.
 
 Rev 7 (2026-12-12, G2 security review) changes no link or envelope bytes. Section 5: the session cookie's HMAC key
 tag is `zecdrop-session-key-v2` (every v1 session is refused, so everyone signs in with X once more); the per-X-id
@@ -409,7 +415,7 @@ All binary values in JSON are lowercase hex.
 ## 6. Bot interface (built and tested against a mock X; not deployed)
 
 Mention `@zecdrop <amount> [@handle]` as a reply (since 2026-12-13 also `send|give|tip|pay`, `to @handle`, either order
-and a `zec`/`zcash`/`taz` unit; USD refused; grammar in `services/bot/README.md`). Recipient = the explicit handle,
+and a `zec`/`zcash`/`taz` unit; USD only with a request key, section 6.1; grammar in `services/bot/README.md`). Recipient = the explicit handle,
 otherwise the author of the replied-to post. The bot replies once to the sender's post with
 `https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>`, sets `exclude_reply_user_ids=[recipient id]`, never
 sees card secrets, rate-limits per sender, and caps daily spend. When it cannot learn the recipient's id it writes
@@ -428,6 +434,72 @@ the lookup returns, never to the handle text. Since the link chose the handle, n
 `to=` applies: no card until the sender ticks "This is the person I mean" while the field still names that handle (in any
 case, as X handles ignore case); editing the field clears the tick, and a different handle or id the sender typed needs
 none.
+
+### 6.1 Signed request `/r/<post id>` (rev 9)
+
+With a request key configured (`BOT_REQUEST_KEY_PATH`) and the recipient's numeric id known, the bot's one reply is
+`Tap to confirm. Only you can approve it. https://<host>/r/<post id>#<fragment>`. Without a key, or without a recipient
+id, it is the section 6 `/s` link (ZEC only). The reply text names no one and no amount; the fragment does.
+
+```
+fragment = fields "&sig=" base64url(signature)                    base64url without padding, 86 characters
+fields   = "v=1&n=" n "&p=" post_id "&from=" sender_id "&to=" recipient_id ["&h=" handle] "&a=" amount "&u=" unit "&e=" expiry
+message  = utf8("zecdrop-request-v1") || 0x00 || utf8(fields)
+signature = Ed25519(bot request key, message)                     RFC 8032, 64 bytes
+```
+
+| Key | Value |
+|---|---|
+| `v` | `1` |
+| `n` | `t` (testnet) or `r` (regtest); mainnet waits on the near/mpc answer (`m` is refused) |
+| `p` | the mention post's id (the post that carried the command); equals the path's `<post id>` |
+| `from`, `to` | the sender's and the recipient's numeric X ids; never equal |
+| `h` | optional: the recipient's handle as X gave it, `[A-Za-z0-9_]{1,15}`; a label for the page, never an identity |
+| `a`, `u` | the amount as the sender typed it, canonical decimal with no trailing fraction zeros: `u=zec`, up to 8 decimals (`0.05`); `u=usd`, up to 2 (`10`, `10.5`). USD is passed through unconverted; the confirm page prices it (`GET /price/zec-usd`) and fixes the ZEC amount at the tap |
+| `e` | expiry, unix seconds: the bot writes its clock + 24 h |
+
+Rules for a reader (the `/r` page, the attestor): the keys in exactly this order, each once, nothing else; ids
+canonical decimal at most 2^64−1; the parsed values re-serialised must give back the same `fields` text; the signature
+verifies under the **pinned** bot public key (strict RFC 8032). Any other link is not a signed request (the page falls
+back to the tick-required `/s` behaviour). **Signed, not hidden:** the reply is public, so anyone can read who pays
+whom and how much from the fragment, and it outlives a deleted post.
+
+Test vector (seed = bytes `01 02 … 20`, public key `79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664`;
+pinned in `services/bot/test/request.test.mjs` and `services/attestor/test/requests.test.mjs`, which also check it with
+WebCrypto and @noble/curves):
+
+```
+v=1&n=t&p=1867000000000000001&from=1234&to=5678&h=bob&a=10&u=usd&e=1797240000&sig=k75FfsUyNAzMztw4wj3SNDFEWvFoYyNC0Os-auGGXIQWPV0CMyGpAtsrtuyS2qqbxOmpCu7oRzo-sWn8wk1HCA
+```
+
+**Keys.** The bot's request key is its own (`services/bot/bin/request-keygen.mjs`, PKCS#8 PEM in
+`deploy/secrets/bot/request-key.pem`), separate from the attestor key. A stolen one can make fake confirm prompts; it
+cannot move money (the sender's own session and tap are still needed). Its public key is pinned in two places: the
+attestor's `BOT_REQUEST_PUBKEY` (also shown as `bot_request_pubkey` in `GET /pubkey`) and the `/r` page's constant.
+Dev: the published key in `services/bot/src/dev-key.js` (public key `f777ef97…327bdd`), which real mode refuses.
+
+**Status on the site** (attestor, `src/requests.js`; through the pages as `/api/attestor/requests/…`):
+
+- `GET /requests/<post id>?e=<expiry>` → `{post_id, status: "sent", card, path: "/d/<card>"}` once marked; otherwise
+  `{post_id, status: "open"}` before `e`, `"expired"` from `e` on (the server keeps no copy of `e`; the caller reads it
+  from the signed link). 400 `bad_post_id` / `bad_expiry`.
+- `POST /requests/<post id> {request: <fragment>, card: <short-link id>}` (same origin rules as `/session*`; a session,
+  full or sender, whose X id is `from`) → `{post_id, status: "sent", card, path, created}`. Refusals: 401 `no_session`,
+  400 `bad_request` (any other field), `bad_request_signature`, `request_post_mismatch`, `bad_network`, `bad_card`,
+  `bad_expiry` (more than 24 h + 10 min ahead), 403 `not_request_sender`, 404 `unknown_card` (not a stored short link),
+  409 `card_sender_mismatch` (the card's sender proof names another account), 409 `request_already_sent`, 410
+  `request_expired`, 429 `request_rate_limited` (30 marks an hour per account), 507 `store_full`. **Once:** the same
+  card again answers 200 with `created: false` (a retry, also after expiry); another card is 409.
+- Stored: `{p: post id, c: card id, t: sent (unix ms), x: e}` per line in `requests.jsonl` next to the attestor key.
+  No amount, sender or recipient. Deleted 7 days after `e` (at start and hourly). Both routes answer 503
+  `requests_not_configured` without `BOT_REQUEST_PUBKEY`.
+
+**Price** (`GET /price/zec-usd`, attestor `src/price.js`): `{pair: "ZEC-USD", usd_per_zec: "<4 decimals>", at, max_age_s:
+60, used: [names], sources: [{name, ok, price?, age_s?, why?}], testnet?: true, label?}`; the median of the Kraken and
+Coinbase order-book mids and CoinGecko, counting only sources at most 60 s old and only the largest group spanning at
+most 2%, which must hold two or more (else 503 `{error: "price_unavailable", reason: "too_few_fresh_sources" |
+"sources_disagree", sources}`). Cached 10 s. On a deployment without network `m` the answer carries `testnet: true` and
+`label: "Testnet coins, priced as if they were ZEC. They are worth nothing."`.
 
 ## 7. Mode 1: send by message (bearer link)
 

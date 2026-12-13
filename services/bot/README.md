@@ -1,20 +1,28 @@
 # services/bot — summoned @zecdrop reply bot
 
-FORMAT-v1 §6. A sender mentions the bot with a command (`@zecdrop send @bob 0.01`, or `@zecdrop 0.01` under Bob's
-post); the bot replies once to the sender's post with
-`https://zecdrop.ships.sh/s#to=<recipient id>&a=<amount>&from=<sender id>` and `exclude_reply_user_ids=[recipient id]`.
+FORMAT-v1 §6 and §6.1. A sender mentions the bot with a command (`@zecdrop send @bob $10`, or `@zecdrop 0.01` under
+Bob's post); the bot replies once to the sender's post, with `exclude_reply_user_ids=[recipient id]`:
+
+- **with a request key** (`BOT_REQUEST_KEY_PATH`, the one-tap flow, design §1.3) and the recipient's numeric id:
+  `Tap to confirm. Only you can approve it. https://zecdrop.ships.sh/r/<post id>#<signed request>`;
+- **otherwise** (no key, the default until the `/r` page is deployed; or no recipient id): today's
+  `https://zecdrop.ships.sh/s#to=<recipient id>&a=<amount>&from=<sender id>` link, ZEC only (step 1, the fallback).
+
 It holds no money and no card secrets, has no language model, and never acts on free text. Testnet only. No
 dependencies (Node 24 ESM; `package-lock.json` exists only so the shared `Dockerfile.service` can `npm ci`).
 
 ```
-npm test                  # 46 tests: grammar (every reject), injection, no-secret output, prices, limits, poll loop,
-                          # recipient ids, 429 backoff, OAuth refresh/rotation, authorize helper, config refusals,
-                          # dry run, live check, empty first poll, token save/reload/dead, per-poll read cap
+npm test                  # 62 tests: grammar (every reject, USD), injection, no-secret output, prices, limits, poll
+                          # loop, recipient ids, 429 backoff, OAuth refresh/rotation, authorize helper, config refusals,
+                          # dry run, live check, empty first poll, token save/reload/dead, per-poll read cap; signed
+                          # requests (shared vector, WebCrypto check, strictness), help reply, stop, open-request limits
 npm start                 # mock mode: scripted timeline, prints the replies it would post, no network
 X_MODE=dry  … npm start   # real X reads with the bot's token; prints each reply instead of posting
 X_MODE=real … npm start   # posts. Refuses to start without every key (Configuration)
 node bin/authorize.mjs    # one-time: sign the bot account in, write its tokens (Going live, step 2)
 node bin/live-check.mjs   # read-only: users/me, one mention page, X usage; prints billed fields (Going live, step 3)
+node bin/request-keygen.mjs [path]   # one-time: the request key (0600, never replaced); prints BOT_REQUEST_PUBKEY
+BOT_REQUEST_KEY_PATH=… npm start     # mock mode with signed requests: prints the /r replies it would post
 ```
 
 ## Grammar (src/grammar.js; design `docs/research/bot-design-2026-12.md` §1.2)
@@ -28,8 +36,10 @@ command   := [verb] part part?        each part at most once, parts in either or
 verb      := send | give | tip | pay                         (any case; only as the first token)
 part      := amount | recipient | "to" recipient
 recipient := "@" [A-Za-z0-9_]{1,15}                          (whole token, not the bot)
-amount    := NUM | NUM unit | NUMunit | unit NUM              unit := zec | zcash | taz (any case)
-NUM       := (0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?   bounds 0.001–1 ZEC
+amount    := zec | usd
+zec       := NUM | NUM unit | NUMunit | unit NUM              unit := zec | zcash | taz (any case)
+usd       := "$"NUM | NUM"$" | NUM usd | NUMusd | NUM dollar(s)    (with a request key only; at most 2 decimals)
+NUM       := (0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?   bounds 0.001–1 ZEC, $1–$500
 ```
 
 - Accepted: `@zecdrop send @bob 0.01`, `@zecdrop 0.01 @bob`, `@zecdrop give @bob 0.5 zec`, `@zecdrop pay 0.2 ZEC to @bob`,
@@ -37,18 +47,41 @@ NUM       := (0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?   bounds 0.001–1 ZEC
 - Only the first 5 tokens after the mention are read. The first token that is not part of the command ends it; if a
   recipient- or amount-like token is still left in those 5 (`@zecdrop 0.05 for @carol`), the post is refused
   (`ambiguous_trailing`) rather than paying someone the sender may not mean.
-- **USD is refused** (`$10`, `10$`, `10 usd`, `10USD`, `10 dollars`, `$10 zcash`: `usd_not_supported`). Nothing in the
-  repo quotes a ZEC price (design §3.4 puts the quote on a confirm page that is not built), and the bot never guesses
-  or reads a dollar figure as ZEC. Once a price source exists, USD can pass through to the page unchanged.
+- **USD** (`$10`, `10$`, `10 usd`, `10USD`, `10 dollars`): with a request key it is read as cents and passed through
+  **unconverted** in the signed request (`u=usd`); the confirm page prices it from the site's `GET /price/zec-usd`
+  (design §3.4). A currency sign fixes the unit: `$10 zcash` is $10, `$10 zec` / `$10 taz` is a conflict (`bad_amount`).
+  Without a key USD is refused (`usd_not_supported`): the `/s` link carries ZEC only, and the bot never guesses a price.
 - Other rejects: `no_amount`, `bad_amount` (commas, exponents, signs, leading dots/zeros, `k`/`m`, non-ASCII digits,
   unknown word before the amount), `two_amounts`, `two_recipients`, `bad_handle` (malformed `@…` in the command),
-  `amount_out_of_bounds`. Every reason has a test (`test/grammar.test.mjs`). Rejections are silent: no help reply yet
-  (design §1.2 allows one per sender per day; not built).
+  `amount_out_of_bounds`. Every reason has a test (`test/grammar.test.mjs`, USD in `test/request.test.mjs`).
+- **Help reply** (design §1.2): the first refused command of a sender's UTC day gets one fixed reply,
+  `I didn't understand that. Try: @zecdrop send @<name> $5` (`0.01` instead of `$5` without a request key): no link,
+  nothing from the post, and `exclude_reply_user_ids` holds everyone else the post named. Every other refusal is silent,
+  and so are posts that are not commands (`not_summoned`: the bot only in the hidden reply prefix). `@<name>` is not a
+  valid handle on purpose: `@name` would mention whoever owns that account (X restricts programmatic @mentions).
+- **Stop** (X developer rules; design §4.4): a post whose visible text, @mentions taken out, is only `stop`,
+  `unsubscribe` or `opt out` (any case, a trailing `.`/`!`) silences the bot for that sender for good, including help
+  replies; no confirmation reply. Kept in the state file, never trimmed. There is no "start".
 - Then: self-sends, the bot as recipient and the bot's own posts are ignored. Recipient = the explicit handle, else
   `in_reply_to_user_id` (a quote post without a handle is ignored: the quoted author would need another expansion).
 
-The reply is a fixed template filled only with the canonical amount and numeric ids, worded like the send page
-(`Send ZEC · ZecDrop: 0.05 testnet ZEC. Only the X account you pick can open it. …`).
+The `/s` reply is a fixed template filled only with the canonical amount and numeric ids, worded like the send page
+(`Send ZEC · ZecDrop: 0.05 testnet ZEC. Only the X account you pick can open it. …`). The signed reply's words are fixed
+and name no one and no amount; its link's fragment does (signed, not hidden: FORMAT-v1 §6.1).
+
+## Signed requests (src/request.js; FORMAT-v1 §6.1; design §1.3)
+
+`fields = v=1&n=t&p=<post id>&from=<sender id>&to=<recipient id>[&h=<handle>]&a=<amount>&u=<zec|usd>&e=<now + 24 h>`,
+`fragment = fields&sig=<base64url Ed25519 over "zecdrop-request-v1" 0x00 fields>`. Ed25519 from Node's built-in
+`node:crypto` (OpenSSL), so the bot still has no dependencies; signatures are deterministic, so @noble/curves in the
+attestor and WebCrypto in a browser check the same bytes (one shared vector in both test suites). `h` is the command's
+handle, or for a reply-target recipient the handle X includes with the mention page; it only labels the page.
+
+The key is the bot's own (`bin/request-keygen.mjs`: PKCS#8 PEM, mode 0600, refuses to replace a file; run it again to
+print the public key). It is separate from the attestor key and cannot move money: a stolen one can make fake confirm
+prompts, which still need the victim's own session and tap. The public key is pinned in the attestor
+(`BOT_REQUEST_PUBKEY`) and on the `/r` page; the bot's start line prints the one it signs with. A configured key path
+that cannot be read stops the start (exit 2), so a typo never drops the bot silently back to `/s` links.
 
 **Recipient id** (keyed to the numeric id, never the handle): the id X puts in the post's own `entities.mentions`
 (free), else one user lookup ($0.010). Only if no id can be had (the lookup fails, or the day's budget covers the reply
@@ -58,7 +91,11 @@ ignored.
 
 ## Limits and X prices (src/limits.js, persisted in the state file)
 
-Per sender: 3 replies per hour, 1 ZEC advertised per UTC day. Global: 20 ZEC per day, and an X API budget of $5/day.
+Per sender (design §4.4): 10 replies an hour (help replies count), 1 help reply per UTC day, 1 ZEC and $500 advertised
+per UTC day; signed requests not yet confirmed: **3 at once and 10 a UTC day**. A request stops counting when the site
+says it was sent (`GET https://<SEND_HOST>/api/attestor/requests/<post id>?e=<expiry>`, asked only when the sender is at
+a limit; any failure keeps it counted) or when it expires (24 h). Global: 20 ZEC and $10,000 per day, and an X API
+budget of $5/day.
 Prices from `notes/bot-x-facts-2026-12-13.md` (checked 2026-12-12), all config:
 
 | Item | Default | Env |
@@ -76,7 +113,8 @@ limit is the hard stop.
 
 ## State, tokens and safety
 
-- State file (`BOT_STATE_PATH`): newest mention id, last 5,000 answered post ids, limit counters. No secrets.
+- State file (`BOT_STATE_PATH`): newest mention id, last 5,000 answered post ids, the stopped senders, limit counters
+  and open requests (post id, expiry). No secrets.
 - Tokens file (`BOT_X_TOKENS_PATH`, separate from the state, mode 0600): OAuth 2.0 access + refresh token of the bot
   account, written by `bin/authorize.mjs`. The bot refreshes 5 minutes before expiry and once after any 401. X's docs
   do not say whether refresh tokens rotate, so every refresh's new refresh token replaces the old one on disk (tmp,
@@ -111,6 +149,9 @@ limit is the hard stop.
 | `BOT_REPLY_SETTINGS` | all | default `mentionedUsers`; empty = omit |
 | `X_FIELDS_PARAM` | all | `post.fields` (default, current docs) or `tweet.fields` |
 | `BOT_REPLY_COST_USD`, `BOT_USER_READ_COST_USD`, `X_BOT_OWNS_APP`, `BOT_DAILY_BUDGET_USD` | all | prices, above |
+| `BOT_REQUEST_KEY_PATH` | all | the request key (PEM); set = signed `/r` replies and USD; unset or empty = `/s` links |
+| `BOT_NETWORK` | all | `t` (default) or `r`; signed into each request (mainnet refused) |
+| `BOT_REQUEST_STATUS_URL` | dry, real | default `https://<SEND_HOST>/api/attestor/requests`; `off` = never ask (open requests then count until they expire). Mock: off |
 
 `dry` and `real` refuse to start (exit 2, one line naming what is missing) without the user id, client id, a tokens
 file with a refresh token for that id, and a state path. In `dry` the reply cost is not counted (nothing is posted);
@@ -131,7 +172,14 @@ everything posted before it, so the first real test is a new mention made after 
    Prints the account, one mention page's billed fields (posts, included users, field names, entity ids, rate-limit
    headers) and X's usage line; exit 0 when the account and query look right.
 4. **Start** in `dry` (deploy: `COMPOSE_PROFILES=bot`), mention the bot from a test post, read the would-be reply in
-   the logs; then `BOT_X_MODE=real`.
+   the logs; then `BOT_X_MODE=real`. This is step 1 (the `/s` link) and works on its own.
+5. **One-tap** (once the `/r` page is deployed): `node bin/request-keygen.mjs deploy/secrets/bot/request-key.pem`; put
+   the printed `BOT_REQUEST_PUBKEY` in `deploy/.env` (attestor) and the `/r` page's pinned constant, and
+   `BOT_REQUEST_KEY_PATH=/run/bot-secrets/request-key.pem` (bot); restart the attestor, then the bot
+   (deploy/README.md, "The reply bot"). Check: the bot's start line and `GET /api/attestor/pubkey`'s
+   `bot_request_pubkey` show the same key; `GET /api/attestor/price/zec-usd` answers; in `dry`, a `@zecdrop send @bob $1`
+   mention logs a `Tap to confirm` reply whose link opens the `/r` page. To go back to step 1, empty
+   `BOT_REQUEST_KEY_PATH` and restart the bot.
 
 **On the first real mention, check** (design §8; also printed by the live check):
 
@@ -149,6 +197,8 @@ everything posted before it, so the first real test is a new mention made after 
 
 - Live on X: no account yet; every X call is tested against fakes only. Field names (`post.fields`, `expansions`,
   `entities.mentions[].id`) follow docs.x.com as read 2026-12-13 and are unverified live (the live check settles them).
-- The design's one-tap flow (signed request links, `/r` confirm page, kept-balance funding, USD quotes), help replies,
-  "stop" handling and the new per-sender limits (design §4.4) are later steps.
+- The `/r` confirm page, kept-balance funding and the engine's partial spend (design §3.1, §6) are other parts of the
+  one-tap build; this service only signs the request. The value limit per sender per day with step-up (design §2.2)
+  lives on that page.
+- "start" after "stop" (a stopped sender is never answered again; undoing it is a manual state edit).
 - Prove-by-posting (`@zecdrop claim K7Q2`, design.html) is not implemented.

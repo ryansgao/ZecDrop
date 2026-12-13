@@ -248,9 +248,14 @@ check, dry run, real): `services/bot/README.md`, "Going live".
 | `X_BOT_OWNS_APP` | `1` when @zecdrop owns that app (mention reads $0.001, else $0.005) |
 | `BOT_REPLY_COST_USD`, `BOT_USER_READ_COST_USD`, `BOT_DAILY_BUDGET_USD` | X prices and the daily budget (defaults 0.01, 0.010, 5) |
 | `BOT_SEND_HOST`, `BOT_HANDLE`, `BOT_POLL_INTERVAL_MS` | defaults `zecdrop.ships.sh`, `zecdrop`, 15000 |
+| `BOT_REQUEST_KEY_PATH` | `/run/bot-secrets/request-key.pem` turns on signed one-tap requests (`docs/FORMAT-v1.md` §6.1): the bot replies "Tap to confirm. Only you can approve it." + `/r/<post id>#<signed request>` and reads USD amounts. Empty (default): today's `/s` links, ZEC only. Set it only together with `BOT_REQUEST_PUBKEY` and a deployed `/r` page |
+| `BOT_REQUEST_PUBKEY` | (attestor) the bot key's public half, 64 hex, from `request-keygen.mjs`. Pins it for `POST /requests/<post id>`; empty = those routes answer 503. The attestor refuses the published dev key in real mode |
+| `REQUESTS_MAX`, `PRICE_QUOTES` | (attestor) request marks kept at most (50,000), and the ZEC price route on/off (1) |
 
 Files: `deploy/secrets/bot/x-tokens.json` (OAuth tokens, rotated by the bot; the directory is mounted read-write
-because the refresh token is replaced by rename) and the `bot-data` volume (named `zecdrop-bot-data`; the state file:
+because the refresh token is replaced by rename), `deploy/secrets/bot/request-key.pem` (the bot's Ed25519 request key,
+signed requests only; never replaced by the bot, and it cannot move money: a stolen one can only make fake confirm
+prompts, design 1.3) and the `bot-data` volume (named `zecdrop-bot-data`; the state file:
 newest mention id, answered ids, limit counters). Losing the state makes the next start answer nothing old (it skips
 the backlog) but resets the day's counters; losing the tokens file means one more `authorize.mjs` sign-in as @zecdrop.
 
@@ -263,6 +268,18 @@ docker run --rm -v "$PWD/deploy/secrets/bot:/s" node:24-slim sh -c 'chown -R 100
 docker compose -f deploy/compose.yml -p zecdrop --profile bot run --rm bot node bin/live-check.mjs   # reads only
 docker compose -f deploy/compose.yml -p zecdrop --profile bot up -d --build bot                     # BOT_X_MODE=dry first
 docker compose -f deploy/compose.yml -p zecdrop logs -f bot
+```
+
+Signed one-tap requests (once the `/r` page is deployed; until then leave `BOT_REQUEST_KEY_PATH` empty):
+
+```bash
+node services/bot/bin/request-keygen.mjs deploy/secrets/bot/request-key.pem   # prints BOT_REQUEST_PUBKEY=<hex>
+docker run --rm -v "$PWD/deploy/secrets/bot:/s" node:24-slim sh -c 'chown -R 1000:1000 /s && chmod 600 /s/request-key.pem'
+# deploy/.env: BOT_REQUEST_PUBKEY=<hex>  BOT_REQUEST_KEY_PATH=/run/bot-secrets/request-key.pem ; pin the same hex in the /r page
+docker compose -f deploy/compose.yml -p zecdrop up -d attestor          # the attestor reads the pinned key at start
+docker compose -f deploy/compose.yml -p zecdrop --profile bot up -d bot  # its start line prints the key it signs with
+curl -s https://<site>/api/attestor/pubkey      # bot_request_pubkey must equal that hex
+curl -s https://<site>/api/attestor/price/zec-usd
 ```
 
 If X refuses the bot's refresh token and the tokens file has nothing newer, it logs `fatal` and exits 3; sign in

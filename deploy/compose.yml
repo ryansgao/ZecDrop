@@ -57,6 +57,13 @@ services:
       # (services/attestor src/keeps.js).
       KEEPS_MAX: ${KEEPS_MAX:-50000}
       KEEPS_PER_ACCOUNT: ${KEEPS_PER_ACCOUNT:-200}
+      # One-tap requests (/requests/<post id>, FORMAT-v1 6.1): the bot's request-signing PUBLIC key, pinned here
+      # (services/bot/bin/request-keygen.mjs prints it). Empty: the routes answer 503 and the bot keeps /s links.
+      # Marks go to requests.jsonl in the attestor-data volume, 7 days past each request's expiry at most.
+      BOT_REQUEST_PUBKEY: ${BOT_REQUEST_PUBKEY:-}
+      REQUESTS_MAX: ${REQUESTS_MAX:-50000}
+      # GET /price/zec-usd: the attestor asks Kraken, Coinbase and CoinGecko (egress, as for api.x.com). 0 = off.
+      PRICE_QUOTES: ${PRICE_QUOTES:-1}
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
     volumes:
       - attestor-data:/data
@@ -85,6 +92,7 @@ services:
   # api.x.com: no port, no route through Envoy, not on the api network. Holds no money and no card secrets; its X
   # tokens are in deploy/secrets/bot/ (written by bin/authorize.mjs, rotated by the bot), its state in the bot-data
   # volume. BOT_X_MODE: dry (reads X, prints replies instead of posting) until the live check passes, then real.
+  # Signed requests need egress to the site too (the request status, SEND_HOST).
   bot:
     <<: *locked
     profiles: [bot]
@@ -106,6 +114,12 @@ services:
       BOT_REPLY_COST_USD: ${BOT_REPLY_COST_USD:-0.01}
       BOT_USER_READ_COST_USD: ${BOT_USER_READ_COST_USD:-0.010}
       BOT_DAILY_BUDGET_USD: ${BOT_DAILY_BUDGET_USD:-5}
+      # Signed one-tap requests (FORMAT-v1 6.1): the bot's own Ed25519 key, in the secrets directory beside the tokens
+      # (made by services/bot/bin/request-keygen.mjs). Set BOT_REQUEST_KEY_PATH=/run/bot-secrets/request-key.pem in
+      # deploy/.env together with the attestor's BOT_REQUEST_PUBKEY; empty = today's /s links. The bot asks the site's
+      # GET /api/attestor/requests/<post id> (egress to SEND_HOST) only when a sender is at the open-request limit.
+      BOT_REQUEST_KEY_PATH: ${BOT_REQUEST_KEY_PATH:-}
+      BOT_NETWORK: t
     volumes:
       - bot-data:/data
       # A directory, not the file: the refresh token rotates and is replaced by rename inside this directory.
