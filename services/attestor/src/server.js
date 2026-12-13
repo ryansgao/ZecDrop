@@ -29,6 +29,14 @@
 // Kept cards (BACKLOG D4, src/keeps.js), when a keep store is configured; same-origin only, a full session of the id only:
 //   POST /keeps { link: <v=2&n=&h=&r= fragment> }          -> { id, x_id, count }   (kept under HMAC(keep key, session id))
 //   POST /keeps/list {}                                     -> { x_id, keeps: [{ id, link, t }] }   (that id's only)
+// One-tap requests (FORMAT-v1 6.1, src/requests.js), when a request store and the bot's public key are configured:
+//   GET  /requests/<post id>?e=<expiry unix s>              -> { post_id, status: "open"|"expired" }
+//                                                              | { post_id, status: "sent", card, path: "/d/<card>" }
+//   POST /requests/<post id> { request: <signed fragment>, card: <short-link id> }   (same-origin only, a session of
+//                                                              the request's signed sender) -> { post_id, status: "sent", card, path, created }
+// ZEC price (src/price.js), when configured:
+//   GET  /price/zec-usd                                     -> { pair, usd_per_zec, at, max_age_s, used, sources[, testnet, label] }
+//                                                              | 503 { error: "price_unavailable", reason, sources }
 // A full session without a card (the kept-cards page): GET /oauth/start?return_to=&signin=full -> X -> #signed_in=1.
 // A sender signs in on the send page without a card: GET /oauth/start?return_to=&signin=1 -> X -> return_to#signed_in=1
 // (no attestation). That sign-in sets a SENDER session (src/session.js): 1 hour, sender proofs only, refused by
@@ -47,6 +55,7 @@ import { NETWORKS, computeIdentity, isXId } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropBusyPage, dropId, dropMissingPage, dropPage } from './drops.js';
 import { KEEP_DEFAULTS, canonicalKeep } from './keeps.js';
+import { REQUEST_DEFAULTS, REQUEST_TTL_SEC, verifyRequest } from './requests.js';
 import { RateLimiter } from './ratelimit.js';
 import { signSenderProof } from './sender.js';
 import { SENDER_SESSION_TTL_SEC, SESSION_TTL_SEC, SessionCutoffs, cleanHandle, mintSession, readSession, sessionKeyFrom } from './session.js';
@@ -124,6 +133,10 @@ export function createAttestor({
   dropLimits = {},
   keeps = null,
   keepLimits = {},
+  requests = null,
+  botPublicKey = null,
+  requestLimits = {},
+  price = null,
   publicOrigin = null,
   log = () => {},
 }) {
@@ -167,6 +180,9 @@ export function createAttestor({
   const keepIpLimiter = new RateLimiter({ ...(keepLimits.perIp ?? KEEP_DEFAULTS.perIp), now });
   const keepOwnerLimiter = new RateLimiter({ ...(keepLimits.perOwnerDay ?? KEEP_DEFAULTS.perOwnerDay), now });
   const keepDayLimiter = new RateLimiter({ ...(keepLimits.perDay ?? KEEP_DEFAULTS.perDay), now });
+  // One-tap request marks: per X account an hour; status reads per visitor a minute (their own bucket, as /d reads).
+  const requestXidLimiter = new RateLimiter({ ...(requestLimits.perXIdHour ?? REQUEST_DEFAULTS.perXIdHour), now });
+  const requestReadLimiter = new RateLimiter({ ...(requestLimits.readPerIp ?? REQUEST_DEFAULTS.readPerIp), now });
   const pageOrigin = publicOrigin ?? oauth?.returnOrigins?.[0] ?? null;
   // Tells write buckets apart in the log without keeping addresses: an HMAC under a key that lives only in this process.
   const ipTagKey = randomBytes(32);
@@ -388,6 +404,71 @@ export function createAttestor({
     return { id: put.id, x_id: s.xId, count: keeps.count(s.xId) };
   }
 
+  /**
+   * GET /requests/<post id>?e=<expiry>: open | sent (+ card) | expired. Only a sent mark is stored; "open" and "expired"
+   * come from the request's own expiry, which the caller reads from the signed link (the server keeps no copy of it).
+   */
+  function requestStatus(postId, url, req) {
+    if (!requests || !botPublicKey) throw new HttpError(503, 'requests_not_configured');
+    if (!requestReadLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+    if (!isXId(postId)) throw new HttpError(400, 'bad_post_id');
+    const have = requests.get(postId);
+    if (have) return { post_id: postId, status: 'sent', card: have.card, path: `/d/${have.card}` };
+    const e = url.searchParams.get('e');
+    if (!/^[1-9][0-9]{0,10}$/.test(e ?? '')) throw new HttpError(400, 'bad_expiry');
+    return { post_id: postId, status: now() >= Number(e) * 1000 ? 'expired' : 'open' };
+  }
+
+  /**
+   * POST /requests/<post id> { request, card }: the sender's page says "sent, as this card". Once per request, only by
+   * a session of the request's signed sender, only for a request the bot signed (pinned key) that has not expired, and
+   * only with a short link this site stores. Nothing but post id -> card (and the expiry, to delete it) is kept.
+   */
+  async function markRequest(postId, req) {
+    if (!requests || !botPublicKey) throw new HttpError(503, 'requests_not_configured');
+    requirePageOrigin(req);
+    if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+    if (!isXId(postId)) throw new HttpError(400, 'bad_post_id');
+    const s = currentSession(req);
+    if (!s) throw new HttpError(401, 'no_session');
+    const b = await readJson(req);
+    const keys = Object.keys(b).sort();
+    if (keys.length !== 2 || keys[0] !== 'card' || keys[1] !== 'request') throw new HttpError(400, 'bad_request');
+    const r = verifyRequest(botPublicKey, b.request);
+    if (!r) throw new HttpError(400, 'bad_request_signature');
+    if (r.p !== postId) throw new HttpError(400, 'request_post_mismatch');
+    if (!networks.includes(r.n)) throw new HttpError(400, 'bad_network');
+    if (s.xId !== r.from) throw new HttpError(403, 'not_request_sender');
+    if (typeof b.card !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(b.card)) throw new HttpError(400, 'bad_card');
+    const done = (card, created) => ({ post_id: postId, status: 'sent', card, path: `/d/${card}`, created });
+    // Checked and written with no wait in between (no await below), so two tabs cannot both mark it.
+    const have = requests.get(postId);
+    if (have) {
+      if (have.card === b.card) return done(have.card, false); // a retry after a lost answer
+      throw new HttpError(409, 'request_already_sent');
+    }
+    const nowS = Math.floor(now() / 1000);
+    if (nowS >= r.e) throw new HttpError(410, 'request_expired');
+    // A bot's request lives 24 h (a little clock slack): a longer one is not the bot's, and would be kept longer.
+    if (r.e > nowS + REQUEST_TTL_SEC + 600) throw new HttpError(400, 'bad_expiry');
+    if (drops) {
+      const drop = drops.get(b.card);
+      if (!drop) throw new HttpError(404, 'unknown_card');
+      // A card whose sender proof names another account was not made by this sender.
+      const sender = checkedDropSender(drop, publicKey, mode);
+      if (sender && sender.xId !== r.from) throw new HttpError(409, 'card_sender_mismatch');
+    }
+    if (!requestXidLimiter.room(s.xId)) throw new HttpError(429, 'request_rate_limited');
+    const m = requests.markSent(postId, b.card, r.e);
+    if (m.full) {
+      log({ event: 'request_store_full', n: requests.size });
+      throw new HttpError(507, 'store_full');
+    }
+    requestXidLimiter.hit(s.xId);
+    log({ event: 'request_sent', post_id: postId, card: b.card }); // no amount, no recipient
+    return done(m.card, true);
+  }
+
   /** GET /d/<id>: the preview page, or a plain "not found" page (never a JSON body: people and X's crawler land here). */
   function dropRoute(id, req, res) {
     if (!dropReadLimiter.hit(ipOf(req))) {
@@ -553,6 +634,17 @@ export function createAttestor({
         return sendJson(res, 200, await keepRoute(url.pathname, req)); // no CORS headers: same-origin only
       }
       if (drops && req.method === 'POST' && url.pathname === '/drops') return sendJson(res, 200, await putDrop(req));
+      if (url.pathname.startsWith('/requests/')) {
+        const postId = url.pathname.slice('/requests/'.length);
+        if (req.method === 'GET') return sendJson(res, 200, requestStatus(postId, url, req), cors);
+        if (req.method === 'POST') return sendJson(res, 200, await markRequest(postId, req)); // same-origin only
+      }
+      if (req.method === 'GET' && url.pathname === '/price/zec-usd') {
+        if (!price) throw new HttpError(503, 'price_not_configured');
+        if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
+        const q = await price.quote();
+        return sendJson(res, q.status, q.body, cors);
+      }
       if (drops && (req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/d/')) return dropRoute(url.pathname.slice(3), req, res);
       if (req.method === 'GET' && url.pathname === '/oauth/start') {
         const { location, cookie } = oauthStart(url, req);

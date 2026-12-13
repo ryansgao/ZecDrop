@@ -15,12 +15,20 @@
 //      is drops.jsonl next to the key (the same persistent volume).
 //      Kept cards (POST /keeps, /keeps/list; src/keeps.js, BACKLOG D4): KEEPS_MAX (50000), KEEPS_PER_ACCOUNT (200). The store
 //      is keeps.jsonl and its HMAC key keeps-key.json, both next to the attestor key (created on first start).
+//      One-tap requests (GET/POST /requests/<post id>; src/requests.js, FORMAT-v1 6.1): BOT_REQUEST_PUBKEY (the bot's
+//      request-signing public key, 64 hex, printed by services/bot/bin/request-keygen.mjs; unset = the routes answer 503),
+//      REQUESTS_MAX (50000). The store is requests.jsonl next to the key; records go 7 days after their request expires
+//      (pruned hourly and at start).
+//      Price (GET /price/zec-usd; src/price.js): PRICE_QUOTES (1 = on, 0 = off; default on in real mode, off in mock
+//      mode, which would otherwise call the exchanges from a dev machine).
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isLoopbackAddress, parseTrustedProxies } from '../src/http.js';
 import { loadOrCreateSigningKey } from '../src/keystore.js';
 import { DropStore } from '../src/drops.js';
 import { KeepStore, loadOrCreateKeepKey } from '../src/keeps.js';
+import { createPriceQuote } from '../src/price.js';
+import { RequestStore, parseBotPublicKey } from '../src/requests.js';
 import { SessionCutoffs } from '../src/session.js';
 import { createAttestor } from '../src/server.js';
 import { createLookup } from '../src/lookup.js';
@@ -59,6 +67,17 @@ const keepBounds = {
   ...(env.KEEPS_MAX ? { maxEntries: positiveIntEnv('KEEPS_MAX') } : {}),
   ...(env.KEEPS_PER_ACCOUNT ? { perOwner: positiveIntEnv('KEEPS_PER_ACCOUNT') } : {}),
 };
+const requestBounds = env.REQUESTS_MAX ? { maxEntries: positiveIntEnv('REQUESTS_MAX') } : {};
+let botPublicKey = null;
+if (env.BOT_REQUEST_PUBKEY) {
+  try {
+    botPublicKey = parseBotPublicKey(env.BOT_REQUEST_PUBKEY);
+  } catch (e) {
+    fail(e.message);
+  }
+}
+const priceOn = (env.PRICE_QUOTES ?? (mode === 'real' ? '1' : '0')) === '1';
+if (!['0', '1', undefined].includes(env.PRICE_QUOTES)) fail(`PRICE_QUOTES must be 1 or 0, not "${env.PRICE_QUOTES}"`);
 const keyPath = env.ATTESTOR_KEY_PATH || fileURLToPath(new URL('../.dev-data/attestor-key.json', import.meta.url));
 const oauth = env.X_CLIENT_ID
   ? {
@@ -83,6 +102,18 @@ const lookup = env.X_BEARER_TOKEN
   ? createLookup({ bearer: env.X_BEARER_TOKEN, capUsdPerMonth: Number(env.X_LOOKUP_CAP_USD ?? 2),
       statePath: join(dirname(keyPath), 'lookup-spend.json'), log: logLine })
   : null;
+// One-tap request marks: only with the bot's key pinned (a store without it would accept nothing).
+const requests = botPublicKey ? new RequestStore({ path: join(dirname(keyPath), 'requests.jsonl'), ...requestBounds, log: logLine }) : null;
+if (requests) {
+  requests.prune(); // records 7 days past their expiry go at start, and then every hour
+  setInterval(() => {
+    try {
+      requests.prune();
+    } catch (e) {
+      logLine({ event: 'requests_prune_failed', message: String(e?.message || e) });
+    }
+  }, 60 * 60 * 1000).unref();
+}
 const a = createAttestor({
   lookup,
   mode,
@@ -104,11 +135,15 @@ const a = createAttestor({
     key: keepKey,
     ...keepBounds,
   }),
+  requests,
+  botPublicKey,
+  price: priceOn ? createPriceQuote({ networks, log: logLine }) : null,
   publicOrigin: env.PUBLIC_ORIGIN || null,
   log: logLine,
 });
 const srv = a.server();
 srv.on('error', (e) => fail(String(e.message || e)));
-srv.listen(port, host, () => console.log(`attestor (${mode}, networks ${networks.join(',')}) on http://${host}:${srv.address().port}  pubkey=${a.pubkey}`));
+srv.listen(port, host, () => console.log(`attestor (${mode}, networks ${networks.join(',')}) on http://${host}:${srv.address().port}  pubkey=${a.pubkey}` +
+  `  requests=${botPublicKey ? `on (bot key ${env.BOT_REQUEST_PUBKEY})` : 'off'}  price=${priceOn ? 'on' : 'off'}`));
 // As PID 1 in a container node has no default SIGTERM handler; close and exit so `docker stop` does not wait 10 s.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => srv.close(() => process.exit(0)).closeAllConnections());
