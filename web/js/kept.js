@@ -54,7 +54,7 @@ async function refresh() {
   if (!xId) return signedOut();
   show('signin', false);
   markSignedIn(true); // the send page's check reads it (review 2)
-  setText('session-name', s.handle ? `@${s.handle} (X account #${xId})` : `X account #${xId}`);
+  setText('session-name', s.handle ? `@${s.handle}` : `X account #${xId}`);
   show('session', true);
   show('loading', true);
   let server = [];
@@ -68,9 +68,9 @@ async function refresh() {
     if (e.status === 401) {
       markSignedIn(false);
       signedOut();
-      return showError('Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to see your kept cards.');
+      return showError('Your sign-in has ended. Sign in with X again.');
     }
-    showError("Could not read this site's list of your kept cards just now. Reload in a minute. Cards this browser kept are shown below.");
+    showError("Couldn't load your kept cards just now. Reload in a minute. Cards this browser kept are shown below.");
   } finally {
     show('loading', false);
   }
@@ -96,11 +96,17 @@ function row(r) {
   const li = document.createElement('li');
   li.dataset.link = r.f;
   const p = document.createElement('p');
-  p.textContent = keptRowText(r) + (r.local ? ' · this browser only' : '');
+  p.textContent = keptRowText(r);
+  if (r.local) {
+    const l2 = document.createElement('span');
+    l2.className = 'l2';
+    l2.textContent = 'this browser only';
+    p.append(l2);
+  }
   const b = document.createElement('button');
   b.type = 'button';
-  b.className = 'primary';
-  b.textContent = 'Open this card';
+  b.className = 'pill'; // one pill per row: several rows never show several amber buttons
+  b.textContent = 'Open';
   // The tap that opens it: the claim page reads this (same tab, same origin) and opens the card with no second tap.
   b.addEventListener('click', () => {
     try {
@@ -128,7 +134,7 @@ $('signin-btn').addEventListener('click', () => {
 
 $('mock-go').addEventListener('click', async () => {
   const xId = normXId($('mock-id').value);
-  if (!xId) return showError('Enter a numeric X id.');
+  if (!xId) return showError('Enter an X account number.');
   try {
     await postJSON('/api/attestor/session/mock', { x_access_token: `mock:${xId}`, full: true });
     show('mock-signin', false);
@@ -146,7 +152,7 @@ $('signout-btn').addEventListener('click', async () => {
     $('list').replaceChildren();
     signedOut();
   } catch {
-    showError('Could not sign out just now. Try again.');
+    showError("Couldn't sign out just now. Try again.");
   }
 });
 

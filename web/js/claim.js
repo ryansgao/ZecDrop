@@ -28,6 +28,7 @@ import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'
 import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
 import { BAD_LINK_TEXT, engineErrorDetail } from './util.js'; // H1 fixes, own line for the same reason
 import { markSignedIn, setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
+import { amountBeforeOpenLine, FROM_CHECKED, FROM_UNCHECKED, shownHandle, unitOf, watchTitleText } from './util.js'; // design Z2, own line for the same reason
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -68,6 +69,7 @@ $('copy-page').addEventListener('click', async () => {
 // sign-in fragment is replaced at once: by the stashed card fragment, or (no stash in this tab) by nothing, so
 // attestations never linger in the address bar or history.
 let oauthDone = null;
+let badLinkTitle = null; // the heading over #bad-link (paintTitle)
 let oauthError = null;
 let restored = false; // a sign-in that came back in another tab: the card is shown again from CARD_KEPT
 const returned = oauthReturn(location.hash);
@@ -98,24 +100,26 @@ if (returned) {
     if (returned.kind === 'error') oauthError = oauthErrorText(returned.error);
   } else if (!stash && storageBlocked) {
     // Nothing could have been stashed (the sign-in button says so before leaving): say why, not that a tab lost it.
-    setText('bad-link', `You came back from X sign-in, but the card is not here. ${STORAGE_BLOCKED_TEXT} Then open the card link again.`);
+    badLinkTitle = "The card isn't in this tab";
+    setText('bad-link', `You came back from X sign-in, but the card isn't here. ${STORAGE_BLOCKED_TEXT} Then open the card link again.`);
     show('bad-link', true);
   } else if (!stash && returned.kind === 'error') {
     // Not necessarily a card: an expired send-page sign-in also comes back here (the attestor no longer knows where
     // it started), so say what went wrong and both ways back, without claiming a card was in this tab.
+    badLinkTitle = "The card isn't in this tab";
     setText('bad-link', `${oauthErrorText(returned.error)} No card is waiting for this sign-in in this tab: open the card ` +
       'link again (or go back to the send page) and sign in from there.');
     show('bad-link', true);
   } else if (!stash) {
-    setText('bad-link', 'You came back from X sign-in, but the card is not in this tab (it was opened in another tab, ' +
-      'or the browser cleared it). Open the card link again and sign in from there.');
+    badLinkTitle = "The card isn't in this tab";
+    setText('bad-link', 'You came back from X sign-in, but this tab lost the card. Open the card link again and sign in from there.');
     show('bad-link', true);
     // A successful sign-in set the session even so: then the card link needs one tap, not another sign-in.
     if (returned.kind === 'success') {
       readSession().then((s) => {
         if (!s) return;
         const name = s.handle ? `@${s.handle}` : `X account #${s.x_id}`;
-        setText('bad-link', `You are signed in with X now, but the card is not in this tab. Open the card link again and tap "Open the card as ${name}".`);
+        setText('bad-link', `You came back from X sign-in, but this tab lost the card. Open the card link again, then tap Open the card as ${name}.`);
       });
     }
   } else if (returned.kind === 'error') {
@@ -149,7 +153,8 @@ if (bearerGift) {
 
 /** A link this page cannot read: a plain heading and sentence, the parser's words folded (H1 fix 20). */
 function showBadLink(e) {
-  setText('title', "This link can't be opened");
+  badLinkTitle = "This link can't be opened";
+  setText('title', badLinkTitle);
   setTextWithDetails('bad-link', BAD_LINK_TEXT, errorLine(e));
   show('bad-link', true);
 }
@@ -159,8 +164,11 @@ if (state.link) {
   // Nothing from the link is shown as fact (FORMAT-v2 §2). v=2 binds from= and a= into the envelope, so an edited link
   // refuses to open; either way the amount shown after opening is the card's balance on the chain.
   setText('from', fromClaimText(l.from));
-  setText('amount-note', amountBeforeOpenText(l.amount));
+  setText('from-l2', l.from ? FROM_UNCHECKED : '');
+  setText('amount-note', amountBeforeOpenText(l.amount, l.network));
+  setText('amount-l2', amountBeforeOpenLine(l.amount));
   setText('network', NETWORK_NAME[l.network]);
+  document.querySelector('main').dataset.kind = 'sealed';
   show('card', true);
   showViewerWays(l.network);
   // The one exception (BACKLOG A2): a sender proof that verifies against the gate's attestor key upgrades the From row
@@ -168,8 +176,11 @@ if (state.link) {
   checkedSender(l, config).then((who) => {
     if (!who) return;
     setText('from', fromCheckedText(who));
+    setText('from-l2', FROM_CHECKED);
     $('from').classList.add('ok');
     $('from').dataset.checked = '1';
+    state.checkedHandle = shownHandle(who.handle);
+    paintTitle();
     setText('fields-note', senderCheckedNote(who, l.version, !!l.sender));
   });
   if (oauthError) showClaimError(oauthError);
@@ -258,7 +269,10 @@ function showClaimError(e) {
   show('wrong-signout', false);
   progress('');
   openStagesEnd(false);
-  setText('claim-error', typeof e === 'string' ? e : `Could not open the card: ${errorLine(e)}`);
+  setText('claim-error', typeof e === 'string' ? e : `Couldn't open the card: ${errorLine(e)}`);
+  $('claim-error').classList.remove('as-sub'); // the wrong-account line is the screen's sub-line (showWrongAccount)
+  state.wrongXId = null;
+  show('wrong-v2', false);
   show('claim-error', true);
   showRetry(!!state.retry);
   for (const id of ['signin-btn', 'mock-go', 'signout-btn']) $(id).disabled = false;
@@ -439,6 +453,7 @@ async function unsealed(secret, xId, role) {
   progress('');
   openStagesEnd(true);
   show('signin', false);
+  openedFrame(state.link.network);
   show('opened', true);
   $('opened').dataset.ready = '1';
   state.net = state.link.network;
@@ -453,11 +468,12 @@ async function openBearer(giftLink) {
   if (!card.link || !card.link.startsWith('https://gift.zodl.com/#')) throw new Error('not a card link');
   state.gift = card.link;
   state.net = card.n;
-  setText('opened-as', card.amount
-    ? `Someone sent you a ZEC card by link. The link says ${card.amount} ZEC.`
-    : 'Someone sent you a ZEC card by link.');
+  state.plainSub = card.amount ? `The link says ${card.amount} ${unitOf(card.n)}. Choose where it goes.` : 'Someone sent you ZEC by link. Choose where it goes.';
+  setText('opened-as', state.plainSub);
   setText('card-address', card.address);
   show('bearer-note', true);
+  document.querySelector('main').dataset.kind = 'plain';
+  openedFrame(card.n);
   show('opened', true);
   $('opened').dataset.ready = '1';
   setupHere();
@@ -521,20 +537,25 @@ function showAmount(sum) {
   if (!row) return;
   const st = cardChainState({ stated, ...sum, keepable: !!here.keepable });
   // Emptied by this page's own sweep: the result below says where the money went; no "ask the sender" warning.
-  if (st.state === 'claimed' && minedSweep(sum)) Object.assign(st, { text: 'moved out by your claim on this page', warn: '' });
+  if (st.state === 'claimed' && minedSweep(sum)) Object.assign(st, { text: 'Moved out by your claim on this page.', warn: '' });
   show('claimed-kept', st.state === 'claimed' && !!st.warn && !!here.keepable); // the warning's "Your kept cards", as a link
   setText(row, st.text);
   $(row).dataset.zats = String(sum.balanceZats);
   $(row).dataset.state = st.state;
-  setText('amount-warn', st.warn);
-  show('amount-warn', !!st.warn);
+  setDisplay(st.state === 'claimed' ? '0' : st.state === 'behind' ? '—' : zatsToZec(BigInt(sum.balanceZats)));
+  // An empty plain card: what the link says and how long a payment takes are the screen's sub-line.
+  const emptyPlain = !state.link && st.state === 'unfunded';
+  setText('opened-as', emptyPlain ? st.warn : state.plainSub ?? $('opened-as').textContent);
+  setText('amount-warn', emptyPlain ? '' : st.warn);
+  $('amount-warn').classList.toggle('loss', st.state === 'ready' && !!st.warn);
+  show('amount-warn', !!st.warn && !emptyPlain);
   // Check again reads the chain once more: offered while the money is not all there to move yet, never once this page
   // has sent it or the card is empty for good.
   show('amount-recheck', !here.done && !here.sent.length && st.state !== 'ready' && st.state !== 'claimed');
   if (st.state === 'claimed' && !here.sent.length) {
     showZodl(false);
     for (const id of ['here-actions', 'keep-why', 'send-form']) show(id, false);
-    if (state.role === 'sender') setText('opened-as', `${$('opened-as').textContent.replace(/ Redeeming it takes the money back\.$/, '')} It was already claimed, so there is nothing left to take back.`);
+    if (state.role === 'sender') setText('opened-as', `${$('opened-as').textContent.replace(/ Claiming it takes the money back\.$/, '')} It was already claimed, so there is nothing left to take back.`);
   }
 }
 
@@ -542,9 +563,10 @@ function showAmount(sum) {
  * The amount, from the chain (FORMAT-v2 §2): right after a card opens, scan it and put its balance in the Amount row.
  * Where this page cannot read the chain, say what the amount rests on instead. `row` is the element that shows it.
  */
-async function checkAmount(stated, version, row = 'amount-note') {
+async function checkAmount(stated, version, row = 'opened-amount') {
   if (!canReadChain()) {
     setText(row, amountUncheckedText({ stated, version }));
+    setDisplay(stated || '—');
     show(row, true);
     return;
   }
@@ -559,17 +581,18 @@ async function checkAmount(stated, version, row = 'amount-note') {
  */
 async function readAmount(finishedAfter = 0) {
   const { row, stated } = here.amountRow;
-  const says = stated ? `the link says ${stated} ZEC; ` : '';
   show('amount-recheck', false);
-  setText(row, `${says}checking the Zcash network…`);
+  setText(row, 'Checking the Zcash network…');
+  $(row).dataset.state = 'checking';
+  setDisplay(stated || '—');
   show(row, true);
   try {
     await scanOnce((p) => {
       const line = progressLine(p);
-      if (line && !here.busy) setText(row, `${says}${line}`);
+      if (line && !here.busy) setText(row, line);
     }, finishedAfter);
   } catch (e) {
-    setText(row, `${says}${engineMessage(e, { amountRow: true })}`);
+    setText(row, engineMessage(e, { amountRow: true }));
     show('amount-recheck', !here.done && engineErrorKind(errorLine(e)) !== 'chain');
   }
 }
@@ -593,10 +616,11 @@ function setupHere() {
   const ua = UA_PREFIX[state.net] || 'u1';
   for (const el of document.querySelectorAll('.ua-prefix')) el.textContent = ua;
   for (const el of document.querySelectorAll('.testnet-only')) el.hidden = state.net === 'm';
+  for (const el of document.querySelectorAll('.mainnet-only')) el.hidden = state.net !== 'm';
   $('send-to').placeholder = `${ua}…`;
   let off = null;
-  if (state.net === 'm') off = 'Claiming in the browser is testnet-only for now. Use Zodl above.';
-  else if (config.lightwalletd === false) off = 'This site has no Zcash network connection set up, so claiming here is off. Nothing has moved: keep the link and open it on this site again later.';
+  if (state.net === 'm') off = 'Claiming on this page is off right now (testnet only for now). Copy the link for Zodl instead.';
+  else if (config.lightwalletd === false) off = 'Claiming on this page is off right now: this site has no Zcash network connection. Nothing has moved; open the link here again later.';
   if (off) {
     setText('here-off', off);
     show('here-off', true);
@@ -953,7 +977,9 @@ function showSent(c, confirmed) {
   }
   $('txid').textContent = c.txid;
   $('tx').dataset.txid = c.txid;
-  setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, confirmed }));
+  $('tx').dataset.kind = c.kind;
+  setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, confirmed, network: state.net }));
+  if (!confirmed) setText('tx-title', watchTitleText({ confirmations: 0 }));
   show('tx', true);
   for (const id of ['here-error', 'here-progress', 'here-actions', 'keep-why', 'send-form', 'new-saved-row', 'amount-recheck']) show(id, false);
   if (confirmed) {
@@ -1115,8 +1141,10 @@ async function watchLoop(endpoint) {
       // An earlier try's answer was lost: show what the page is checking for, beside the error line above.
       const c = here.sent[here.sent.length - 1];
       $('txid').textContent = c.txid;
-      setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, maybe: true }));
+      setText('tx-line', sentText({ kind: c.kind, zec: c.valueZats != null ? zatsToZec(BigInt(c.valueZats)) : null, maybe: true, network: state.net }));
     }
+    setText('tx-title', watchTitleText({ confirmations: n, failures, wanted: CONFIRMATIONS_WANTED }));
+    $('tx').dataset.n = String(n);
     setText('confirmations', watchLineText({
       confirmations: n, height: mined?.height, kind, failures, wanted: CONFIRMATIONS_WANTED, network: state.net, sinceMs: (mined?.c ?? here.sent[0]).at,
     }));
@@ -1192,7 +1220,7 @@ function showSession(s, { offerOpen }) {
   }
   if (s) {
     const name = s.handle ? `@${s.handle}` : `X account #${s.x_id}`;
-    setText('session-name', s.handle ? `@${s.handle} (X account #${s.x_id})` : `X account #${s.x_id}`);
+    setText('session-name', name);
     setText('session-open', `Open the card as ${name}`);
   }
   const offer = !!s && offerOpen && !isOpened();
@@ -1231,8 +1259,8 @@ async function sessionClaim() {
         openStagesHide();
         signedOut();
         setText('claim-error', e.message === 'sender_only_session'
-          ? "This browser's sign-in is now the send page's one-hour sign-in, which cannot open cards. Sign in with X to open the card."
-          : 'Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
+          ? "This browser's sign-in is now the send page's one-hour sign-in, which can't open cards. Sign in with X to open the card."
+          : 'Your sign-in has ended. Sign in with X again.');
         show('claim-error', true);
         for (const id of ['signin-btn', 'signout-btn']) $(id).disabled = false;
         return;
@@ -1400,11 +1428,9 @@ async function finishOAuth({ stash, params }) {
  * is the account (nameFor). The likeliest fix, signing in with the other account, comes first (H1 fix 19).
  */
 function cannotOpenText(name) {
-  const wrong = 'Signed in with the wrong account? Sign out, then sign in with the X account this card was sent to.';
   return state.link.version === 2
-    ? `${name} can't open this card. Either it was sealed to a different account, or the link was changed ` +
-      `after it was made (for example, its amount or sender was edited). ${wrong} Otherwise ask the sender for the original link.`
-    : `${name} can't open this card: it was sealed to a different account. ${wrong}`;
+    ? `${name} can't open this card. It was sent to another account, or the link was changed.`
+    : `${name} can't open this card. Sign in with the account it was sent to.`;
 }
 
 // The account named on the page: its @handle once this page has read a session for it (showSession), else its number.
@@ -1416,15 +1442,18 @@ function nameFor(xId) {
 
 function openedAsText(name) {
   return state.role === 'recipient'
-    ? `Opened as ${name}.`
-    : `Opened as ${name}, the sender: this is your reclaim copy. Redeeming it takes the money back.`;
+    ? `Opened as ${name}. Choose where it goes.`
+    : `Opened as ${name}, the sender. Claiming it takes the money back.`;
 }
 
 /** The wrong-account line, with Sign out beside it when this browser's session is the account that tried. */
 function showWrongAccount(xId) {
   showClaimError(cannotOpenText(nameFor(xId)));
   state.wrongXId = xId;
+  $('claim-error').classList.add('as-sub'); // the screen's sub-line, under "Wrong X account"
+  show('wrong-v2', state.link.version === 2);
   show('wrong-signout', state.session?.x_id === xId);
+  paintTitle();
 }
 
 // ---- buttons ----
@@ -1472,11 +1501,10 @@ function retrySessionEnded(now) {
   dropRetry();
   if (now) {
     readSession().then((s) => showSession(s, { offerOpen: true }));
-    setText('claim-error', 'This browser is now signed in as another X account, so the earlier request was not sent. ' +
-      'The card stays sealed and safe. Start again from the button above.');
+    setText('claim-error', 'This browser is now signed in as another account, so nothing was sent. Open the card again.');
   } else {
     signedOut();
-    setText('claim-error', 'Your sign-in on this browser has ended (signed out elsewhere, or 30 days passed). Sign in with X to open the card.');
+    setText('claim-error', 'Your sign-in has ended. Sign in with X again.');
   }
   if (!isOpened()) show('claim-error', true);
 }
@@ -1492,7 +1520,7 @@ $('retry-key').addEventListener('click', async () => {
   for (const id of busy) $(id).disabled = false;
   if (state.retry !== r) return; // dropped meanwhile (a new sign-in, a sign-out, the attestation ran out)
   if (now === undefined) {
-    setText('claim-error', 'Could not check your sign-in just now, so nothing was sent. The card stays sealed and safe. Tap Try again in a moment.');
+    setText('claim-error', "Couldn't check your sign-in, so nothing was sent. Tap Try again.");
     return show('claim-error', true);
   }
   if (now !== r.xId) return retrySessionEnded(now);
@@ -1526,7 +1554,7 @@ addEventListener('focus', recheckKeptSignIn);
 function placePassButton(underTick) {
   const b = $('pass-start');
   if (underTick) $('new-saved-row').after(b);
-  else if (b.parentElement.id !== 'here-actions') $('send-start').after(b);
+  else if (b.parentElement.id !== 'here-actions') $('send-form').after(b);
 }
 
 $('send-start').addEventListener('click', () => {
@@ -1543,7 +1571,7 @@ $('send-start').addEventListener('click', () => {
 $('send-go').addEventListener('click', () => {
   const to = $('send-to').value.trim();
   if (!to) {
-    setText('here-error', `Paste your Zcash address first (a unified address, starting ${UA_PREFIX[state.net] || 'u1'}).`);
+    setText('here-error', `Paste your Zcash address first. It starts with ${UA_PREFIX[state.net] || 'u1'}.`);
     return show('here-error', true);
   }
   claimHere('send', to);
@@ -1591,6 +1619,15 @@ addEventListener('beforeunload', (e) => {
 $('copy-gift').addEventListener('click', async (ev) => {
   // No Zodl build opens a testnet card, so only a main-network card is told to paste it there (H1-F3).
   if (state.gift && (await copyText(state.gift, 'clip-fallback'))) flash(ev.target, state.net === 'm' ? 'Copied: now paste it in Zodl' : 'Copied');
+});
+
+// The new card's link for this site (testnet: no Zodl build opens it, so this is the one to send).
+$('copy-new-here').addEventListener('click', async (ev) => {
+  const link = $('new-card').dataset.link;
+  if (link && (await copyText(claimHereLink(location.origin, link), 'clip-fallback'))) {
+    flash(ev.target, 'Copied');
+    newCardSaved();
+  }
 });
 
 // ---- "Keep it with my X account" (BACKLOG D4; services/attestor src/keeps.js) ----
@@ -1729,3 +1766,49 @@ $('copy-keep').addEventListener('click', async (ev) => {
   const link = $('kept').dataset.link;
   if (link && (await copyText(link, 'clip-fallback'))) flash(ev.target, 'Copied: it opens only for your X account');
 });
+
+// ---- presentation (design Z2): the heading, the opened ticket's big amount, X's viewer strip. No behaviour here. ----
+
+/** The opened card's frame: unit, and X's viewer strip moved under the sub-line of the opened screen. */
+function openedFrame(net) {
+  for (const el of document.querySelectorAll('.unit-name')) el.textContent = unitOf(net);
+  $('opened-as').after($('inapp'));
+}
+
+/** The big amount in the opened ticket. */
+function setDisplay(text) {
+  setText('opened-display', text);
+}
+
+/** "Kept with @bob" from the kept line (keptText). */
+function keptTitle() {
+  return $('kept-line').textContent.split('. ')[0] || 'Kept';
+}
+
+/** The page's heading for what is on screen now; called whenever the page changes (MutationObserver below). */
+function paintTitle() {
+  const vis = (id) => !$(id).hidden;
+  const unit = unitOf(state.net ?? state.link?.network);
+  let t;
+  if (vis('bad-link')) t = badLinkTitle ?? "This link can't be opened";
+  else if (vis('tx')) {
+    const kind = $('tx').dataset.kind || here.kind;
+    t = kind === 'pass' ? 'Passed on' : kind === 'keep' ? keptTitle() : 'Sent';
+  } else if (vis('kept')) t = keptTitle();
+  else if (vis('new-card')) t = 'Pass it on';
+  else if (vis('opened')) {
+    const st = $('opened-amount').dataset.state;
+    const z = $('opened-amount').dataset.zats;
+    if (st === 'unfunded') t = 'Nothing on this card yet';
+    else if (st === 'claimed') t = 'Already claimed';
+    else if (st === 'behind' || st === 'checking' || !z || z === '0') t = 'Your card is open';
+    else t = `${zatsToZec(BigInt(z))} ${unit} is yours`;
+  } else if (state.wrongXId && vis('claim-error') && $('claim-error').classList.contains('as-sub')) t = 'Wrong X account';
+  else if (vis('card')) t = state.checkedHandle ? `@${state.checkedHandle} sent you ZEC` : 'Someone sent you ZEC';
+  else return;
+  if ($('title').textContent !== t) $('title').textContent = t;
+}
+new MutationObserver(paintTitle).observe(document.querySelector('main'), {
+  subtree: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'data-zats', 'class'],
+});
+paintTitle();

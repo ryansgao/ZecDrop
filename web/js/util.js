@@ -136,21 +136,29 @@ export function insecurePageText(loc) {
 export const STORAGE_BLOCKED_TEXT = 'This browser blocks storage for this site, which X sign-in needs: allow site data ' +
   'for this site, or use another browser.';
 
-/** Claim page: the sealed link's from= is advisory (outside the envelope), so it is shown as the link's claim only. */
+/** Claim page: the sealed link's from= is advisory (outside the envelope), so the From row names it with FROM_UNCHECKED under it. */
 export function fromClaimText(from) {
-  if (!from) return 'not given';
-  return /^[0-9]+$/.test(from) ? `the link says it is from X account #${from}` : `the link says it is from @${from}`;
+  if (!from) return 'Not shown';
+  return /^[0-9]+$/.test(from) ? `X account #${from}` : `@${from}`;
+}
+/** The From row's second line for a sender only the link names. */
+export const FROM_UNCHECKED = 'the link says, not checked';
+/** The From row's second line once the sender proof verified (fromCheckedText). */
+export const FROM_CHECKED = 'checked with X';
+
+/** "testnet ZEC" on testnet and regtest, "ZEC" on mainnet ('m' or the engine's 'mainnet'): said after every amount. */
+export function unitOf(network) {
+  return network === 'm' || network === 'mainnet' ? 'ZEC' : 'testnet ZEC';
 }
 
 /** Send page: the recipient is the reclaim account too (a card to yourself; signing in fills the reclaim field). */
-export const RECLAIM_IS_RECIPIENT_TEXT = 'This card goes to the same X account as its reclaim copy. Sending to yourself? Empty ' +
-  '"Reclaim copy goes to: your X account", then tap Make card again: you can already open a card sent to you.';
+export const RECLAIM_IS_RECIPIENT_TEXT = "The take-back account is the person you're sending to. Sending to yourself? Clear the take-back field.";
 
 /** Send page, sender not signed in: what the claim page's From row will show (fromClaimText of the link's from=). */
 export function unsignedSenderLine(from) {
   return from
-    ? 'You are not signed in with X, so the claim page shows the sender only as "the link says".'
-    : 'You are not signed in with X and the card has no reclaim copy, so the claim page names no sender ("not given").';
+    ? 'You\'re not signed in, so they see the sender only as "the link says".'
+    : "You're not signed in and there's no take-back copy, so no sender is shown.";
 }
 
 // ---- sender checked with X (BACKLOG A2; FORMAT-v1 §2 key p) ----
@@ -170,7 +178,7 @@ export const shownHandle = (h) => String(h).toLowerCase();
 
 /** The From row once the link's sender proof verified (`who` from packages/seal verifySenderProof). */
 export function fromCheckedText(who) {
-  return `@${shownHandle(who.handle)} — checked with X`;
+  return `@${shownHandle(who.handle)} ✓`;
 }
 
 /**
@@ -181,19 +189,12 @@ export function fromCheckedText(who) {
  */
 export function senderCheckedNote(who, version, hasReclaim = false) {
   const h = shownHandle(who.handle);
-  const edited = version === 2
-    ? 'A link changed after it was made does not open, and its sender no longer shows as checked. '
-    : 'A link changed after it was made no longer shows its sender as checked. ';
-  // A link with a reclaim copy (s=) is also sealed to the account the sender chose for it. The proof binds that copy's
+  const edited = version === 2 ? " A link changed after it was made won't open." : ' An older link: if it was changed, its sender no longer shows as checked.';
+  // A link with a take-back copy (s=) is also sealed to the account the sender chose for it. The proof binds that copy's
   // bytes, not whose it is, so the page does not say it is @h's (G2 review).
-  const who2 = hasReclaim
-    ? `@${h} made it for one X account. Only that account can open it, and also the X account the sender chose for a ` +
-      'copy to take it back'
-    : `@${h} made it for one X account, and only that account can open it`;
-  return `Whoever made this link was signed in with X as @${h} (X account #${who.xId}); X confirmed that ` +
-    `handle on ${dayText(who.iat)}. Handles can change; the account number does not. Anyone can state any amount in a ` +
-    `link, so the amount is read from the Zcash network once the card opens. ${edited}${who2}: a checked sender does ` +
-    'not mean the card was meant for you, since anyone can pass a link on.';
+  const also = hasReclaim ? " The sender's take-back account can open it too." : '';
+  return `@${h} was signed in with X as account #${who.xId} when making this link (checked ${dayText(who.iat)}). ` +
+    `Handles can change; account numbers don't. The amount is read from the Zcash network once it opens.${edited}${also}`;
 }
 
 /**
@@ -254,10 +255,10 @@ export function sendSignInErrorText(code) {
  * card sealed to this account on this browser, the reclaim copies of the cards made here included, so it says so.
  */
 export function senderScopeText(s) {
-  if (s.sender_only) return 'This sign-in only marks the links you make here, cannot open any card, and ends within an hour.';
+  if (s.sender_only) return "This sign-in only adds your name to cards you make here, can't open any card, and ends within an hour.";
   const until = Number.isSafeInteger(s.expires) ? ` until ${dayText(s.expires)}` : '';
-  return `This browser stays signed in to this X account${until}, so it can also open cards sealed to this ` +
-    'account, including the reclaim copies of the cards you make. Sign out when you are done if others use this device.';
+  return `Your sign-in lasts${until} on this browser. It also opens cards sent to this account, your take-back copies ` +
+    'included: sign out when you are done if others use this device.';
 }
 
 /**
@@ -280,8 +281,12 @@ export function sendSignInReturn(hash) {
  * The Amount row before a sealed card opens. The link's `a` is never shown as fact: on a v=2 link the envelope binds
  * it (an edited link refuses to open), on any link the real amount is read from the chain once the card opens.
  */
-export function amountBeforeOpenText(amount) {
-  return amount ? `the link says ${amount} ZEC; the real amount shows once the card opens` : 'shows once the card opens';
+export function amountBeforeOpenText(amount, network = null) {
+  return amount ? `${amount} ${unitOf(network)}` : 'Shown when it opens';
+}
+/** The Amount row's second line before a sealed card opens ('' when the link states no amount). */
+export function amountBeforeOpenLine(amount) {
+  return amount ? 'the link says · checked when it opens' : '';
 }
 
 // ---- the card's state on the chain, and what a failed claim means (claim page, packages/engine) ----
@@ -364,6 +369,7 @@ export function cardChainState({
 } = {}, nowMs = Date.now()) {
   const bal = BigInt(balanceZats ?? 0);
   const spendable = BigInt(spendableZats ?? 0);
+  const unit = unitOf(network);
   if (bal === 0n) {
     if (BigInt(spentZats ?? 0) > 0n) {
       const ago = Number.isFinite(lastSpentHeight) && Number.isFinite(tip) ? agoText(tip - lastSpentHeight) : '';
@@ -372,49 +378,43 @@ export function cardChainState({
       const z = zatsToZec(orchard);
       return {
         state: 'claimed',
-        text: orchard > 0n ? `already claimed: only ${z} ZEC in the old Orchard pool is left on this card` : 'already claimed: nothing is left on this card',
-        warn: `${stated ? `The link says ${stated} ZEC, but this` : 'This'} card was already claimed${ago}: the money was moved out of it` +
-          (orchard > 0n
-            ? `, except ${z} ZEC in the old Orchard pool, which stays on the card: this page cannot move it, ` +
-              `${zodlOpens(network) ? 'but Zodl can' : 'and no wallet opens testnet cards yet'}. `
-            : '. ') +
-          'If you claimed it yourself (here or in a wallet), the money is in your wallet, or in the new card link you were shown then' +
-          `${keepable ? ', or under Your kept cards if you kept it with your X account' : ''}. ` +
-          'If not, the sender may have taken it back, or someone else had the link: ask the sender.',
+        text: orchard > 0n ? `The money has left this card${ago}, except ${z} ${unit} in the old Orchard pool.` : `The money has left this card${ago}.`,
+        warn: (orchard > 0n
+          ? `The ${z} ${unit} in the old Orchard pool stays on the card: this page can't move it${zodlOpens(network) ? ', but Zodl can' : ', and no wallet opens testnet cards yet'}. `
+          : '') +
+          `Claimed it yourself? It's in your wallet, or the new card link you were shown${keepable ? ', or Your kept cards' : ''}. ` +
+          'If not, ask the sender.',
       };
     }
     const behind = serverBehind({ birthday, tip, tipTime }, nowMs);
     if (behind) {
       return {
         state: 'behind',
-        text: 'not visible yet: the Zcash network server this page uses is behind',
-        warn: `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
-          `so it cannot see this card's money yet. Nothing has moved. ${zodlOpens(network) ? 'Use Copy link for Zodl, or tap' : 'Tap'} ` +
-          'Check again in a few minutes: it reads the network again.',
+        text: `Our Zcash server is behind${behind.minutes ? ` (its newest block is ${behind.minutes} minutes old)` : ''}. Nothing has moved.`,
+        warn: zodlOpens(network) ? 'Use Copy link for Zodl, or tap Check again in a few minutes.' : 'Tap Check again in a few minutes.',
       };
     }
     const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
     const shows = isTestNetwork(network)
-      ? `If it was just sent, it usually shows up within a few minutes, but ${TESTNET_WAIT}; it can be moved about ${confirmMin} minutes after it shows up: `
-      : `If it was just sent, the money shows up within a block or two (about a minute) and can be moved about ${confirmMin} minutes after that: `;
+      ? `Test-network payments can take 10 minutes or more, and it can be moved about ${confirmMin} minutes after it shows up.`
+      : `A payment shows up about a minute after it's sent, and can be moved about ${confirmMin} minutes later.`;
     return {
       state: 'unfunded',
-      text: 'nothing on the Zcash network yet',
-      warn: `${stated ? `The link says ${stated} ZEC, but nothing` : 'Nothing'} has arrived on this card yet. ${shows}` +
-        'keep this page open and tap Check again then. If it stays empty, ask the sender: they may not have paid it yet.',
+      text: 'Not there yet',
+      warn: `${stated ? `The link says ${stated} ${unit}, but nothing` : 'Nothing'} has arrived yet. ${shows} Tap Check again then.`,
     };
   }
   const wait = blocksToWait > 0 ? `in ${blocksWaitText(blocksToWait)}` : 'in a few minutes';
   let state = 'ready';
-  let text = `${zatsToZec(bal)} ZEC on the Zcash network`;
+  let text = 'On the Zcash network. Ready to move.';
   if (spendable === 0n) {
     state = 'pending';
-    text += `, not confirmed yet: it can be moved ${wait}`;
+    text = `Not confirmed yet. Ready ${wait}.`;
   } else if (spendable < bal) {
     state = 'partial';
-    text += `: ${zatsToZec(spendable)} ZEC confirmed now, all of it ${wait}`;
+    text = `${zatsToZec(spendable)} ${unit} ready now, all of it ${wait}.`;
   }
-  const warn = stated && bal < zecToZats(stated) ? `The link says ${stated} ZEC, but the card holds only ${zatsToZec(bal)} ZEC.` : '';
+  const warn = stated && bal < zecToZats(stated) ? `The link said ${stated} ${unit}; the card holds ${zatsToZec(bal)} ${unit}.` : '';
   return { state, text, warn };
 }
 
@@ -431,29 +431,29 @@ export function amountOnChainText(args, nowMs = Date.now()) {
  */
 export function sweepRefusalText(sum, nowMs = Date.now(), { sealed = false } = {}) {
   const st = cardChainState(sum, nowMs);
-  if (st.state === 'claimed') return st.warn;
+  if (st.state === 'claimed') return `This card was already claimed. ${st.warn}`;
   // The answer to every other refusal is to wait. On a sealed card that means waiting here: trying again from this page
   // is free, while each reopen of the link counts against the card's few opens an hour (relayer per-identity limit).
   const stay = sealed ? ` ${SEALED_STAY}` : '';
-  if (st.state === 'behind' || st.state === 'unfunded') return `${st.warn}${stay}`;
+  if (st.state === 'behind') return `${st.text} ${st.warn}${stay}`;
+  if (st.state === 'unfunded') return `${st.warn}${stay}`;
   const wait = sum.blocksToWait > 0 ? `in ${blocksWaitText(sum.blocksToWait)}` : 'in a few minutes';
-  if (st.state === 'pending') return `The money on this card is not confirmed yet, so nothing moved. Try again ${wait}.${stay}`;
+  if (st.state === 'pending') return `Not confirmed yet, so nothing moved. Try again ${wait}.${stay}`;
   if (st.state === 'partial') {
     const pending = BigInt(sum.balanceZats) - BigInt(sum.spendableZats);
-    return `${zatsToZec(pending)} ZEC of the ${zatsToZec(BigInt(sum.balanceZats))} ZEC on this card is not confirmed yet, so nothing moved. ` +
-      `Try again ${wait} to move all of it in one go.${stay}`;
+    return `${zatsToZec(pending)} of ${zatsToZec(BigInt(sum.balanceZats))} ${unitOf(sum.network)} isn't confirmed yet, so nothing moved. ` +
+      `Try again ${wait}.${stay}`;
   }
   // All confirmed, but less than the claim's network fee (the engine's sweep is 0; only reachable by paying the card
   // address straight, as the send page refuses such small cards). Waiting does not help, so no "try again".
   if (sum.sweepZats != null && BigInt(sum.sweepZats) === 0n) {
-    return `This card holds ${zatsToZec(BigInt(sum.balanceZats))} ZEC, too little to pay the network fee of a claim, so nothing ` +
-      'can be moved from it. Nothing moved.';
+    return "This card holds too little to pay a claim's fee. Nothing moved.";
   }
   return null;
 }
 
 /** Why to wait on this page rather than reopen a sealed card's link (sweepRefusalText). */
-export const SEALED_STAY = 'Try again from this page: reloading or reopening the link opens the card again, and a card can be opened only a few times an hour.';
+export const SEALED_STAY = 'Try again from this page; reopening the link uses one of its few opens an hour.';
 
 // Zebra answers every mempool refusal with one code (-25), so the code says nothing; only these texts mean that
 // another transaction already spends the card's money (zebra-rpc mempool errors; consensus double-spend errors).
@@ -561,7 +561,7 @@ export function engineErrorDetail(message) {
 }
 
 /** The claim page's line for a link it cannot read (H1 fix 20); the parser's words go under "Technical details". */
-export const BAD_LINK_TEXT = 'This link is cut off or was changed. Ask the sender to send it again, and copy the whole link.';
+export const BAD_LINK_TEXT = "It's cut off or was changed. Ask the sender to send it again, and copy all of it.";
 
 /**
  * One line for an engine error, with a next step, when nothing of this page's may have reached the network. The claim
@@ -666,19 +666,26 @@ export function sweepFailureText({
 }
 
 /** The line above the transaction id once a sweep is handed to the network: in a block (`confirmed`) or not yet. */
-export function sentText({ kind, zec, confirmed = false, maybe = false }) {
-  const amount = zec ? `${zec} ZEC` : 'the money';
-  const where = kind === 'pass' ? 'into the new card' : kind === 'keep' ? 'into the card kept with your X account' : 'to your address';
-  if (maybe) return `Checking whether this transaction reached the network (if it did, ${amount} is on its way ${where}):`;
-  if (confirmed) {
-    if (kind === 'pass') return `Moved ${amount} into the new card. The old link is now empty.`;
-    if (kind === 'keep') {
-      return `Moved ${amount} into the card kept with your X account. Only that account can open it, and the old link is now empty, so ` +
-        'the sender can no longer take it back. Find it again on any device under Your kept cards.';
-    }
-    return `Sent ${amount} to your address. This card is now empty.`;
+export function sentText({ kind, zec, confirmed = false, maybe = false, network = null }) {
+  const amount = zec ? `${zec} ${unitOf(network)}` : 'The money';
+  if (maybe) {
+    const where = kind === 'pass' ? 'into the new card' : kind === 'keep' ? 'into the card kept with your X account' : 'to your address';
+    return `Checking whether this transaction reached the network. If it did, ${zec ? amount : 'the money'} is on its way ${where}.`;
   }
-  return `Sent to the network: ${amount} on its way ${where}. Keep ${kind === 'pass' || kind === 'keep' ? 'the old link' : 'this link'} until the first confirmation below.`;
+  if (confirmed) {
+    if (kind === 'pass') return `${amount} is in the new card. The old link is empty.`;
+    if (kind === 'keep') return `${amount} is in the card kept with your X account. The sender can't take it back anymore.`;
+    return `${amount} is in your wallet. This card is now empty.`;
+  }
+  if (kind === 'pass') return `${amount} is moving into the new card. Keep the old link until the first block.`;
+  if (kind === 'keep') return `${amount} is moving into the card kept with your X account. Keep the old link until the first block.`;
+  return `${amount} is on its way to your address. Keep this link until the first block.`;
+}
+
+/** The title over the confirmations line (watchLineText): what the watch is waiting for, or that it is done. */
+export function watchTitleText({ confirmations = 0, failures = 0, wanted = 10 }) {
+  if (!confirmations) return failures >= 3 ? 'Checking' : 'Waiting for the first block';
+  return confirmations >= wanted ? 'Done' : `${confirmations} of ${wanted} confirmations`;
 }
 
 /**
@@ -691,19 +698,17 @@ export function watchLineText({ confirmations = 0, height = null, kind, failures
   if (!confirmations) {
     if (!down && isTestNetwork(network)) {
       const ago = minutesSince(sinceMs, Date.now());
-      return `Waiting for the first block. On the test network this can take 10 minutes or more; this page updates by itself.${ago ? ` Sent ${ago} ago.` : ''}`;
+      return `On the test network this can take 10 minutes or more.${ago ? ` Sent ${ago} ago.` : ''}`;
     }
-    if (!down) return 'Waiting for the first block (about 25 seconds)…';
-    return "Can't reach the Zcash network server to check on it just now; still trying. If it went out, it shows " +
-      `${pass ? 'on the new card' : 'in your wallet'} within about 20 minutes. If not, open this card link again to check.`;
+    if (!down) return 'About 25 seconds.';
+    return "Can't reach the Zcash server; still trying. If it went out it shows " +
+      `${pass ? 'on the new card' : 'in your wallet'} within 20 minutes.`;
   }
   const keep = kind === 'keep';
   if (confirmations >= wanted) {
-    return `${confirmations} confirmations (mined in block ${height}). Done${pass ? ': the new card can be claimed now.' : keep ? ': your kept card can be opened and sent on now.' : '.'}`;
+    return `In block ${height}.${pass ? ' Done. The new card can be claimed now.' : keep ? ' Done. You can send it on now.' : ''}`;
   }
-  return `${confirmations} of ${wanted} confirmations (mined in block ${height}).` + (pass ? ' The new card can be claimed once all are in.' : '') +
-    (keep ? ' Your kept card can be sent on once all are in.' : '') +
-    (down ? " Can't reach the Zcash network server just now to count more; still trying." : '');
+  return `In block ${height}.` + (down ? " Can't reach the Zcash server to count more; still trying." : '');
 }
 
 /** Another claim of the card is in a block, so the page's own sweep can never be. */
@@ -729,11 +734,8 @@ export function sweepExpiredText({ newCard = false } = {}) {
  * first claim in a block wins. '' when there is nothing to add.
  */
 export function raceNoteText({ role, hasSenderCopy }) {
-  if (role === 'sender') return 'If the recipient claims it at the same time, whichever claim reaches a block first gets the money.';
-  if (role === 'recipient' && hasSenderCopy) {
-    return 'The sender also holds a copy of this card and can take the money back until you claim it. Claim it soon: ' +
-      'whichever claim reaches a block first gets the money.';
-  }
+  if (role === 'sender') return 'If they claim it at the same moment, the first claim in a block gets the money.';
+  if (role === 'recipient' && hasSenderCopy) return 'The sender can still take it back until you claim it.';
   return '';
 }
 
@@ -743,9 +745,9 @@ export function raceNoteText({ role, hasSenderCopy }) {
  * `version` is 1 or 2 for sealed links, 'bearer' for a plain card link.
  */
 export function amountUncheckedText({ stated, version }) {
-  if (!stated) return 'your wallet shows it after you redeem';
-  const note = version === 2 ? ' (the link was not edited after it was made)' : version === 1 ? ' (an older link: not checked)' : '';
-  return `the link says ${stated} ZEC${note}; your wallet shows the real amount`;
+  if (!stated) return 'Your wallet shows it after you claim.';
+  const note = version === 2 ? ' (not edited since it was made)' : version === 1 ? ' (an older link: not checked)' : '';
+  return `The link says${note}. Your wallet shows the real amount.`;
 }
 
 /**
@@ -899,8 +901,7 @@ export function sessionErrorText(e) {
 }
 
 /** Shown once a key release runs well past its usual 7-10 s (claim.js getKey): a slow MPC answer can take a minute or more. */
-export const KEY_STILL_WAITING = 'Still waiting for the key network. It can take a minute or more; keep this page open. ' +
-  'The card stays sealed and safe while you wait.';
+export const KEY_STILL_WAITING = 'Still unlocking. It can take a minute. Keep this page open.';
 
 /**
  * A failed POST /api/near/claim whose key may still arrive: 'timeout' (the relayer stopped waiting, near_timeout, or the
@@ -919,12 +920,10 @@ export function keyWaitKind(err) {
  * has run out.
  */
 export function keyWaitText(kind, canRetry) {
-  const what = kind === 'dropped'
-    ? 'The connection to this site dropped or could not be made.'
-    : 'The key network is taking longer than usual to answer.';
+  const what = kind === 'dropped' ? 'The connection dropped.' : 'The key network is slow.';
   return `${what} The card stays sealed and safe. ` + (canRetry
-    ? 'Tap Try again and keep this page open while it works; it picks up the same request, with no new sign-in.'
-    : 'Start again from the button above, and keep this page open while it works.');
+    ? 'Tap Try again and keep this page open.'
+    : 'Start again from the button above, and keep this page open.');
 }
 
 /** The unsealed card link the send page hands out in "Send by message" mode: Zodl's gift.zodl.com form only. */
@@ -940,10 +939,9 @@ export function isGiftLink(link) {
  */
 export function bearerShareText({ network = null, host = null } = {}) {
   if (!zodlOpens(network) && host) {
-    return 'I sent you some testnet ZEC (TAZ, no value). This link is the money, but no wallet opens testnet cards yet: ' +
-      `in the link, change gift.zodl.com/ to ${host}/c, open it in your browser and tap Send to my Zcash address.`;
+    return `I sent you testnet ZEC (no value). To claim it, change gift.zodl.com/ in the link to ${host}/c and open it in your browser.`;
   }
-  return "I sent you some ZEC (private Zcash). This link is the money: copy it, then paste it in your Zcash wallet's Redeem Gift Card.";
+  return 'I sent you ZEC. Copy this link, then paste it in Zodl → Redeem Gift Card.';
 }
 
 /** ZEC decimal string -> zats (BigInt). Throws on a bad amount. */
@@ -1011,70 +1009,53 @@ export function fundingState(sum, wantZats, nowMs = Date.now(), { sinceMs = null
   const spendable = BigInt(sum?.spendableZats ?? 0);
   const minConf = Math.max(1, Number(sum?.minConfirmations) || FUNDED_CONFIRMATIONS);
   const orchard = BigInt(sum?.unsupportedOrchardZats ?? 0);
+  const unit = unitOf(sum?.network);
   const warn = orchard > 0n
-    ? `${zatsToZec(orchard)} ZEC reached the card in the old Orchard pool, which the claim page cannot move ` +
-      `${zodlOpens(sum?.network) ? '(Zodl can)' : '(and no wallet opens testnet cards yet)'}, ` +
-      'and is not counted here. Pay from a wallet that sends to the Ironwood pool.'
+    ? `${zatsToZec(orchard)} ${unit} came in the old Orchard pool and can't be claimed here${zodlOpens(sum?.network) ? ' (Zodl can)' : ''}. ` +
+      'Pay from a wallet that sends to Ironwood.'
     : '';
   const out = (state, text, requestZats, done = false) => ({ state, text, warn, requestZats, done });
   if (bal === 0n) {
     if (BigInt(sum?.spentZats ?? 0) > 0n) {
-      return out('claimed', 'This card was funded and its money has already moved out: it was claimed, or taken back. Nothing more to do here.', null, true);
+      return out('claimed', 'The money has left this card: claimed or taken back.', null, true);
     }
     const behind = serverBehind(sum ?? {}, nowMs);
     if (behind) {
-      return out('behind', `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
-        'so it cannot see a payment yet. This page keeps checking.', want);
+      return out('behind', `Our Zcash server is a few minutes behind${behind.minutes ? ` (its newest block is ${behind.minutes} minutes old)` : ''}. ` +
+        'This page keeps checking.', want);
     }
     if (isTestNetwork(sum?.network)) {
       const so = minutesSince(sinceMs, nowMs);
-      return out('waiting', `Waiting for the payment. Usually a few minutes; ${TESTNET_WAIT}. This page updates by itself. ` +
-        `If you already paid, do not pay again.${so ? ` Checking for ${so} so far.` : ''}`, want);
+      return out('waiting', `On the test network this can take 10 minutes or more. Don't pay twice.${so ? ` ${so} so far.` : ''}`, want);
     }
-    return out('waiting', 'Waiting for the payment. It shows here once it is in a block, about a minute after you send it ' +
-      '(a payment still waiting for a block cannot be seen yet). This page keeps checking.', want);
+    return out('waiting', 'It shows up about a minute after your wallet sends it.', want);
   }
   const blocksLeft = Math.max(0, Number(sum?.blocksToWait) || 0);
-  const confs = Math.min(minConf - 1, Math.max(1, minConf - blocksLeft));
-  const confText = `${confs} of ${minConf} confirmations: it can be claimed in ${blocksWaitText(Math.max(1, blocksLeft))}`;
   if (bal < want) {
     const missing = want - bal;
-    const arrived = spendable >= bal ? `with the ${minConf} confirmations a claim needs` : confText;
-    // The ask keeps the full 10,000-zat fee reserve, but the claim pays the ZIP 2009 fee (2,000 zats for one note), so a
-    // card paid its face value or a little more already gives the recipient about that. Say what the card holds, and what
-    // a claim now would give (the engine's sweep after its actual fee; confirmed money only, so only once all of it is).
-    const face = want > FEE_RESERVE_ZATS ? want - FEE_RESERVE_ZATS : 0n;
-    const holds = bal < face ? 'Until then the card holds less than you entered.'
-      : `The card holds the ${zatsToZec(face)} ZEC you entered, but not all of the fee reserve that pays for the claim.`;
-    const sweep = BigInt(sum?.sweepZats ?? 0);
-    const gets = spendable >= bal && sweep > 0n ? ` Claimed now, the recipient gets ${zatsToZec(sweep)} ZEC.` : '';
-    return out('short', `Less than asked: ${zatsToZec(bal)} ZEC arrived (${arrived}), ${zatsToZec(missing)} ZEC short of the ` +
-      `${zatsToZec(want)} ZEC asked. Send the missing ${zatsToZec(missing)} ZEC to the same address: the code and request above ` +
-      `now ask for it. ${holds}${gets}`, missing);
+    return out('short', `${zatsToZec(bal)} arrived. Send the missing ${zatsToZec(missing)} ${unit} to the same address; the code now asks for it.`, missing);
   }
-  const more = bal > want ? ` (more than the ${zatsToZec(want)} ZEC asked)` : '';
+  const more = bal > want ? ' (more than asked)' : '';
   if (spendable >= want) {
-    return out('funded', `Funded: ${zatsToZec(bal)} ZEC on the card${more}, with the ${minConf} confirmations a claim needs. ` +
-      'The recipient can claim it now.', null, true);
+    return out('funded', `${zatsToZec(bal)} ${unit}${more} is on the card. It can be claimed now.`, null, true);
   }
-  return out('seen', `Seen in a block: ${zatsToZec(bal)} ZEC on the card${more}, ${confText}. This page keeps checking.`, null);
+  return out('seen', `${zatsToZec(bal)} ${unit}${more} arrived. Ready to claim in ${blocksWaitText(Math.max(1, blocksLeft))}.`, null);
 }
 
 /**
  * The send page's "Fund it" paragraph for a funding watch state (fundingState), or null to keep the page's own ask (send
  * the face value plus the fee reserve): what is true now, so nobody pays a card twice or pays the full amount again.
  */
-export function fundStepText(state, requestZats = null) {
+export function fundStepText(state, requestZats = null, network = null) {
   switch (state) {
     case 'short':
-      return `Send the missing ${zatsToZec(BigInt(requestZats))} ZEC to the card's address: the code and the request below ` +
-        "now ask for it. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.";
+      return `Send the missing ${zatsToZec(BigInt(requestZats))} ${unitOf(network)}.`;
     case 'seen':
-      return 'The payment is in a block: nothing more to send. This page says below when it has the confirmations a claim needs.';
+      return 'Paid. Waiting for confirmations.';
     case 'funded':
-      return 'The card is funded: nothing more to send.';
+      return 'Paid. Nothing more to send.';
     case 'claimed':
-      return "Nothing more to send: this card's money has already moved out.";
+      return 'Nothing more to send. The money has moved out.';
     default:
       return null;
   }
@@ -1094,14 +1075,10 @@ export function fundingCheckStops(message) {
  */
 export function fundingCheckErrorText(message, { network = null } = {}) {
   if (fundingCheckStops(message)) {
-    return 'Could not check the Zcash network: the server this site uses is on a different Zcash network, so this page ' +
-      'stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed' +
-      (zodlOpens(network)
-        ? ', and the card can still be redeemed in Zodl (Copy link for Zodl on the claim page gives the link to paste).'
-        : '. The claim page uses the same server, so keep the card link and open it there later.');
+    return "Our Zcash server is on another network, so this page stopped checking. A payment you sent is not affected" +
+      (zodlOpens(network) ? '; the card can still be redeemed in Zodl.' : '; keep the card link and open it later.');
   }
-  const why = engineErrorKind(message) === 'busy' ? "this site's connection to it is busy" : 'the server did not answer';
-  return `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`;
+  return "Can't reach the Zcash network right now. Retrying. A payment you sent is not affected.";
 }
 
 /**
@@ -1137,8 +1114,7 @@ export function safariLink(href) {
  * Said with the result when the recipient's @handle is not known (a numeric id with production lookup, which never
  * turns an id into a handle): the post then tags nobody, so X tells the recipient nothing (G2 review).
  */
-export const UNTAGGED_POST_TEXT = 'This page knows only the account number, not its @handle, so the post names nobody and ' +
-  'X will not tell them about it. Add their @handle to the post on X, or send them the link yourself.';
+export const UNTAGGED_POST_TEXT = "Only that X account can open it. X won't tell them, so send them the link too.";
 
 /**
  * Text of the reply the sender posts. Amount is hidden by default (design §0). With no @handle known the post tags
@@ -1146,8 +1122,8 @@ export const UNTAGGED_POST_TEXT = 'This page knows only the account number, not 
  */
 export function replyText(handle, sealedLink) {
   const to = normHandle(handle);
-  if (!to) return `A ZecDrop for one X account (only that account can open it): ${sealedLink}`;
-  return `@${to} I sent you some ZEC (private Zcash). Only your X account can claim it: ${sealedLink}`;
+  if (!to) return `ZEC for one X account (only that account can open it): ${sealedLink}`;
+  return `@${to} I sent you ZEC. Only your X account can open it: ${sealedLink}`;
 }
 
 /** X compose intent. Opened only by a user tap. */
@@ -1190,17 +1166,17 @@ export function claimHereLink(origin, giftLink) {
 export function progressLine(p) {
   switch (p?.stage) {
     case 'connecting':
-      return 'Connecting to the Zcash network…';
+      return 'Connecting…';
     case 'scanning':
-      return `Checking blocks ${p.start}–${p.tip}: at ${p.height}`;
+      return `Checking blocks ${p.start}–${p.tip}`;
     case 'scanned':
-      return `Checked up to block ${p.tip}.`;
+      return 'Checked.';
     case 'proving':
-      return 'Building the private transaction (the proof can take a minute)…';
+      return 'Building the transaction…';
     case 'proved':
-      return 'Transaction built.';
+      return 'Built.';
     case 'broadcasting':
-      return 'Sending it to the network…';
+      return 'Sending…';
     case 'broadcast':
       return 'Sent.';
     default:
@@ -1343,7 +1319,7 @@ const keptFor = (days) => (days ? `for ${days} days` : 'for a limited time');
 
 /** The line under the made card: a short link is kept a limited time, and only then leads to the reclaim copy. */
 export function shortLinkNote(keepDays) {
-  return `Short link: X shows a preview card with it. This site keeps it ${keptFor(keepDays)}; the long link below opens the same card without it.`;
+  return keepDays ? `This short link lasts ${keepDays} days. The long link never expires.` : 'This short link lasts a limited time. The long link never expires.';
 }
 
 /**
@@ -1364,7 +1340,7 @@ export function postFirstText({ reclaim, short, keepDays }) {
 /** Why there is no short link, then that the long link works the same (it never needs this site's store). */
 export function shortLinkFailText(code) {
   const why = failWhy(SHORT_FAILS, code);
-  return `No short link this time (${why}). The long link above opens the same card; X shows it without a preview.`;
+  return `No short link this time (${why}). The long link in Details works the same; X shows it without a preview.`;
 }
 
 // ---- "Keep it with my X account" (BACKLOG D4; services/attestor src/keeps.js) ----
@@ -1413,15 +1389,15 @@ export function keepErrorText(code) {
 
 /** The line once the site holds the kept card (before or while the money moves into it). */
 export function keptText({ xId, handle }) {
-  const who = handle ? `@${shownHandle(handle)} (X account #${xId})` : `X account #${xId}`;
-  return `Kept with ${who}. Only that account can open it, and the sender's copy can no longer take it back once the ` +
-    'money has moved. Find it again on any device under "Your kept cards": sign in with X there.';
+  const who = handle ? `@${shownHandle(handle)}` : `X account #${xId}`;
+  return `Kept with ${who}. Only that account can open it. Find it under Your kept cards.`;
 }
 
 /** One row of the kept-cards list: when it was kept, and on which network. */
 export function keptRowText({ t, n }) {
-  const net = n === 't' ? 'testnet' : n === 'r' ? 'regtest' : 'mainnet';
-  return `Kept ${Number.isSafeInteger(t) ? dayText(Math.floor(t / 1000)) : 'earlier'} · ${net}`;
+  // The site is testnet: only a card of another network says which.
+  const net = n === 't' ? '' : n === 'r' ? ' · regtest' : ' · mainnet';
+  return `Kept ${Number.isSafeInteger(t) ? dayText(Math.floor(t / 1000)) : 'earlier'}${net}`;
 }
 
 // ---- time limits (a request or step that never answers must not leave a page waiting for minutes) ----
@@ -1514,31 +1490,28 @@ export async function fetchJSON(url, init, ms, fetchFn = globalThis.fetch) {
 
 /** The send page's line when "Make card" could not learn whether this browser is signed in with X (no answer, or an
  *  error answer): making the card anyway would silently leave out the sender proof of someone who is signed in. */
-export const SENDER_CHECK_FAILED_TEXT = 'Could not check your X sign-in just now (this site did not answer or is busy), so the card was ' +
-  'not made. Try again in a minute.';
+export const SENDER_CHECK_FAILED_TEXT = "Couldn't check your X sign-in, so no card was made. Try again in a minute.";
 
 /**
  * The send page's line over a made card once a form field changed (H1 fix 11): the card still asks for what it was made
  * with, so its pay buttons are off until Make card makes a new one.
  */
-export function staleCardText(amount) {
-  return `Out of date: this card is still for ${amount} ZEC. Its pay buttons are off; tap Make card for a card with what you changed.`;
+export function staleCardText(amount, network = null) {
+  return `Out of date: this card is still for ${amount} ${unitOf(network)}. Go back and tap Make card for a new one.`;
 }
 
 /** What "Make card" asks before it replaces a card on the page (H1 fix 11), or null to replace it without asking. */
 export function replaceCardQuestion({ copied, money }) {
-  if (money) return 'Replace this card? It has money on it: keep its link before you make another.';
-  if (!copied) return 'Replace this card? Its link was not copied.';
+  if (money) return 'Replace this card? It has money on it. Save its link first.';
+  if (!copied) return "Replace this card? You haven't copied its link.";
   return null;
 }
 
 /** What "Make card" asks just before the card on the page goes, when money landed on it after replaceCardQuestion was answered. */
-export const CARD_GOT_MONEY_QUESTION = 'The card on the page just got money. Replace it anyway? Keep its link first.';
+export const CARD_GOT_MONEY_QUESTION = 'This card just got money. Replace it anyway? Save its link first.';
 
 /** The send page's line when the card module did not load within CARD_MODULE_WAIT_MS. */
-export const CARD_MODULE_SLOW_TEXT = 'The part of this page that makes the card key took too long to load (your connection may ' +
-  'be slow), so it stopped. No card was made and no money moved. Tap Make card to try again.';
+export const CARD_MODULE_SLOW_TEXT = 'Making the card took too long. No card was made. Tap Make card to try again.';
 
 /** The send page's line when "Make card" ran past its time limit (send.js MAKE_WAIT_MS) or a step in it did. */
-export const MAKE_SLOW_TEXT = 'Making the card took too long (this site or your connection did not answer in time), so it ' +
-  'stopped. No card was made and no money moved. Tap Make card to try again.';
+export const MAKE_SLOW_TEXT = 'Making the card took too long. No card was made. Tap Make card to try again.';

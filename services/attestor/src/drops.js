@@ -115,29 +115,21 @@ export function checkedDropSender(drop, publicKey, mode) {
   }
 }
 
-const NETWORK_UNIT = { t: 'testnet ZEC', r: 'regtest ZEC' };
 
 /**
- * The preview's words. The amount is what the link says (the chain is read only when the card opens), so it is always
- * "says"; a verified sender proof binds it to the sender's X sign-in, so then it is the sender's statement. With no
- * verified proof the preview names no sender at all (a link's `from` is just text anyone can write).
+ * The preview's words. A verified sender proof binds the link to the sender's X sign-in, so then the title names them;
+ * with no verified proof the preview names no sender at all (a link's `from` is just text anyone can write). The amount
+ * is left out: the post already hides it, and a stated amount is only what the link says until the card opens.
  */
 export function dropPreview(link, sender) {
-  const amount = link.a !== undefined ? `${link.a} ${NETWORK_UNIT[link.n]}` : null;
   const who = sender ? `@${sender.handle.toLowerCase()}` : null;
-  let title;
-  // "made", not "sent you": the crawler and anyone who sees the post read this title, not only the recipient.
-  if (who) title = amount ? `${who} made a ZecDrop that says ${amount}` : `${who} made a ZecDrop`;
-  else title = amount ? `A ZecDrop: the link says ${amount}` : 'A ZecDrop for one X account';
-  // A link with a reclaim copy (s) has a second reader: the account the sender chose for it. Nothing in the link proves
+  // "sent ZEC to one X account", not "sent you": the crawler and anyone who sees the post read this title.
+  const title = who ? `${who} sent ZEC to one X account` : 'ZEC for one X account';
+  // A link with a take-back copy (s) has a second reader: the account the sender chose for it. Nothing in the link proves
   // that account is the sender's own (a sender proof binds the copy's bytes, not whose it is), so it is not said (G2).
-  const readers = link.s !== undefined
-    ? 'Only the X account it was sealed to, and the X account the sender chose for a copy to take it back, can open it'
-    : 'Only the X account it was sealed to can open it';
-  const description = (who
-    ? `${who} (X account #${sender.xId}) was signed in with X when making this link. `
-    : 'The sender is not checked. ') +
-    `${readers}; the amount is read from the Zcash network when it opens.`;
+  const description = link.s !== undefined
+    ? "Only that account, and the sender's take-back account, can open it. Claim it in your browser on ZecDrop."
+    : 'Only that account can open it. Claim it in your browser on ZecDrop.';
   return { title, description };
 }
 
@@ -161,11 +153,12 @@ export const DROP_PAGE_HEADERS = Object.freeze({
 
 const STYLESHEET = '<link rel="stylesheet" href="/css/pages.css">';
 
-/** The visible part of every /d page: the site stylesheet's <main>, with the ZecDrop name linking home. */
+/** The visible part of every /d page: the site stylesheet's <main>, header and footer, as on the other pages. */
 const dropBody = (inner) => `<body>
 <main>
-<header><a href="/">ZecDrop</a></header>
+<header class="top"><a class="brand" href="/">ZecDrop</a><span class="pill-net">Testnet</span></header>
 ${inner}
+<p class="foot">Test network: coins here (TAZ) have no value. Unaudited. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source</a></p>
 </main>
 </body>`;
 
@@ -191,8 +184,9 @@ ${url ? `<meta property="og:url" content="${esc(url)}">\n` : ''}<meta name="twit
 <meta http-equiv="refresh" content="0; url=${esc(target)}">
 ${STYLESHEET}
 </head>
-${dropBody(`<p>${esc(title)}.</p>
-<p><a href="${esc(target)}">Open the card</a></p>`)}
+${dropBody(`<h1>Opening your card…</h1>
+<p class="sub">${esc(title)}.</p>
+<div class="links"><a href="${esc(target)}">Open the card</a></div>`)}
 </html>
 `;
 }
@@ -207,7 +201,9 @@ export function dropMissingPage() {
 <title>ZecDrop: link not found</title>
 ${STYLESHEET}
 </head>
-${dropBody('<p>This short link has expired or was mistyped. Ask the sender to send the link again.</p>')}
+${dropBody(`<h1>This link has expired</h1>
+<p class="sub">Or it was mistyped. Ask the sender for the longer link.</p>
+<div class="links"><a href="/">Go to ZecDrop</a></div>`)}
 </html>
 `;
 }
@@ -222,7 +218,8 @@ export function dropBusyPage() {
 <title>ZecDrop: too many requests</title>
 ${STYLESHEET}
 </head>
-${dropBody('<p>Too many short links were opened from this network in the last minute. Try again in a minute, or ask the sender for the longer link.</p>')}
+${dropBody(`<h1>Too many links opened</h1>
+<p class="sub">Too many short links were opened from your network. Try again in a minute.</p>`)}
 </html>
 `;
 }

@@ -10,136 +10,166 @@
 <script type="module" src="/js/claim.js"></script>
 </head>
 <body>
-<main>
-<p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. The App Store and Play Store Zodl is mainnet-only, and no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it in the browser on this site. Unaudited: do not use real money. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source on GitHub</a></p>
-  <h1 id="title">You've been sent ZEC</h1>
-  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network (NEAR on testnet, the key service on regtest) are mocked.</p>
+<main class="claim">
+  <header class="top"><a class="brand" href="/">ZecDrop</a><span class="pill-net">Testnet</span></header>
+  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network are mocked.</p>
+  <nav class="steps-row" aria-label="Steps"><span class="prog"><span class="dashes" aria-hidden="true"><i></i><i></i></span><span class="sl" data-s="1">Step 1 of 2</span><span class="sl" data-s="2">Step 2 of 2</span><span class="sl" data-s="done">Done</span></span></nav>
+  <h1 id="title" tabindex="-1">You've been sent ZEC</h1>
 
-  <section id="inapp" class="banner hint" hidden>
-    <p><b>You're in X's built-in viewer.</b> You can carry on here<span id="inapp-zodl" hidden>: Zodl's paste works from this viewer</span><span id="inapp-here" hidden>: Send to my Zcash address and Pass it on are on this page</span>.<span id="inapp-keep" hidden> So is "Keep it with my X account".</span> To use Safari or Chrome instead:</p>
-    <a id="open-safari" class="button" hidden>Open in Safari</a>
-    <button id="copy-page" type="button">Copy this page's link</button>
-    <span id="copy-page-note" class="small" hidden>Now open Safari or Chrome and paste it in the address bar.</span>
-  </section>
-
-  <section id="bad-link" class="error" role="alert" hidden></section>
+  <section id="bad-link" class="sub bad-link" role="alert" hidden></section>
+  <div id="bad-link-home" class="links"><a href="/">Go to ZecDrop</a></div>
 
   <section id="card" hidden>
-    <p id="who">ZEC was sent to one X account. Only that account can open it.</p>
-    <dl>
-      <dt>From</dt><dd id="from">not given</dd>
-      <dt>Amount</dt><dd id="amount-note">not given</dd>
-      <dt>Network</dt><dd id="network"></dd>
-    </dl>
-    <p class="small" id="fields-note">Anyone can make a link that names any sender or amount, so this page never shows them as fact. Once the card opens, the amount above is read from the Zcash network. A link changed after it was made does not open. Only the X account the card is sealed to can open it.</p>
-
-    <div id="signin">
-      <div id="signin-why" class="small">
-        <p>The money is locked to one X account. Signing in with X is how this page checks that you are that account.</p>
-        <p>X will ask you to let <b>ZecDrop</b> access your account, and list "All the posts you can view" and "Any account you can view". That is X's fixed wording for its smallest read-only permission. ZecDrop reads only your numeric account id, once, then cancels the permission at once. It can never post, read your messages, or follow anyone.</p>
-        <p id="signin-inapp" hidden>You're in X's built-in viewer, which does not share the X app's login: X asks you to sign in once in this window.</p>
-        <p>After that, this browser stays signed in to ZecDrop for 30 days: your next card opens with one tap and no trip to X. Signing out on any browser ends it everywhere.</p>
-      </div>
-      <button id="signin-btn" class="primary" type="button">Sign in with X</button>
-      <div id="mock-signin" hidden>
-        <label for="mock-id">Mock X sign-in: your numeric X id</label>
-        <input id="mock-id" inputmode="numeric" autocomplete="off" placeholder="1234">
-        <button id="mock-go" class="primary" type="button">Continue as this account</button>
-      </div>
-    </div>
-    <div id="session" hidden>
-      <p class="small">Signed in as <b id="session-name"></b> on this browser. <button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></p>
-      <button id="session-open" class="primary" type="button" hidden>Open the card</button>
-    </div>
-    <ol id="open-steps" class="steps small" hidden>
-      <li id="ostep-signin">Check your sign-in</li>
-      <li id="ostep-key"><span class="label">Get the card's key from the NEAR key network (usually 7 to 10 seconds)</span><span class="keybar" aria-hidden="true"><span></span></span></li>
-      <li id="ostep-open">Open the card</li>
-    </ol>
-    <p id="progress" class="small" aria-live="polite" hidden></p>
+    <p id="who" class="sub">Only the X account it was sent to can open it. Sign in with X to check it's you.</p>
+    <section id="inapp" class="inapp" hidden>
+      <p><span class="inapp-sealed">In X's viewer, X may ask you to log in again.</span><span class="inapp-plain">You can claim right here. This page's link is the money: paste it only in your own browser.</span><span id="inapp-zodl" hidden></span><span id="inapp-here" hidden></span><span id="inapp-keep" hidden></span></p>
+      <a id="open-safari" class="button" hidden>Open in Safari</a>
+      <button id="copy-page" class="textlink" type="button">Copy link for Safari</button>
+      <span id="copy-page-note" hidden>Copied. Paste it in Safari or Chrome.</span>
+    </section>
     <div id="claim-error" class="error" role="alert" hidden></div>
-    <button id="wrong-signout" type="button" hidden>Sign out</button>
-    <button id="retry-key" class="primary" type="button" hidden>Try again</button>
+    <div class="ticket" id="card-ticket">
+      <div class="row kv"><span class="k label">From</span><span class="v r"><span id="from">Not shown</span><span class="l2" id="from-l2"></span></span></div>
+      <div class="row kv"><span class="k label">Amount</span><span class="v r"><span id="amount-note">Shown when it opens</span><span class="l2" id="amount-l2"></span></span></div>
+      <div class="ticket-split"></div>
+      <p class="line" id="signin-note">X may ask you to log in. ZecDrop reads only your account number. It can't post, DM or follow.</p>
+      <div id="session" class="row" hidden><span class="v line ink">Signed in as <b id="session-name"></b></span><button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></div>
+      <ol id="open-steps" class="steps" hidden>
+        <li id="ostep-signin">Checking your sign-in</li>
+        <li id="ostep-key"><span class="label">Unlocking the card (about 10 seconds)</span><span class="keybar" aria-hidden="true"><span></span></span></li>
+        <li id="ostep-open">Opening it</li>
+      </ol>
+      <p id="progress" class="line" aria-live="polite" hidden></p>
+    </div>
+    <div class="actions">
+      <div id="signin" class="actions-in">
+        <button id="signin-btn" class="primary" type="button">Sign in with X</button>
+        <div id="mock-signin" class="mock-box" hidden>
+          <label for="mock-id" class="label">Mock sign-in (dev): X account number</label>
+          <input id="mock-id" inputmode="numeric" autocomplete="off" placeholder="1234">
+          <button id="mock-go" class="secondary" type="button">Continue as this account</button>
+        </div>
+      </div>
+      <button id="session-open" class="primary" type="button" hidden>Open the card</button>
+      <button id="wrong-signout" class="primary" type="button" hidden>Sign out</button>
+      <button id="retry-key" class="primary" type="button" hidden>Try again</button>
+      <p id="wrong-v2" class="line" hidden>Or ask the sender for the original link.</p>
+    </div>
+    <details class="fold">
+      <summary>Details</summary>
+      <div class="fold-body">
+        <p id="fields-note">Anyone can write any sender or amount into a link. The amount is read from the Zcash network once it opens.</p>
+        <div id="signin-why">
+          <p>X shows its standard read-only permission screen. ZecDrop reads your account number once, then gives the permission back. It can't post, read your messages, or follow anyone.</p>
+          <p id="signin-inapp" hidden>X's viewer doesn't share the X app's login, so X asks you to sign in once in this window.</p>
+          <p>This browser then stays signed in to ZecDrop for 30 days. Signing out anywhere ends it.</p>
+        </div>
+        <p>Cards are unlocked by NEAR's key network; the key goes only to this browser.</p>
+        <p>Network: <span id="network"></span></p>
+      </div>
+    </details>
   </section>
 
   <section id="opened" hidden>
-    <p class="ok" id="opened-as"></p>
-    <p id="opened-amount" hidden></p>
-    <p id="amount-warn" class="banner warn" role="alert" hidden></p>
-    <p id="claimed-kept" class="small" hidden>Kept it with your X account? It is under <a href="/k">Your kept cards</a>.</p>
-    <button id="amount-recheck" type="button" hidden>Check again</button>
-    <p id="bearer-note" class="banner hint" hidden>This link is the money: anyone who has it can take it. Claim it soon, and don't share this page's link.</p>
-    <p id="race-note" class="banner hint" hidden></p>
-    <h2 id="zodl-head">Put it in Zodl</h2>
-    <p class="small" id="get-zodl">No wallet yet? Zodl is free, and it is the only wallet known to take this link directly: <a href="https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439" rel="noopener noreferrer">iPhone (App Store)</a> · <a href="https://play.google.com/store/apps/details?id=co.electriccoin.zcash" rel="noopener noreferrer">Android (Google Play)</a>. Install it, then come back to this page.</p>
-    <ol id="zodl-steps">
-      <li>Tap <b>Copy link for Zodl</b> (you stay on this page).</li>
-      <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem. <span id="zodl-testnet" hidden>Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser instead, with Send to my Zcash address or Pass it on below.</span></li>
-    </ol>
-    <button id="copy-gift" class="primary" type="button">Copy link for Zodl</button>
-    <p class="small" id="redeem-note">Until you redeem, anyone who gets this copied link can take the money, and other apps can read what you copy. Redeem soon. Cards are capped while this is in testing.</p>
-    <p class="small">Card address: <code id="card-address" class="wrap"></code></p>
+    <p class="sub" id="opened-as"></p>
+    <p id="here-off" class="alert note" hidden></p>
+    <div class="ticket" id="opened-ticket">
+      <p class="label amount-label">Amount</p>
+      <p class="display" id="opened-big"><span id="opened-display"></span><span class="unit unit-name">testnet ZEC</span></p>
+      <p id="opened-amount" class="line" hidden></p>
+      <p id="amount-warn" class="alert note" role="alert" hidden></p>
+      <div class="ticket-split"></div>
+      <div class="wait" id="empty-wait"><span class="dot pulse" aria-hidden="true"></span><div class="wbody"><b class="wt-static">Waiting for the money</b><span class="wline">If it stays empty, ask the sender.</span></div></div>
+      <p class="line" id="race-note" hidden></p>
+      <p class="line" id="moves-all">Moves all of it in one private transaction. The key never leaves this browser.</p>
+      <div class="row end" id="recheck-row"><span></span><button id="amount-recheck" class="pill" type="button" hidden>Check again</button></div>
+      <ol id="steps" class="steps" hidden>
+        <li id="step-scan">Checking the card</li>
+        <li id="step-prove">Building the private transaction (up to a minute)</li>
+        <li id="step-send">Sending it</li>
+        <li id="step-confirm">Confirming</li>
+      </ol>
+      <p id="here-progress" class="line" aria-live="polite" hidden></p>
+      <p id="here-balance" class="line" hidden></p>
+    </div>
+    <p id="claimed-kept" class="line" hidden>Kept it with your X account? It's under <a href="/k">Your kept cards</a>.</p>
+    <p id="bearer-note" class="line" hidden>This link is the money. Claim it soon and don't share this page.</p>
+    <h2 id="zodl-head" class="key-holder">Put it in Zodl</h2>
+    <ol id="zodl-steps" class="key-holder"></ol>
     <input id="clip-fallback" readonly hidden>
 
     <section id="here" hidden>
-      <h2 id="here-head">Or claim it right here, no app</h2>
-      <p class="small">This page checks the card on the Zcash network and moves the money in one private (fully shielded) transaction. The card's key never leaves this browser.</p>
-      <p id="here-off" class="small" hidden></p>
-      <details id="wallets">
-        <summary>Which wallets can take it?</summary>
-        <ul class="small">
-          <li><b>Paste the link:</b> Zodl.<span class="testnet-only" hidden> Not this testnet card: no Zodl build opens testnet cards yet.</span></li>
-          <li><b>Send to my Zcash address</b> (below): Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge, or a Gemini shielded deposit address. Copy your wallet's shielded address (it starts with <span class="ua-prefix">u1</span>).<span class="testnet-only" hidden> This card is on testnet: the address must come from a testnet wallet, not the store apps.</span></li>
-          <li><b>Not directly:</b> Coinbase, Kraken, Binance and other exchanges, Trust Wallet and Exodus take Zcash only at public (transparent) addresses. Put it in Zodl first, then send it on from there.<span class="testnet-only" hidden> On testnet, send it to a testnet wallet's shielded address instead.</span></li>
-        </ul>
-      </details>
+      <h2 id="here-head" hidden>Or claim it right here, no app</h2>
       <div id="here-actions">
-        <button id="send-start" type="button">Send to my Zcash address</button>
-        <button id="pass-start" type="button">Pass it on</button>
-        <button id="keep-start" type="button" hidden>Keep it with my X account</button>
+        <button id="keep-start" class="primary" type="button" hidden>Keep it with my X account</button>
+        <p id="keep-why" class="line" hidden>No app or wallet needed. Find it later under <a href="/k">Your kept cards</a>.</p>
+        <button id="send-start" class="secondary" type="button">Send to my Zcash address</button>
+        <div id="send-form" hidden>
+          <div class="field">
+            <label for="send-to">Your Zcash address</label>
+            <input id="send-to" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="u1…">
+          </div>
+          <p class="line">A shielded address. <span class="testnet-only" hidden>On testnet, from a testnet wallet.</span></p>
+          <details id="wallets">
+            <summary>Which wallets can take it?</summary>
+            <ul>
+              <li>Shielded addresses work: Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge, Gemini.</li>
+              <li class="mainnet-only">Exchanges and transparent-only wallets don't. Move it to Zodl first.</li>
+              <li class="testnet-only" hidden>On testnet, use a testnet wallet's shielded address (<span class="ua-prefix">u1</span>…).</li>
+            </ul>
+          </details>
+          <button id="send-go" class="primary" type="button">Send it there</button>
+        </div>
+        <button id="pass-start" class="secondary" type="button">Pass it on</button>
       </div>
-      <p id="keep-why" class="small" hidden>No wallet yet? Keep moves the money into a new card that only your X account can open (the sender can no longer take it back). This site keeps that card's sealed copy for your account, never its key: open it later on any device by signing in with X, under <a href="/k">Your kept cards</a>.</p>
-      <div id="send-form" hidden>
-        <label for="send-to">Your Zcash address (a unified address, <span class="ua-prefix">u1</span>…)</label>
-        <input id="send-to" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="u1…">
-        <button id="send-go" class="primary" type="button">Send the money there</button>
+      <div class="links" id="gift-links">
+        <button id="copy-gift" class="textlink" type="button">Copy link for Zodl</button>
+        <p id="zodl-testnet" class="line" hidden>No Zodl build opens test cards yet. Claim it here instead.</p>
       </div>
-      <ol id="steps" class="steps" hidden>
-        <li id="step-scan">Check the card on the network</li>
-        <li id="step-prove">Build the private transaction (the proof can take a minute)</li>
-        <li id="step-send">Send it</li>
-        <li id="step-confirm">Confirmations</li>
-      </ol>
-      <p id="here-progress" class="small" aria-live="polite" hidden></p>
-      <p id="here-balance" hidden></p>
       <div id="here-error" class="error" role="alert" hidden></div>
 
-      <div id="new-card" hidden>
-        <h3>The new card</h3>
-        <p class="banner warn">Anyone who has this link can take the money. Send it privately (a DM, Signal, in person), never in a public post. Keep a copy until they have claimed it.</p>
-        <textarea id="new-link" readonly rows="3" spellcheck="false"></textarea>
-        <button id="copy-new" class="primary" type="button">Copy link</button>
-        <button id="share-new" type="button" hidden>Share…</button>
-        <label id="new-saved-row" class="check" hidden><input type="checkbox" id="new-saved"><span>I have saved this link (copied, shared or written down). The money moves into the new card only after this.</span></label>
-        <p id="new-card-restored" class="small" hidden>This browser made this new card earlier, to pass the card on. If the money was moved, it is in this new card.</p>
-        <p class="small"><span id="new-holds">Holds <b id="new-total"></b> ZEC (<span id="new-amount"></span> ZEC plus the fee reserve that pays for its claim) once the money is moved into it and the transaction confirms.</span> Until it has all its confirmations below (about 4 minutes after it reaches a block), their page shows the card as empty or not confirmed yet. They paste the link into Zodl (Redeem Gift Card)<span id="new-zodl-testnet" hidden>, which cannot open this testnet card today (no Zodl build opens testnet cards yet)</span>, or open it on this site to claim it in the browser:</p>
-        <code id="new-here-link" class="wrap"></code>
+      <div id="new-card" class="ticket" hidden>
+        <div class="row"><span class="v">New card link<span class="l2">Hidden here because it's the money.</span></span><button id="copy-new" class="pill" type="button">Copy link</button></div>
+        <textarea id="new-link" class="key-holder" readonly rows="3" spellcheck="false" tabindex="-1" aria-hidden="true"></textarea>
+        <div class="row" id="new-here-row"><span class="v">Link for this site<span class="l2" id="new-zodl-testnet" hidden>Zodl can't open test cards yet. Send them this one.</span></span><button id="copy-new-here" class="pill" type="button">Copy</button></div>
+        <code id="new-here-link" class="key-holder"></code>
+        <div class="ticket-split"></div>
+        <p class="line" id="new-holds">It holds <b id="new-total"></b> <span class="unit-name">testnet ZEC</span> once the move confirms, about 4 minutes after the first block.<span id="new-amount" hidden></span></p>
+        <p id="new-card-restored" class="line" hidden>This browser made this card earlier. If the money moved, it's in this card.</p>
       </div>
+      <label id="new-saved-row" class="check" hidden><input type="checkbox" id="new-saved"><span>I've saved this link.</span></label>
+      <button id="share-new" class="secondary" type="button" hidden>Share…</button>
 
       <div id="kept" hidden>
-        <p id="kept-line" class="ok"></p>
-        <p class="small">A backup, if you want one: the keep link below opens the same card, and only for your X account. It is safe to save anywhere.</p>
-        <button id="copy-keep" type="button">Copy your keep link</button>
-        <a class="button" href="/k">Your kept cards</a>
+        <p id="kept-line" class="sub"></p>
+        <div class="actions">
+          <a class="button primary" href="/k">Your kept cards</a>
+          <div class="links"><button id="copy-keep" class="textlink" type="button">Copy keep link</button></div>
+          <p class="line">Safe to save anywhere. It opens only for your X account.</p>
+        </div>
       </div>
 
       <div id="tx" hidden>
-        <p id="tx-line" class="ok"></p>
-        <p class="small">Transaction id: <code id="txid" class="wrap"></code></p>
-        <p id="confirmations" class="small" aria-live="polite"></p>
+        <p id="tx-line" class="sub"></p>
+        <div class="ticket">
+          <div class="wait"><span class="dot" id="tx-dot" aria-hidden="true"></span><div class="wbody"><b id="tx-title" class="wt-static">Waiting for the first block</b><p id="confirmations" class="wline" aria-live="polite"></p></div></div>
+        </div>
+        <details class="fold"><summary>Details</summary><div class="fold-body"><p>Transaction id: <code id="txid" class="wrap"></code></p></div></details>
       </div>
     </section>
+
+    <details class="fold" id="opened-fold">
+      <summary>Details</summary>
+      <div class="fold-body">
+        <p class="keep-fact">Keep moves it into a new card only your X account can open. The sender can't take it back then.</p>
+        <p class="testnet-only" hidden>Money in the old Orchard pool stays on the card on testnet; this page can't move it.</p>
+        <p>Card address: <code id="card-address" class="wrap"></code></p>
+        <p id="redeem-note">Until you claim it, anyone with a copied link can take it.</p>
+        <p id="get-zodl">No wallet? Zodl is free: <a href="https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439" rel="noopener noreferrer">App Store</a> · <a href="https://play.google.com/store/apps/details?id=co.electriccoin.zcash" rel="noopener noreferrer">Google Play</a></p>
+      </div>
+    </details>
   </section>
+  <p class="foot" id="testnet-banner">Test network: coins here (TAZ) have no value. Unaudited. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source</a></p>
 </main>
 </body>
 </html>

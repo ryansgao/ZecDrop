@@ -109,7 +109,7 @@ function showAddress(section, address) {
 const onPage = { shown: null, copied: false, stale: false, moneyAtAnswer: false };
 
 function shown(card, f) {
-  onPage.shown = { amount: f.amount };
+  onPage.shown = { amount: f.amount, network: f.network };
   onPage.copied = false;
   setStale(false);
 }
@@ -138,7 +138,7 @@ function mayReplaceCard() {
 function setStale(on) {
   onPage.stale = on;
   for (const el of document.querySelectorAll('.stale-note')) {
-    el.textContent = on ? staleCardText(onPage.shown.amount) : '';
+    el.textContent = on ? staleCardText(onPage.shown.amount, onPage.shown.network) : '';
     el.hidden = !on;
   }
   for (const id of ['copy-amount', 'copy-request', 'copy-address', 'copy-bearer-address']) $(id).disabled = on;
@@ -1027,7 +1027,7 @@ function setFundStatus(state, text) {
  */
 function setFundStep(st) {
   const section = $('fund-pay').closest('section');
-  const text = st ? fundStepText(st.state, st.requestZats) : null;
+  const text = st ? fundStepText(st.state, st.requestZats, onPage.shown?.network) : null;
   for (const el of section.querySelectorAll('.fund-ask')) el.hidden = text !== null;
   for (const el of section.querySelectorAll('.fund-done')) {
     el.textContent = text ?? '';

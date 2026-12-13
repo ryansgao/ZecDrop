@@ -109,11 +109,12 @@ test('POST /drops stores the public fields under the content id; the same link a
   const html = await page.text();
   assert.doesNotMatch(html, /<script/i);
   assert.equal(meta(html, 'twitter:card'), 'summary');
-  // No sender proof: no sender at all (from=bob is just text), and the amount is the link's word.
-  assert.equal(meta(html, 'og:title'), 'A ZecDrop: the link says 0.05 testnet ZEC');
-  assert.equal(meta(html, 'twitter:title'), 'A ZecDrop: the link says 0.05 testnet ZEC');
+  // No sender proof: no sender at all (from=bob is just text), and no amount (the post hides it too).
+  assert.equal(meta(html, 'og:title'), 'ZEC for one X account');
+  assert.equal(meta(html, 'twitter:title'), 'ZEC for one X account');
   for (const k of ['og:title', 'og:description', 'twitter:title', 'twitter:description']) assert.doesNotMatch(meta(html, k), /bob/, k);
-  assert.match(meta(html, 'og:description'), /^The sender is not checked\./);
+  assert.match(meta(html, 'og:description'), /^Only that account(, and the sender's take-back account,)? can open it\. Claim it in your browser on ZecDrop\.$/);
+  for (const k of ['og:title', 'og:description']) assert.doesNotMatch(meta(html, k), /0\.05/, k);
   assert.equal(meta(html, 'og:url'), `${PAGE}/d/${id}`);
   assert.ok(html.includes(`<meta http-equiv="refresh" content="0; url=/c#${l.replace(/&/g, '&amp;')}">`));
   assert.ok(html.includes(`<a href="/c#${l.replace(/&/g, '&amp;')}">Open the card</a>`));
@@ -121,7 +122,7 @@ test('POST /drops stores the public fields under the content id; the same link a
   const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);
   assert.equal(missing.status, 404);
   const mhtml = await missing.text();
-  assert.match(mhtml, /This short link has expired or was mistyped./);
+  assert.match(mhtml, /This link has expired/);
   assert.doesNotMatch(mhtml, /refresh/);
   assert.equal((await fetch(`${s.base}/d/not-an-id`)).status, 404);
 });
@@ -133,8 +134,8 @@ test('the preview names the sender only when the sender proof verifies with this
   const proved = withProof(plain, s.sk, { handle: 'Bob' });
   const { id } = await (await put(s, { link: proved })).json();
   const html = await (await fetch(`${s.base}/d/${id}`)).text();
-  assert.equal(meta(html, 'og:title'), '@bob made a ZecDrop that says 0.05 testnet ZEC');
-  assert.match(meta(html, 'og:description'), /^@bob \(X account #5678\) was signed in with X when making this link\./);
+  assert.equal(meta(html, 'og:title'), '@bob sent ZEC to one X account');
+  assert.match(meta(html, 'og:description'), /^Only that account(, and the sender's take-back account,)? can open it\. Claim it in your browser on ZecDrop\.$/);
 
   const cases = {
     'another key': withProof(plain, ed25519.utils.randomSecretKey(), { handle: 'Bob' }),
@@ -147,12 +148,12 @@ test('the preview names the sender only when the sender proof verifies with this
     const r = await put(s, { link: l });
     assert.equal(r.status, 200, what);
     const h = await (await fetch(`${s.base}/d/${(await r.json()).id}`)).text();
-    assert.match(meta(h, 'og:title'), /^A ZecDrop/, what);
+    assert.equal(meta(h, 'og:title'), 'ZEC for one X account', what);
     for (const k of ['og:title', 'og:description']) assert.doesNotMatch(meta(h, k), /bob|5678/i, what);
   }
   // No amount in the link: nothing about money in the title.
-  assert.deepEqual(dropPreview({ n: 't' }, null).title, 'A ZecDrop for one X account');
-  assert.deepEqual(dropPreview({ n: 't' }, { xId: '1', handle: 'Al' }).title, '@al made a ZecDrop');
+  assert.deepEqual(dropPreview({ n: 't' }, null).title, 'ZEC for one X account');
+  assert.deepEqual(dropPreview({ n: 't' }, { xId: '1', handle: 'Al' }).title, '@al sent ZEC to one X account');
 });
 
 test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDrop name linking home; the preview tags and the refresh are unchanged; no CDN script injection', async (t) => {
@@ -163,7 +164,7 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
   const target = `/c#${l.replace(/&/g, '&amp;')}`;
   const shell = (html) => {
     assert.ok(html.includes('<link rel="stylesheet" href="/css/pages.css">'), 'links the site stylesheet');
-    assert.match(html, /<body>\n<main>\n<header><a href="\/">ZecDrop<\/a><\/header>\n[\s\S]*<\/main>\n<\/body>/);
+    assert.match(html, /<body>\n<main>\n<header class="top"><a class="brand" href="\/">ZecDrop<\/a><span class="pill-net">Testnet<\/span><\/header>\n[\s\S]*<p class="foot">[\s\S]*<\/main>\n<\/body>/);
     assert.doesNotMatch(html, /<script|style=|<style/i);
   };
   const headers = (r) => {
@@ -179,8 +180,8 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
   const html = await page.text();
   shell(html);
   // The head X reads is exactly as before (D10: the preview design is the owner's choice), stylesheet aside.
-  const title = 'A ZecDrop: the link says 0.05 testnet ZEC';
-  const description = 'The sender is not checked. Only the X account it was sealed to can open it; the amount is read from the Zcash network when it opens.';
+  const title = 'ZEC for one X account';
+  const description = 'Only that account can open it. Claim it in your browser on ZecDrop.';
   assert.equal(/<head>\n([\s\S]*)<\/head>/.exec(html)[1].replace('<link rel="stylesheet" href="/css/pages.css">\n', ''), [
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -197,14 +198,15 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
     `<meta http-equiv="refresh" content="0; url=${target}">`,
     '',
   ].join('\n'));
-  assert.ok(html.includes(`<p><a href="${target}">Open the card</a></p>`));
+  assert.ok(html.includes(`<h1>Opening your card…</h1>`));
+  assert.ok(html.includes(`<div class="links"><a href="${target}">Open the card</a></div>`));
 
   const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);
   assert.equal(missing.status, 404);
   headers(missing);
   const mhtml = await missing.text();
   shell(mhtml);
-  assert.ok(mhtml.includes('<p>This short link has expired or was mistyped. Ask the sender to send the link again.</p>'));
+  assert.ok(mhtml.includes('<h1>This link has expired</h1>\n<p class="sub">Or it was mistyped. Ask the sender for the longer link.</p>'));
   assert.doesNotMatch(mhtml, /refresh|\/c#|v=2/);
 
   await fetch(`${s.base}/d/${id}`);
@@ -214,7 +216,7 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
   const bhtml = await busy.text();
   shell(bhtml);
   // The limit is per visitor address (a network behind one router counts once), so the words say "this network".
-  assert.ok(bhtml.includes('<p>Too many short links were opened from this network in the last minute. Try again in a minute, or ask the sender for the longer link.</p>'));
+  assert.ok(bhtml.includes('<h1>Too many links opened</h1>\n<p class="sub">Too many short links were opened from your network. Try again in a minute.</p>'));
   assert.doesNotMatch(bhtml, /refresh|\/c#|v=2/);
 });
 
@@ -302,9 +304,9 @@ test('review fixes: keep_days follows the store, the reclaim reader is named, a 
   // the sender chose, never "the sender's own": nothing in the link binds whose that copy is (G2 review).
   const html = await (await fetch(`${s.base}/d/${id}`)).text();
   assert.equal(meta(html, 'og:description'),
-    'The sender is not checked. Only the X account it was sealed to, and the X account the sender chose for a copy to take it back, can open it; the amount is read from the Zcash network when it opens.');
+    "Only that account, and the sender's take-back account, can open it. Claim it in your browser on ZecDrop.");
   assert.doesNotMatch(dropPreview({ n: 't', s: 'x' }, { xId: '5678', handle: 'bob' }).description, /sender's own|@bob too/);
-  assert.match(dropPreview({ n: 't' }, null).description, /Only the X account it was sealed to can open it;/);
+  assert.equal(dropPreview({ n: 't' }, null).description, 'Only that account can open it. Claim it in your browser on ZecDrop.');
 
   // Two visitors (as the proxy reports them) land in two write buckets, and the log tells them apart without the address.
   await put(s, { link: link() }, { 'x-forwarded-for': '203.0.113.7' });
@@ -545,7 +547,7 @@ test('packages/seal interop: a link from buildSealedLink is stored as written, a
   assert.equal(s.drops.get(id).fragment, fragment);
   assert.ok(seal.verifySenderProof(seal.parseSealedLink(long), s.att.pubkey, 'mock'));
   const html = await (await fetch(`${s.base}/d/${id}`)).text();
-  assert.equal(meta(html, 'og:title'), '@alice made a ZecDrop that says 0.05 testnet ZEC');
+  assert.equal(meta(html, 'og:title'), '@alice sent ZEC to one X account');
   assert.ok(html.includes(`url=/c#${fragment.replace(/&/g, '&amp;')}`));
 });
 

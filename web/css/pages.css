@@ -182,7 +182,6 @@ main:has(#fund-status[data-state="claimed"]) .fundwait .dot, main:has(#fund-stat
 .error { border: 1px solid color-mix(in srgb, var(--err) 50%, transparent); border-radius: 12px; padding: 12px 14px; background: var(--surface); font-size: 15px; color: var(--ink); margin-top: 16px; }
 .error::first-line { color: var(--err); font-weight: 600; }
 .error > p, .error > details { margin: 0; }
-.error > p:first-child { color: var(--err); font-weight: 600; }
 .error > details { margin-top: 8px; }
 .error > details > summary { font-size: 14px; }
 .error > details > p, .error > details > :not(summary) { font-size: 14px; color: var(--muted); margin-top: 6px; overflow-wrap: anywhere; }
@@ -292,9 +291,11 @@ main.claim:has(#tx:not([hidden])) .sl[data-s="done"], main.claim:has(#kept:not([
 main.claim:has(#tx:not([hidden])) .dashes > i, main.claim:has(#kept:not([hidden])) .dashes > i { background: var(--ok); }
 /* Opening: the progress takes the button's place inside the ticket. */
 main.claim:has(#open-steps:not([hidden])) #signin-btn, main.claim:has(#open-steps:not([hidden])) #session-open { display: none; }
-/* The empty plain card: Check again is the screen's primary. */
-main.claim:has(#opened-amount[data-state="unfunded"]) #amount-recheck { display: none; }
-main.claim:not(:has(#opened-amount[data-state="unfunded"])) #amount-recheck-big { display: none; }
+/* The empty card: Check again is the screen's primary. */
+main.claim:has(#opened-amount[data-state="unfunded"]) #amount-recheck {
+  width: 100%; min-height: 52px; border-radius: 12px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-size: 17px;
+}
+main.claim:has(#opened-amount[data-state="unfunded"]) #recheck-row > span { display: none; }
 main.claim:has(#send-form:not([hidden])) #keep-start.primary { background: var(--surface); border-color: var(--line); color: var(--ink); }
 main.claim:has(#send-form:not([hidden])) #send-start.primary { background: var(--surface); border-color: var(--line); color: var(--ink); }
 #here-actions { display: flex; flex-direction: column; gap: 12px; }
@@ -315,3 +316,74 @@ ul.kept-list li + li { margin-top: 12px; padding-top: 12px; border-top: 1px soli
 ul.kept-list li p { font-weight: 700; }
 ul.kept-list li p .l2 { font-weight: 400; }
 .row > .v.line { font-size: 15px; font-weight: 400; }
+
+/* claim page frame */
+main.claim:has(#bad-link[hidden]) #bad-link-home { display: none; }
+#bad-link-home { margin-top: 24px; }
+.bad-link details { margin-top: 12px; }
+.bad-link details > :not(summary) { font-size: 14px; color: var(--muted); }
+.row.kv { align-items: flex-start; }
+.row.kv .k { padding-top: 1px; }
+.row.kv .v.r { text-align: right; }
+#from.ok { color: var(--ink); }
+main[data-kind="plain"] .inapp-sealed, main:not([data-kind="plain"]) .inapp-plain { display: none; }
+#inapp { margin-top: 16px; }
+#inapp + .ticket, #inapp + #here-off { margin-top: 16px; }
+#copy-page-note { font-size: 14px; }
+#card-ticket:has(#session:not([hidden])) #signin-note, #card-ticket:has(#open-steps:not([hidden])) #signin-note { display: none; }
+#card-ticket:has(#open-steps:not([hidden])) #session { display: none; }
+/* Wrong X account: the error is the sub-line, the ticket has no lower half, Sign out is the amber button. */
+#card:has(#claim-error.as-sub:not([hidden])) #who { display: none; }
+#card:has(#claim-error.as-sub:not([hidden])) #card-ticket .ticket-split, #card:has(#claim-error.as-sub:not([hidden])) #signin-note,
+#card:has(#claim-error.as-sub:not([hidden])) #session { display: none; }
+#card:has(#wrong-signout:not([hidden])) #signin-btn, #card:has(#retry-key:not([hidden])) #signin-btn {
+  background: var(--surface); border-color: var(--line); color: var(--ink);
+}
+#claim-error:not(.as-sub) { order: 5; }
+#card { display: flex; flex-direction: column; }
+#card > .actions { order: 4; }
+#card > details.fold { order: 6; }
+#card > #claim-error.as-sub { order: 0; }
+#card > #who, #card > #inapp { order: 0; }
+#card > #card-ticket { order: 3; }
+.actions-in { display: flex; flex-direction: column; gap: 12px; }
+/* The opened ticket */
+#opened { display: flex; flex-direction: column; }
+#opened > #here-off { margin-top: 24px; }
+#opened .amount-label, #empty-wait { display: none; }
+main.claim:has(#opened-amount[data-state="unfunded"]) .amount-label, main.claim:has(#opened-amount[data-state="unfunded"]) #empty-wait { display: flex; }
+main.claim:has(#opened-amount[data-state="unfunded"]) #opened-big { display: none; }
+main.claim:has(#opened-amount[data-state="unfunded"]) #opened-amount { font-size: 16px; font-weight: 700; color: var(--ink); margin-top: 4px; }
+main.claim:has(#opened-amount[data-state="unfunded"]) #moves-all, main.claim:has(#opened-amount[data-state="unfunded"]) #race-note { display: none; }
+.wt-static { display: block; font-size: 17px; font-weight: 700; }
+#opened-ticket:has(#race-note:not([hidden])) #moves-all { display: none; }
+#opened-ticket .display { margin-top: 0; }
+#opened-amount { margin-top: 6px; }
+#recheck-row:has(#amount-recheck[hidden]) { display: none; }
+main.claim:has(#tx:not([hidden])) #opened-ticket, main.claim:has(#tx:not([hidden])) #opened-fold,
+main.claim:has(#tx:not([hidden])) #opened-as, main.claim:has(#tx:not([hidden])) #bearer-note,
+main.claim:has(#kept:not([hidden])) #opened-as { display: none; }
+main.claim:has(#new-card:not([hidden])) #opened-as { display: none; }
+#here { display: flex; flex-direction: column; }
+#here > #here-actions { margin-top: 24px; }
+#gift-links { margin-top: 16px; gap: 4px; }
+#bearer-note, #claimed-kept { margin-top: 16px; }
+#here-actions:not(:has(#keep-start:not([hidden]))) #send-start {
+  background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+}
+main.claim:has(#send-form:not([hidden])) #send-start { background: var(--surface) !important; border-color: var(--line) !important; color: var(--ink) !important; }
+#new-saved-row + #pass-start, #new-saved-row + #pass-start:disabled { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); margin-top: 12px; }
+#new-card { margin-top: 24px; }
+#new-saved-row { margin-top: 16px; }
+#share-new { margin-top: 12px; }
+#new-here-row:has(#new-zodl-testnet[hidden]) { display: none; }
+#kept, #tx { margin-top: 24px; }
+#kept > .sub { margin-top: 0; }
+#tx > .sub { margin-top: 0; }
+#tx .ticket { margin-top: 16px; }
+#tx .dot { border-color: var(--accent-strong); animation: pulse 1.6s ease-in-out infinite; }
+#tx[data-n="10"] .dot, #tx[data-n="11"] .dot { animation: none; background: var(--ok); border-color: var(--ok); }
+main:has(#keep-start[hidden]) .keep-fact { display: none; }
+#here-error { margin-top: 16px; }
+#opened-fold { order: 10; }
+main.claim:has(#tx:not([hidden])) #gift-links { display: none; }
