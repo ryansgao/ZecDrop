@@ -1212,3 +1212,36 @@ test('design Z2 G6: the pay step says Paid once (the heading), not again as the 
   expect(said).toHaveLength(1);
   await expect(page.locator('#fund-status')).toBeVisible(); // the one-line status stays
 });
+
+test('design Z2 G1: the landing page starts on the amount, in its ticket, and leads into the send flow (X account first, a link second)', async ({ page }) => {
+  await page.goto('/');
+  const amount = page.locator('.ticket #amount');
+  await expect(amount).toBeVisible();
+  await expect(amount).toBeFocused(); // ready to type, as zec2url
+  await expect(page.locator('.ticket .unit')).toHaveText('testnet ZEC');
+  await expect(page.locator('main ol.numbered')).toHaveCount(0); // no intro list
+  expect(await ambers(page)).toEqual(['next']);
+  // A bad amount stays here and says why; nothing is sent anywhere.
+  await amount.fill('1.123456789');
+  await page.locator('#next').click();
+  await expect(page.locator('#amount-error')).toHaveText('Enter an amount in testnet ZEC, up to 8 decimals.');
+  await expect(page).toHaveURL(/\/$/);
+  await amount.fill('0.00001');
+  await page.locator('#next').click();
+  await expect(page.locator('#amount-error')).toHaveText('The smallest card is 0.0001 testnet ZEC.');
+  // The other way, one quiet line: a link in a private message, with the same amount.
+  await amount.fill('0.05');
+  await expect(page.locator('#amount-error')).toBeHidden();
+  await expect(page.locator('#by-link')).toHaveText('Or send it as a link in a private message');
+  await expect(page.locator('#by-link')).toHaveAttribute('href', '/s#a=0.05');
+  // Enter (or the button) goes on to the X account step with the amount filled in.
+  await amount.press('Enter');
+  await expect(page).toHaveURL(/\/s#mode=x&a=0\.05$/);
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#amount')).toHaveValue('0.05');
+  await page.goto('/');
+  await page.locator('#amount').fill('0.05');
+  await page.locator('#by-link').click();
+  await expect(page.locator('#mode-bearer')).toBeChecked();
+  await expect(page.locator('#amount')).toHaveValue('0.05');
+});

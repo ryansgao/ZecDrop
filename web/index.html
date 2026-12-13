@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
 <title>ZecDrop: send ZEC to anyone on X</title>
 <link rel="stylesheet" href="/css/pages.css">
+<script type="module" src="/js/home.js"></script>
 </head>
 <body>
 <main>
@@ -14,17 +15,17 @@
   <h1>Send ZEC to anyone on X</h1>
   <p class="sub">Only the account you pick can open it. They claim it in their browser.</p>
   <div class="ticket">
-    <ol class="numbered">
-      <li>Pick an @handle and an amount</li>
-      <li>Pay it from your Zcash wallet</li>
-      <li>Post the link on X</li>
-    </ol>
+    <div class="field">
+      <label for="amount">Amount</label>
+      <div class="amount-in"><input id="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" autofocus><span class="unit">testnet ZEC</span></div>
+    </div>
+    <p id="amount-error" class="line warn-text" role="alert" hidden></p>
     <div class="ticket-split"></div>
     <p class="line">Got a ZecDrop link? Just open it.</p>
   </div>
   <div class="actions">
-    <a class="button primary" href="/s#mode=x">Send ZEC</a>
-    <div class="links"><a href="/k">Your kept cards</a></div>
+    <a id="next" class="button primary" href="/s#mode=x">Continue</a>
+    <div class="links"><a id="by-link" href="/s">Or send it as a link in a private message</a><a href="/k">Your kept cards</a></div>
   </div>
   <p class="foot" id="testnet-banner">Test network: coins here (TAZ) have no value. Unaudited. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source</a></p>
 </main>
