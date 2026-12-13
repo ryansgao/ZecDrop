@@ -29,6 +29,7 @@ import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the
 import { BAD_LINK_TEXT, engineErrorDetail } from './util.js'; // H1 fixes, own line for the same reason
 import { markSignedIn, setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
 import { amountBeforeOpenLine, FROM_CHECKED, FROM_UNCHECKED, shownHandle, unitOf, watchTitleText } from './util.js'; // design Z2, own line for the same reason
+import { redeemNoteText } from './util.js'; // design Z2 gaps, own line for the same reason
 
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
@@ -460,6 +461,7 @@ async function unsealed(secret, xId, role) {
   const race = raceNoteText({ role, hasSenderCopy: !!state.link.sender });
   setText('race-note', race);
   show('race-note', !!race);
+  setText('redeem-note', redeemNoteText({ sealed: true, hasSenderCopy: !!state.link.sender }));
   setText('card-address', card.address);
   progress('');
   openStagesEnd(true);

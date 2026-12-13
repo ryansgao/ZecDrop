@@ -20,6 +20,7 @@ import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from '../js/util.js';
 import { FROM_CHECKED, FROM_UNCHECKED, amountBeforeOpenLine, unitOf, watchTitleText } from '../js/util.js'; // design-z2
 import { BAD_LINK_TEXT, engineErrorDetail, replaceCardQuestion, SENDER_CHECK_FAILED_TEXT, staleCardText } from '../js/util.js'; // H1 fixes
+import { redeemNoteText } from '../js/util.js'; // design Z2 gaps
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
   assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
@@ -1822,4 +1823,11 @@ test("H1-F3: the claim engine's address refusals send a testnet card to Pass it 
   // A line without the Zodl sentence is shown as it is on every network.
   const other = 'recipient: This is a testnet address, but this card is on regtest. Use an address from a regtest wallet (uregtest1…).';
   for (const network of [...MAIN_NETS, ...TEST_NETS]) assert.equal(engineErrorText(other, { network }), other.replace(/^recipient: /, ''));
+});
+
+test('design Z2 G3: the opened card\'s Details says who a copied link lets take it: anyone for a plain card, only its X accounts for a sealed one', () => {
+  assert.equal(redeemNoteText({ sealed: false }), 'Until you claim it, anyone with a copied link can take it.');
+  assert.equal(redeemNoteText({ sealed: true }), "A copied link opens only for this card's X account.");
+  assert.equal(redeemNoteText({ sealed: true, hasSenderCopy: true }), "A copied link opens only for this card's X account and the sender's take-back account.");
+  for (const hasSenderCopy of [false, true]) assert.doesNotMatch(redeemNoteText({ sealed: true, hasSenderCopy }), /anyone/);
 });

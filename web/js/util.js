@@ -746,6 +746,15 @@ export function raceNoteText({ role, hasSenderCopy }) {
 }
 
 /**
+ * The opened card's Details line on who a copied link lets take the money: anyone, for a plain card (the link is the
+ * money); for a sealed card only its X account (and the sender's take-back account when the link carries that copy).
+ */
+export function redeemNoteText({ sealed, hasSenderCopy = false }) {
+  if (!sealed) return 'Until you claim it, anyone with a copied link can take it.';
+  return `A copied link opens only for this card's X account${hasSenderCopy ? " and the sender's take-back account" : ''}.`;
+}
+
+/**
  * The Amount row once the card is open but this page cannot read the chain (mainnet, or no light-wallet server).
  * Never fact: anyone can seal a fresh v=2 link with any amount; the binding only shows the link was not edited.
  * `version` is 1 or 2 for sealed links, 'bearer' for a plain card link.

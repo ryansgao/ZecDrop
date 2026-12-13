@@ -832,6 +832,8 @@ test('a testnet card: Put it in Zodl offers no store app (it opens main-network 
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#keep-start')).toBeVisible();
   await expect(claim.locator('#here-head')).toHaveText('Or claim it right here, no app');
+  // A sealed card opens only for its X accounts: its Details never says anyone with a copied link can take it (Z2 G3).
+  await expect(claim.locator('#redeem-note')).toHaveText("A copied link opens only for this card's X account and the sender's take-back account.");
   // The done tick of the key step sits on its text line, not under the bar (item 18).
   const ticks = await claim.locator('#ostep-key').evaluate((li) => ({
     li: getComputedStyle(li, '::after').content,
