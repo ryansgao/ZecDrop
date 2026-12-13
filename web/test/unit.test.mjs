@@ -1290,7 +1290,10 @@ test('funding: less than asked asks for the rest, and says what arrived; Orchard
 
   st = fundingState(scanOf({ unsupportedOrchardZats: 5_010_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'waiting');
-  assert.equal(st.warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim page cannot move (Zodl can), and is not counted here. ' +
+  assert.equal(st.warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim page cannot move (and no wallet opens ' +
+    'testnet cards yet), and is not counted here. Pay from a wallet that sends to the Ironwood pool.');
+  assert.equal(fundingState(scanOf({ network: 'mainnet', unsupportedOrchardZats: 5_010_000 }), FUND_WANT, FUND_NOW).warn,
+    '0.0501 ZEC reached the card in the old Orchard pool, which the claim page cannot move (Zodl can), and is not counted here. ' +
     'Pay from a wallet that sends to the Ironwood pool.');
   assert.equal(fundingState(scanOf(), FUND_WANT, FUND_NOW).warn, '');
 });
@@ -1638,4 +1641,132 @@ test('H1 fix 21: engine errors with no written line get a sentence with a next s
   for (const c of ['attestation_expired', 'bad_attestation', 'bad_identity', 'bad_expiry', 'bad_app_public_key', 'bad_app_pk', 'invalid_json']) {
     assert.doesNotMatch(relayerErrorText(c), /one-time|malformed|proof/, c);
   }
+});
+
+// ---- H1-F3: no build of Zodl opens a testnet card, so testnet text never names Zodl as the next step ----
+import { orchardPartText } from '../js/util.js';
+
+const TEST_NETS = ['t', 'testnet', 'r', 'regtest'];
+const MAIN_NETS = [undefined, null, 'm', 'mainnet'];
+const F3_ERRORS = {
+  unreachable: [DOWN_502, 'scan: server stopped at block 120, tip is 160'],
+  busy: [RATE_LIMITED],
+  chain: ['chain: the server is on `main`, the card is for `test`'],
+  orchard: ['funds: this card holds only Orchard-pool funds, which this page cannot move'],
+  other: ['boom'],
+};
+
+test('H1-F3: claim-page engine errors on a testnet card give a step that works there, never Zodl; mainnet text unchanged', () => {
+  const want = {
+    unreachable: ['Could not reach the Zcash network server just now. Nothing moved. Try again in a minute.',
+      'could not read the Zcash network just now. Tap Check again in a minute.'],
+    busy: ["This site's connection to the Zcash network is busy. Nothing moved. Try again in a minute.",
+      "could not read the Zcash network just now: this site's connection to it is busy. Tap Check again in a minute."],
+    chain: ['The Zcash network server this site uses is on a different Zcash network, so this page cannot move the card. ' +
+      'Nothing moved: keep the link and open it on this site again later.',
+    'could not read the Zcash network: the server this site uses is on a different Zcash network. Nothing has moved: keep ' +
+      'the link and open it on this site again later.'],
+    orchard: ['This card holds only money in the old Orchard pool, which this page cannot move, and no wallet opens testnet ' +
+      'cards yet. Nothing moved. Ask the sender: they can pay the card again from a wallet that sends to the Ironwood pool.',
+    'could not read this card just now. Tap Check again in a minute.'],
+  };
+  for (const [kind, msgs] of Object.entries(F3_ERRORS)) {
+    for (const m of msgs) {
+      const old = [engineErrorText(m), engineErrorText(m, { amountRow: true })];
+      for (const network of MAIN_NETS) {
+        assert.deepEqual([engineErrorText(m, { network }), engineErrorText(m, { amountRow: true, network })], old, `${m} ${network}`);
+      }
+      for (const network of TEST_NETS) {
+        const t = [engineErrorText(m, { network }), engineErrorText(m, { amountRow: true, network })];
+        for (const line of t) assert.doesNotMatch(line, /Zodl/, `${m} ${network}`);
+        if (want[kind]) assert.deepEqual(t, want[kind], `${m} ${network}`);
+      }
+    }
+  }
+  // The mainnet wording, pinned: Zodl is a working next step there.
+  assert.equal(engineErrorText(DOWN_502, { network: 'm' }), 'Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  assert.match(engineErrorText(F3_ERRORS.orchard[0], { network: 'm' }), /Use Copy link for Zodl above\.$/);
+  assert.match(engineErrorText(F3_ERRORS.chain[0], { amountRow: true, network: 'm' }), /Use Copy link for Zodl below\.$/);
+  // After a failed Send / Pass it on, the same line, by the card's network.
+  const failed = (network) => sweepFailureText({ message: DOWN_502, kind: 'send', network }).text;
+  assert.equal(failed('t'), 'Could not reach the Zcash network server just now. Nothing moved. Try again in a minute.');
+  assert.equal(failed('m'), failed(undefined));
+  assert.match(failed('m'), /Copy link for Zodl above\.$/);
+  const earlier = (network) => sweepFailureText({ message: F3_ERRORS.orchard[0], kind: 'send', mayHaveSent: true, sentKinds: ['send'], network }).text;
+  assert.doesNotMatch(earlier('t'), /Zodl/);
+  assert.match(earlier('m'), /Copy link for Zodl above\./);
+});
+
+test('H1-F3: a server that is behind tells a testnet card to Check again, not to use Zodl; mainnet text unchanged', () => {
+  const NOW = Date.UTC(2026, 11, 13);
+  const behind = (network) => cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990,
+    tipTime: NOW / 1000 - 40 * 60, network }, NOW).warn;
+  for (const network of TEST_NETS) {
+    assert.equal(behind(network), 'The Zcash network server this page uses is behind (its newest block is about 40 minutes old), ' +
+      "so it cannot see this card's money yet. Nothing has moved. Tap Check again in a few minutes: it reads the network again.");
+  }
+  for (const network of MAIN_NETS) {
+    assert.equal(behind(network), 'The Zcash network server this page uses is behind (its newest block is about 40 minutes old), ' +
+      "so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl, or tap Check again in a few minutes: it reads the network again.");
+  }
+});
+
+test('H1-F3: Orchard money on a testnet card says it stays there, never "use Zodl"; mainnet text unchanged', () => {
+  for (const network of TEST_NETS) {
+    assert.equal(orchardPartText(5_010_000n, network), 'This card also holds 0.0501 ZEC in the old Orchard pool, which this page ' +
+      'cannot move and no wallet opens on a testnet card yet, so that part stays on the card. This page moves the rest.');
+  }
+  for (const network of MAIN_NETS) {
+    assert.equal(orchardPartText(5_010_000n, network), 'This card also holds 0.0501 ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.');
+  }
+  // The send page's funding watch: the scan's network decides.
+  const sum = (network) => ({ network, balanceZats: 0, spendableZats: 0, unsupportedOrchardZats: 5_010_000, tip: 100, birthday: 90, tipTime: Date.now() / 1000 });
+  assert.equal(fundingState(sum('testnet'), 5_010_000n).warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim ' +
+    'page cannot move (and no wallet opens testnet cards yet), and is not counted here. Pay from a wallet that sends to the Ironwood pool.');
+  assert.equal(fundingState(sum('mainnet'), 5_010_000n).warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim ' +
+    'page cannot move (Zodl can), and is not counted here. Pay from a wallet that sends to the Ironwood pool.');
+});
+
+test('H1-F3: a funding watch stopped by a server on another network names no Zodl step for a testnet card; mainnet text unchanged', () => {
+  const m = F3_ERRORS.chain[0];
+  for (const network of ['t', 'r']) {
+    assert.equal(fundingCheckErrorText(m, { network }), 'Could not check the Zcash network: the server this site uses is on a ' +
+      'different Zcash network, so this page stopped checking for the payment. A payment already sent is not affected: your ' +
+      'wallet shows when it is confirmed. The claim page uses the same server, so keep the card link and open it there later.');
+  }
+  for (const network of [undefined, 'm']) assert.equal(fundingCheckErrorText(m, { network }), fundingCheckErrorText(m));
+  assert.match(fundingCheckErrorText(m, { network: 'm' }), /redeemed in Zodl/);
+  // A check that is retried says the same on every network.
+  assert.equal(fundingCheckErrorText(DOWN_502, { network: 't' }), fundingCheckErrorText(DOWN_502));
+});
+
+test('H1-F3: the share sheet text for a testnet card says how to claim it on this site; mainnet text unchanged', () => {
+  for (const network of ['t', 'r']) {
+    const t = bearerShareText({ network, host: 'zecdrop.example' });
+    assert.equal(t, 'I sent you some testnet ZEC (TAZ, no value). This link is the money, but no wallet opens testnet cards yet: ' +
+      'in the link, change gift.zodl.com/ to zecdrop.example/c, open it in your browser and tap Send to my Zcash address.');
+    assert.ok(!t.includes('http')); // the link travels as the share's url, once
+    assert.doesNotMatch(t, /Redeem Gift Card|wallet's/);
+  }
+  const main = "I sent you some ZEC (private Zcash). This link is the money: copy it, then paste it in your Zcash wallet's Redeem Gift Card.";
+  assert.equal(bearerShareText(), main);
+  assert.equal(bearerShareText({ network: 'm', host: 'zecdrop.example' }), main);
+});
+
+test("H1-F3: the claim engine's address refusals send a testnet card to Pass it on, not to Zodl; mainnet lines unchanged", () => {
+  // The engine writes these lines for the person (packages/engine ironwood_recipient); its Zodl sentence, word for word.
+  const VIA_ZODL = 'Or put the money in Zodl first (Copy link for Zodl, above), then send it on from there.';
+  const engineSrc = readFileSync(new URL('../../packages/engine/src/lib.rs', import.meta.url), 'utf8');
+  assert.ok(engineSrc.includes(`let via_zodl = "${VIA_ZODL}";`), 'the engine still writes this sentence');
+  const line = 'recipient: This is a transparent address (it starts with t), which would make the money public. Paste your ' +
+    `wallet's shielded address (utest1…). Exchanges and wallets such as Trust, Exodus and Coinbase only give transparent addresses. ${VIA_ZODL}`;
+  const said = line.replace(/^recipient: /, '');
+  for (const network of MAIN_NETS) assert.equal(engineErrorText(line, { network }), said, String(network));
+  for (const network of TEST_NETS) {
+    assert.equal(engineErrorText(line, { network }), said.replace(VIA_ZODL,
+      'Or use Pass it on: it moves the money into a new card link that you can send on.'), network);
+  }
+  // A line without the Zodl sentence is shown as it is on every network.
+  const other = 'recipient: This is a testnet address, but this card is on regtest. Use an address from a regtest wallet (uregtest1…).';
+  for (const network of [...MAIN_NETS, ...TEST_NETS]) assert.equal(engineErrorText(other, { network }), other.replace(/^recipient: /, ''));
 });

@@ -315,6 +315,15 @@ export function isTestNetwork(network) {
 }
 export const TESTNET_WAIT = 'on the test network it can take 10 minutes or more';
 
+/**
+ * Whether Zodl opens cards of `network` ('m'/'mainnet'; also the engine's names): the store app is main-network only and
+ * no Zodl build opens testnet or regtest cards (H1-F3). A caller that does not pass the network (null) keeps the Zodl
+ * wording, which is the main-network text.
+ */
+function zodlOpens(network) {
+  return network == null || network === 'm' || network === 'mainnet';
+}
+
 /** " Checking for 3 minutes so far." style tail from `sinceMs` to `nowMs`: whole minutes, '' under one minute or unknown. */
 function minutesSince(sinceMs, nowMs) {
   if (!Number.isFinite(sinceMs) || !Number.isFinite(nowMs)) return null;
@@ -373,8 +382,8 @@ export function cardChainState({
         state: 'behind',
         text: 'not visible yet: the Zcash network server this page uses is behind',
         warn: `The Zcash network server this page uses is behind${behind.minutes ? ` (its newest block is about ${behind.minutes} minutes old)` : ''}, ` +
-          "so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl, or tap Check again in a few " +
-          'minutes: it reads the network again.',
+          `so it cannot see this card's money yet. Nothing has moved. ${zodlOpens(network) ? 'Use Copy link for Zodl, or tap' : 'Tap'} ` +
+          'Check again in a few minutes: it reads the network again.',
       };
     }
     const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
@@ -464,9 +473,13 @@ export function engineErrorKind(message) {
 
 // The claim-here lines sit below the Copy link for Zodl button; the Amount row and its warning above it, with Check again
 // (claim.html): nothing re-reads the amount by itself, and the way to read it again is Check again, never a button that
-// moves money.
+// moves money. No Zodl build opens a testnet card, so there the next step is only the one on this page (H1-F3).
 const NEXT_ZODL = 'Try again in a minute, or use Copy link for Zodl above.';
 const AMOUNT_NEXT = 'Use Copy link for Zodl below, or tap Check again in a minute.';
+const nextStep = (network) => (zodlOpens(network) ? NEXT_ZODL : 'Try again in a minute.');
+const amountNext = (network) => (zodlOpens(network) ? AMOUNT_NEXT : 'Tap Check again in a minute.');
+// A server on another Zcash network: on a testnet card nothing else can move it, so the step is to come back.
+const COME_BACK = 'keep the link and open it on this site again later.';
 
 /**
  * Why the network refused a transaction, in words: ' because …', or '' for a reason with no written sentence (the node's
@@ -480,24 +493,46 @@ function refusalReason(m) {
   return '';
 }
 
+// The engine's address refusals (packages/engine ironwood_recipient) end with this way out, which only a main-network
+// card has; on another network Pass it on is the way out on this page (H1-F3; a unit test checks the engine's words).
+const VIA_ZODL = 'Or put the money in Zodl first (Copy link for Zodl, above), then send it on from there.';
+const VIA_PASS_ON = 'Or use Pass it on: it moves the money into a new card link that you can send on.';
+
 /**
  * An engine error of kind 'user' in written words with one next step (H1 fix 21). 'recipient:' lines are written for the
  * person by the engine (packages/engine ironwood_recipient) and shown as they are; funds, build and link lines, and
  * anything with no kind (this page's own checks), get a sentence here, and their words go under "Technical details".
  */
-function userErrorText(m) {
+function userErrorText(m, network) {
   const kind = m.match(/^(link|recipient|funds|build): /)?.[1] ?? null;
   const said = m.replace(/^(link|recipient|funds|build): /, '');
-  if (kind === 'recipient') return said;
+  if (kind === 'recipient') return zodlOpens(network) ? said : said.replace(VIA_ZODL, VIA_PASS_ON);
   if (kind === 'funds') {
     if (/not confirmed yet/.test(said)) return 'The money on this card is not confirmed yet, so nothing moved. Try again in a few minutes.';
-    if (/Orchard/.test(said)) return 'This card holds only money in the old Orchard pool, which this page cannot move. Nothing moved. Use Copy link for Zodl above.';
+    if (/Orchard/.test(said)) {
+      return zodlOpens(network)
+        ? 'This card holds only money in the old Orchard pool, which this page cannot move. Nothing moved. Use Copy link for Zodl above.'
+        : 'This card holds only money in the old Orchard pool, which this page cannot move, and no wallet opens testnet cards ' +
+          'yet. Nothing moved. Ask the sender: they can pay the card again from a wallet that sends to the Ironwood pool.';
+    }
     if (/too little/.test(said)) return 'This card holds too little to pay the network fee of a claim, so nothing can be moved from it. Nothing moved.';
     return 'Nothing on this card can be moved right now: it was already claimed, or the money has not arrived yet. Nothing moved. Tap Check again in a few minutes, or ask the sender.';
   }
   if (kind === 'build') return 'This page could not build the transaction. Nothing moved: the money is still on this card. Reload the page and try again.';
   if (kind === 'link') return 'This page could not read the card in this link. Nothing moved. Ask the sender to send the link again, and copy the whole link.';
   return 'Something went wrong on this page. Nothing moved: the money is still on this card. Reload the page and try again.';
+}
+
+/**
+ * The claim page's line for money on the card in the old Orchard pool, which the claim engine does not sweep (`zats`);
+ * the rest of the card still moves. Zodl can take that part only on the main network (H1-F3).
+ */
+export function orchardPartText(zats, network = null) {
+  const z = zatsToZec(BigInt(zats));
+  return zodlOpens(network)
+    ? `This card also holds ${z} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`
+    : `This card also holds ${z} ZEC in the old Orchard pool, which this page cannot move and no wallet opens on a testnet ` +
+      'card yet, so that part stays on the card. This page moves the rest.';
 }
 
 /**
@@ -517,9 +552,10 @@ export const BAD_LINK_TEXT = 'This link is cut off or was changed. Ask the sende
 
 /**
  * One line for an engine error, with a next step, when nothing of this page's may have reached the network. The claim
- * flow adds what an earlier broadcast means (sweepFailureText); the Amount row uses `{ amountRow: true }`.
+ * flow adds what an earlier broadcast means (sweepFailureText); the Amount row uses `{ amountRow: true }`. `network` is the
+ * card's ('m', 't', 'r' or the engine's names): only a main-network card is offered Zodl as a next step (H1-F3).
  */
-export function engineErrorText(message, { amountRow = false } = {}) {
+export function engineErrorText(message, { amountRow = false, network = null } = {}) {
   const m = String(message ?? '');
   switch (engineErrorKind(m)) {
     case 'lost':
@@ -532,18 +568,23 @@ export function engineErrorText(message, { amountRow = false } = {}) {
       return `The Zcash network refused this transaction${refusalReason(m)}. Nothing moved: the money is still on this card. Try again in a minute.`;
     case 'busy':
       return amountRow
-        ? `could not read the Zcash network just now: this site's connection to it is busy. ${AMOUNT_NEXT}`
-        : `This site's connection to the Zcash network is busy. Nothing moved. ${NEXT_ZODL}`;
+        ? `could not read the Zcash network just now: this site's connection to it is busy. ${amountNext(network)}`
+        : `This site's connection to the Zcash network is busy. Nothing moved. ${nextStep(network)}`;
     case 'chain':
+      if (!zodlOpens(network)) {
+        return amountRow
+          ? `could not read the Zcash network: the server this site uses is on a different Zcash network. Nothing has moved: ${COME_BACK}`
+          : `The Zcash network server this site uses is on a different Zcash network, so this page cannot move the card. Nothing moved: ${COME_BACK}`;
+      }
       return amountRow
         ? 'could not read the Zcash network: the server this site uses is on a different Zcash network. Use Copy link for Zodl below.'
         : 'The Zcash network server this site uses is on a different Zcash network, so this page cannot move the card. Nothing moved. Use Copy link for Zodl above.';
     case 'unreachable':
       return amountRow
-        ? `could not read the Zcash network just now. ${AMOUNT_NEXT}`
-        : `Could not reach the Zcash network server just now. Nothing moved. ${NEXT_ZODL}`;
+        ? `could not read the Zcash network just now. ${amountNext(network)}`
+        : `Could not reach the Zcash network server just now. Nothing moved. ${nextStep(network)}`;
     default:
-      return amountRow ? `could not read this card just now. ${AMOUNT_NEXT}` : userErrorText(m);
+      return amountRow ? `could not read this card just now. ${amountNext(network)}` : userErrorText(m, network);
   }
 }
 
@@ -561,10 +602,11 @@ export function engineErrorText(message, { amountRow = false } = {}) {
  *  - `refusal`: the page's own reason not to sweep (sweepRefusalText), used when nothing went out; `cardGone` when that
  *    reason is that the card was already claimed.
  *  - `rescan`: a scan made right after a refused broadcast: an empty card there means another claim was confirmed.
+ *  - `network`: the card's, for the next step (engineErrorText).
  */
 export function sweepFailureText({
   message, kind, newCard = false, mayHaveSent = false, refusal = null, rescan = null, sentKinds = null, movedEarlier = false,
-  cardGone = false, kept = false,
+  cardGone = false, kept = false, network = null,
 }) {
   const cls = refusal ? 'refusal' : engineErrorKind(message);
   if (mayHaveSent) {
@@ -579,7 +621,7 @@ export function sweepFailureText({
         hideNewCard: false,
       };
     }
-    const why = cls === 'user' ? `${engineErrorText(message)} ` : '';
+    const why = cls === 'user' ? `${engineErrorText(message, { network })} ` : '';
     return {
       text: `${why}An earlier try from this page may already have moved the money ${where}. This page is checking the network for it and shows the result here.${keep}`,
       hideNewCard: false,
@@ -596,7 +638,7 @@ export function sweepFailureText({
       : 'Another claim of this card (the sender taking it back, or someone else with the link) was confirmed just before yours, ' +
         'so nothing moved from your side. This card is now empty.';
   } else {
-    text = cls === 'refusal' ? refusal : engineErrorText(message);
+    text = cls === 'refusal' ? refusal : engineErrorText(message, { network });
   }
   if (earlier) {
     text += ' This browser started moving the money into the new card above, on an earlier visit or in another tab: keep its link, because if that move went through, the money is there.';
@@ -879,9 +921,15 @@ export function isGiftLink(link) {
 
 /**
  * Text for the native share sheet in "Send by message" mode. The link travels separately as `url`. No wallet named:
- * the store Zodl opens main-network cards only (H1 fix 3); which link a message carries is design decision D4.
+ * the store Zodl opens main-network cards only (H1 fix 3); which link a message carries is design decision D4. A card
+ * of another network (`network` not 'm') gets the way it opens: no wallet takes it yet, so the recipient opens the same
+ * link on this site (`host`), whose claim page reads the gift.zodl.com fragment as it is (H1-F3).
  */
-export function bearerShareText() {
+export function bearerShareText({ network = null, host = null } = {}) {
+  if (!zodlOpens(network) && host) {
+    return 'I sent you some testnet ZEC (TAZ, no value). This link is the money, but no wallet opens testnet cards yet: ' +
+      `in the link, change gift.zodl.com/ to ${host}/c, open it in your browser and tap Send to my Zcash address.`;
+  }
   return "I sent you some ZEC (private Zcash). This link is the money: copy it, then paste it in your Zcash wallet's Redeem Gift Card.";
 }
 
@@ -951,7 +999,8 @@ export function fundingState(sum, wantZats, nowMs = Date.now(), { sinceMs = null
   const minConf = Math.max(1, Number(sum?.minConfirmations) || FUNDED_CONFIRMATIONS);
   const orchard = BigInt(sum?.unsupportedOrchardZats ?? 0);
   const warn = orchard > 0n
-    ? `${zatsToZec(orchard)} ZEC reached the card in the old Orchard pool, which the claim page cannot move (Zodl can), ` +
+    ? `${zatsToZec(orchard)} ZEC reached the card in the old Orchard pool, which the claim page cannot move ` +
+      `${zodlOpens(sum?.network) ? '(Zodl can)' : '(and no wallet opens testnet cards yet)'}, ` +
       'and is not counted here. Pay from a wallet that sends to the Ironwood pool.'
     : '';
   const out = (state, text, requestZats, done = false) => ({ state, text, warn, requestZats, done });
@@ -1026,12 +1075,17 @@ export function fundingCheckStops(message) {
   return engineErrorKind(message) === 'chain';
 }
 
-/** The line under the funding status when a check of the card failed (engine error message), with what happens next. */
-export function fundingCheckErrorText(message) {
+/**
+ * The line under the funding status when a check of the card failed (engine error message), with what happens next.
+ * `network` is the card's: only a main-network card can be redeemed in Zodl (H1-F3).
+ */
+export function fundingCheckErrorText(message, { network = null } = {}) {
   if (fundingCheckStops(message)) {
     return 'Could not check the Zcash network: the server this site uses is on a different Zcash network, so this page ' +
-      'stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed, ' +
-      'and the card can still be redeemed in Zodl (Copy link for Zodl on the claim page gives the link to paste).';
+      'stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed' +
+      (zodlOpens(network)
+        ? ', and the card can still be redeemed in Zodl (Copy link for Zodl on the claim page gives the link to paste).'
+        : '. The claim page uses the same server, so keep the card link and open it there later.');
   }
   const why = engineErrorKind(message) === 'busy' ? "this site's connection to it is busy" : 'the server did not answer';
   return `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`;
