@@ -31,6 +31,9 @@ import { markSignedIn, setTextWithDetails } from './common.js'; // H1 fixes, own
 import { amountBeforeOpenLine, FROM_CHECKED, FROM_UNCHECKED, shownHandle, unitOf, watchTitleText } from './util.js'; // design Z2, own line for the same reason
 import { redeemNoteText } from './util.js'; // design Z2 gaps, own line for the same reason
 
+/** A plain card's sub-line once the heading carries the amount (design Z2 G6: the amount said once), or with none stated. */
+const PLAIN_SUB = 'Someone sent you ZEC by link. Choose where it goes.';
+
 const NETWORK_NAME = { m: 'Mainnet', t: 'Testnet', r: 'Regtest' };
 const STASH = 'zcard-claim-pending';
 // The sealed card fragment alone, in localStorage, so a sign-in that comes back in another tab (sessionStorage is per
@@ -481,7 +484,7 @@ async function openBearer(giftLink) {
   if (!card.link || !card.link.startsWith('https://gift.zodl.com/#')) throw new Error('not a card link');
   state.gift = card.link;
   state.net = card.n;
-  state.plainSub = card.amount ? `The link says ${card.amount} ${unitOf(card.n)}. Choose where it goes.` : 'Someone sent you ZEC by link. Choose where it goes.';
+  state.plainSub = card.amount ? `The link says ${card.amount} ${unitOf(card.n)}. Choose where it goes.` : PLAIN_SUB;
   setText('opened-as', state.plainSub);
   setText('card-address', card.address);
   show('bearer-note', true);
@@ -559,8 +562,9 @@ function showAmount(sum) {
   const sweep = BigInt(sum.sweepZats ?? 0);
   const gets = st.state === 'ready' && sweep > 0n && sweep < bal ? sweep : null;
   const unit = unitOf(state.net);
-  setText(row, gets === null ? st.text
-    : `${st.text} The ${zatsToZec(bal - sweep)} ${unit} network fee comes out of the ${zatsToZec(bal)} on the card.`);
+  // The heading carries the amount; the line under it says the fee is already off it, not the balance a second time
+  // (design Z2 G6: each thing said once).
+  setText(row, gets === null ? st.text : `${st.text} The ${zatsToZec(bal - sweep)} ${unit} network fee is already taken off.`);
   if (st.waitLine) setText('empty-line', st.waitLine);
   $(row).dataset.zats = String(sum.balanceZats);
   $(row).dataset.gets = gets === null ? '' : String(gets);
@@ -568,7 +572,8 @@ function showAmount(sum) {
   setDisplay(st.state === 'claimed' ? '0' : st.state === 'behind' ? '—' : zatsToZec(gets ?? bal));
   // An empty plain card: what the link says and how long a payment takes are the screen's sub-line.
   const emptyPlain = !state.link && st.state === 'unfunded';
-  setText('opened-as', emptyPlain ? st.warn : state.plainSub ?? $('opened-as').textContent);
+  const titled = ['ready', 'pending', 'partial'].includes(st.state); // the heading says the amount (paintTitle)
+  setText('opened-as', emptyPlain ? st.warn : state.plainSub ? (titled ? PLAIN_SUB : state.plainSub) : $('opened-as').textContent);
   setText('amount-warn', emptyPlain ? '' : st.warn);
   $('amount-warn').classList.toggle('loss', st.state === 'ready' && !!st.warn);
   show('amount-warn', !!st.warn && !emptyPlain);

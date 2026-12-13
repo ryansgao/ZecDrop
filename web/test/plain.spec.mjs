@@ -1158,7 +1158,7 @@ test('design Z2 recheck: an empty card offers only Check again (no claim choices
   await openBearerCard(page, 45);
   await expect(page.locator('#title')).toHaveText('Nothing on this card yet');
   await expect(page.locator('#opened-as')).toHaveText('The link says 0.25 testnet ZEC. Nothing has arrived yet.');
-  await expect(page.locator('#empty-line')).toHaveText('On the test network a payment can take 10 minutes or more to arrive and be ready to claim. Tap Check again then; if it stays empty, ask the sender.');
+  await expect(page.locator('#empty-line')).toHaveText('Testnet can take 10+ minutes. If it stays empty, ask the sender.'); // one line (design Z2 G6)
   for (const id of ['#send-start', '#pass-start', '#keep-start', '#copy-gift', '#amount-row']) await expect(page.locator(id)).toBeHidden();
   expect(await ambers(page)).toEqual(['amount-recheck']);
 });
@@ -1198,4 +1198,15 @@ test('design Z2 recheck: the step indicator sits at the right on every step, wit
   await expect(page.locator('#to-step-1')).toBeVisible(); // step 2: Back at the left
   expect(await rightGap()).toBe(0);
   expect(await page.locator('h1').first().evaluate((el) => getComputedStyle(el).textWrap || getComputedStyle(el).textWrapMode)).toMatch(/balance/);
+});
+
+test('design Z2 G6: the pay step says Paid once (the heading), not again as the waiting row\'s title', async ({ page }) => {
+  await chainConfig(page);
+  await stubScan(page, { balanceZats: 5_010_000, spendableZats: 5_010_000 });
+  await makeBearer(page, '0.05');
+  await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'funded');
+  expect(await page.locator('#bearer-result .step-2 h1').innerText()).toBe('Paid');
+  const said = (await page.locator('#bearer-result .step-2').innerText()).split('\n').filter((l) => l.trim() === 'Paid');
+  expect(said).toHaveLength(1);
+  await expect(page.locator('#fund-status')).toBeVisible(); // the one-line status stays
 });

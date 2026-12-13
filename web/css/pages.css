@@ -497,3 +497,8 @@ main.claim:has(#tx:not([hidden])) #kept > .actions { margin-top: 0; } /* ticket 
 .bad-link > details.fold { margin-top: 24px; }
 #from-open { font-size: 14px; }
 #from-row[hidden] + .row { margin-top: 0; } /* no sender row: the Amount row starts the ticket */
+/* Design Z2 G6: each thing said once. The pay step's heading already says Payment seen / Paid / Already claimed, so its
+   waiting row keeps only the one-line status; an opened card whose heading carries the amount has no Amount row. */
+main:has(#fund-status:is([data-state="seen"], [data-state="funded"], [data-state="claimed"])) .o-wait .wt[data-s] { display: none; }
+main.claim:has(#opened-amount:is([data-state="ready"], [data-state="pending"], [data-state="partial"])) #amount-row { display: none; }
+main.claim:has(#opened-amount:is([data-state="ready"], [data-state="pending"], [data-state="partial"])) #opened-amount { margin-top: 0; }

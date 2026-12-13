@@ -400,14 +400,14 @@ export function cardChainState({
     // One time on the screen (design Z2 recheck 2: "10 minutes or more" above the card and "about 5 minutes after it
     // shows up" in it read as two answers): the sentence above the card says what is there, the waiting row inside it
     // how long a payment takes to arrive and be ready to claim (`waitLine`).
-    const ready = isTestNetwork(network)
-      ? 'On the test network a payment can take 10 minutes or more to arrive and be ready to claim.'
-      : `A payment is ready to claim about ${confirmMin + 1} minutes after it's sent.`;
+    // One short line, as zec2url's waiting row (design Z2 G6); Check again is the button under it.
     return {
       state: 'unfunded',
       text: 'Not there yet',
       warn: `${stated ? `The link says ${stated} ${unit}. ` : ''}Nothing has arrived yet.`,
-      waitLine: `${ready} Tap Check again then; if it stays empty, ask the sender.`,
+      waitLine: isTestNetwork(network)
+        ? 'Testnet can take 10+ minutes. If it stays empty, ask the sender.'
+        : `Ready about ${confirmMin + 1} minutes after it's sent. If not, ask the sender.`,
     };
   }
   const wait = blocksToWait > 0 ? `in ${blocksWaitText(blocksToWait)}` : 'in a few minutes';
@@ -704,7 +704,7 @@ export function watchLineText({ confirmations = 0, height = null, kind, failures
   if (!confirmations) {
     if (!down && isTestNetwork(network)) {
       const ago = minutesSince(sinceMs, Date.now());
-      return `On the test network this can take 10 minutes or more.${ago ? ` Sent ${ago} ago.` : ''}`;
+      return `Testnet can take 10+ minutes.${ago ? ` Sent ${ago} ago.` : ''}`; // one short line (design Z2 G6)
     }
     if (!down) return 'About 25 seconds.';
     return "Can't reach the Zcash server; still trying. If it went out it shows " +
@@ -1041,7 +1041,7 @@ export function fundingState(sum, wantZats, nowMs = Date.now(), { sinceMs = null
     }
     if (isTestNetwork(sum?.network)) {
       const so = minutesSince(sinceMs, nowMs);
-      return out('waiting', `On the test network this can take 10 minutes or more. Don't pay twice.${so ? ` ${so} so far.` : ''}`, want);
+      return out('waiting', `Testnet can take 10+ minutes${so ? ` (${so} so far)` : ''}. Don't pay twice.`, want); // one line (Z2 G6)
     }
     return out('waiting', 'It shows up about a minute after your wallet sends it.', want);
   }
