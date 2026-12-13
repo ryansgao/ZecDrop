@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>A ZecDrop request · ZecDrop</title>
+<link rel="stylesheet" href="/css/pages.css">
+<script type="module" src="/js/request.js"></script>
+</head>
+<body>
+<main class="request" data-face="loading">
+  <header class="top"><a class="brand" href="/">ZecDrop</a><span class="pill-net">Testnet</span></header>
+  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in, the bot's key and the key network are mocked.</p>
+  <h1 id="title" tabindex="-1">A ZecDrop request</h1>
+  <p id="sub" class="sub">Checking it…</p>
+  <div id="error" class="error" role="alert" hidden></div>
+
+  <!-- One way on: the send page (a link that isn't a confirmed request), the card (once sent), or Try again. -->
+  <div id="go" class="actions" hidden>
+    <a id="go-link" class="button primary" href="/s">Open the send page</a>
+    <button id="retry" class="primary" type="button" hidden>Try again</button>
+  </div>
+
+  <section id="signin" hidden>
+    <section id="inapp" class="inapp" hidden>
+      <p>In X's viewer, X asks you to log in once here. X accounts made with Google or Apple can't log in inside X's viewer: open this page in Safari instead.</p>
+      <button id="copy-page" class="textlink" type="button">Copy link for Safari</button>
+      <span id="copy-page-note" hidden>Copied. Paste it in Safari or Chrome.</span>
+    </section>
+    <div class="actions">
+      <button id="signin-btn" class="primary" type="button">Sign in with X</button>
+      <div id="mock-signin" class="mock-box" hidden>
+        <label for="mock-id" class="label">Mock sign-in (dev): X account number</label>
+        <input id="mock-id" inputmode="numeric" autocomplete="off" placeholder="1234">
+        <label for="mock-handle" class="label">and the handle</label>
+        <input id="mock-handle" autocomplete="off" spellcheck="false" placeholder="alice">
+        <button id="mock-go" class="secondary" type="button">Continue as this account</button>
+      </div>
+    </div>
+    <details class="fold">
+      <summary>Details</summary>
+      <ul>
+        <li>X shows its standard read-only permission screen. ZecDrop reads your account number once. It can't post, read your messages, or follow anyone.</li>
+        <li>This browser then stays signed in to ZecDrop for 30 days. Signing out anywhere ends it.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section id="confirm" hidden>
+    <div class="ticket" id="confirm-ticket">
+      <div class="row kv"><span class="k label">Amount</span><span class="v r"><span id="amount-main"></span><span class="l2" id="amount-l2"></span></span></div>
+      <div class="row kv"><span class="k label">To</span><span class="v r"><span id="to-name"></span><span class="l2" id="to-l2"></span></span></div>
+      <div class="row kv"><span class="k label">From</span><span class="v r"><span id="from-main"></span><span class="l2" id="from-l2"></span></span></div>
+      <div class="row kv" id="fee-row"><span class="k label">Network fee</span><span class="v r"><span id="fee-main"></span><span class="l2" id="fee-l2"></span></span></div>
+      <p id="price-label" class="line" hidden></p>
+      <p id="price-moved" class="alert note" role="status" hidden></p>
+      <p id="plan-note" class="alert note" role="status" hidden></p>
+      <div class="ticket-split"></div>
+      <ol id="steps" class="steps" hidden>
+        <li id="rstep-key"><span class="label">Opening your balance (about 10 seconds)</span><span class="keybar" aria-hidden="true"><span></span></span></li>
+        <li id="rstep-build">Building the private transaction (up to a minute)</li>
+        <li id="rstep-send">Sending it</li>
+      </ol>
+      <p id="progress" class="line" aria-live="polite" hidden></p>
+      <p id="signed-as" class="row"><span class="v line ink">Signed in as <b id="session-name"></b></span><button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></p>
+    </div>
+    <div id="stepup" class="field" hidden>
+      <label for="stepup-in" id="stepup-label">Over your $50 a day: type who you're sending to</label>
+      <input id="stepup-in" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="actions">
+      <button id="send" class="primary" type="button" disabled>Send</button>
+      <button id="open-balance" class="primary" type="button" hidden>Open my balance</button>
+      <div class="links"><button id="wallet-instead" class="textlink" type="button" hidden>Pay from a wallet instead</button></div>
+    </div>
+    <details class="fold">
+      <summary>Details</summary>
+      <ul>
+        <li id="privacy-line">Your post on X shows who you're paying and how much, to anyone, for good. The payment itself is private on Zcash.</li>
+        <li>The money goes into a card only that X account can open. You can take it back with your own sign-in until it's claimed.</li>
+        <li>Your balance is your kept cards. This page opens them in this browser and builds the payment here; no server sees the key. On testnet the balance is held in trust by this site's operator, whose keys could open it.</li>
+        <li>Any change goes back to a new kept card, saved on this site before any money moves.</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- Paying into the recipient's card from any wallet: the whole amount, or what the balance did not cover (design 3.2). -->
+  <section id="pay" hidden>
+    <div class="ticket pay">
+      <div id="fund-request">
+        <div id="fund-qr-box" class="qr-tile o-qr" hidden><svg id="fund-qr" class="qr" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="fund-qr-title"><title id="fund-qr-title">QR code of the payment request</title><rect id="fund-qr-bg" fill="#fff"/><path id="fund-qr-path" fill="#000"/></svg></div>
+        <div class="row o-amount"><span class="v"><span id="fund-request-amount"></span> <span class="unit-name">testnet ZEC</span></span><button id="copy-amount" class="pill" type="button">Copy amount</button></div>
+      </div>
+      <div class="row o-addr"><span class="k label addr-k">Card address</span><span class="v mono"><span id="pay-addr-short" class="addr-short"></span></span><button id="copy-address" class="pill" type="button">Copy address</button></div>
+      <div class="ticket-split o-split"></div>
+      <div class="wait fundwait o-wait"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b><p id="fund-status" role="status" aria-live="polite" data-state=""></p></div></div>
+      <p id="fund-warn" class="alert note o-warn" hidden></p>
+      <p id="fund-check-error" class="line o-warn" hidden></p>
+    </div>
+    <details class="fold">
+      <summary>Details</summary>
+      <ul>
+        <li><button id="copy-request" class="textlink" type="button">Copy payment request</button> <span class="l2">The address and amount in one, for a wallet that takes a payment request.</span></li>
+        <li>Pay from a testnet wallet. Store apps use mainnet only.</li>
+        <li>The card is already on the request: the link in your post leads to it.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section id="sent" hidden>
+    <div class="actions">
+      <a id="tell" class="button primary" target="_blank" rel="noopener noreferrer">Tell them in this thread</a>
+      <a id="done" class="button secondary" href="/k">Done</a>
+      <p class="line">Opens X with the reply written. Nothing is posted until you tap Post.</p>
+    </div>
+    <details class="fold">
+      <summary>Details</summary>
+      <div class="fold-body">
+        <p>The link in the bot's reply now opens this card.</p>
+        <p><button id="copy-card" class="textlink" type="button">Copy the card's link</button></p>
+        <p id="txid-line" hidden>Transaction id: <code id="txid" class="wrap"></code></p>
+      </div>
+    </details>
+  </section>
+  <input id="clip-fallback" readonly hidden>
+  <p class="foot" id="testnet-banner">Test network: coins here (TAZ) have no value. Unaudited. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source</a></p>
+</main>
+</body>
+</html>

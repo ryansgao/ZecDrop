@@ -43,6 +43,22 @@
     <p id="empty" class="line" hidden>Nothing kept yet.</p>
     <ul id="list" class="kept-list" hidden></ul>
   </section>
+  <div id="topup-actions" class="actions" hidden>
+    <button id="topup-btn" class="secondary" type="button">Add to my ZecDrop balance</button>
+  </div>
+
+  <!-- Top up (design 3.3): a fresh kept card, saved on the site first, then paid from any wallet. -->
+  <section id="topup" hidden>
+    <div class="ticket pay">
+      <p class="line">Send any amount from a testnet wallet. It goes into a new card kept with your X account, for one-tap sends.</p>
+      <div id="fund-qr-box" class="qr-tile o-qr" hidden><svg id="fund-qr" class="qr" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="fund-qr-title"><title id="fund-qr-title">QR code of the address</title><rect id="fund-qr-bg" fill="#fff"/><path id="fund-qr-path" fill="#000"/></svg></div>
+      <div class="row o-addr"><span class="k label addr-k">Address</span><span class="v mono"><span id="topup-addr" class="addr-short"></span></span><button id="topup-copy" class="pill" type="button">Copy address</button></div>
+      <div class="ticket-split o-split"></div>
+      <div class="wait fundwait o-wait"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Added</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b><p id="fund-status" role="status" aria-live="polite" data-state=""></p></div></div>
+      <p id="fund-check-error" class="line o-warn" hidden></p>
+    </div>
+  </section>
+  <input id="clip-fallback" readonly hidden>
   <details class="fold" id="local-fold">
     <summary>Details</summary>
     <ul>

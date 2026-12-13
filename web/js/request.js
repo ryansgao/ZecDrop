@@ -1,0 +1,817 @@
+// The confirm page (/r/<post id>#<signed request>): the bot's one-tap link (FORMAT-v1 §6.1; design
+// docs/research/bot-design-2026-12.md 1.1 steps 4-9, 2.2, 2.3, 3.1-3.4).
+//
+// The bot replies to "@zecdrop send @bob $10" with this link. The fragment is the request, signed by the bot's key (pinned
+// in js/bot-constants.js, checked here with the platform's WebCrypto Ed25519). One page, by who is looking:
+//  - SENDER (this browser's X session is the signed sender): the amount in both units (USD at our own price API, held
+//    60 s), where it is paid from (the sender's kept balance), the network fee, and one button. The tap is the yes: the
+//    page makes @bob's card (sealed to @bob, with the sender's take-back envelope, as /s makes it), saves a fresh change
+//    card on the site, marks the request sent with the card's short link, and pays from the kept balance in this
+//    browser (packages/engine partial spend, proved in the Web Worker). What the balance does not cover is paid straight
+//    into @bob's card from any wallet (ZIP 321 QR and the funding watch, as /s).
+//  - RECIPIENT, once sent: the link leads to the card (/d/<id>, then /c), one tap.
+//  - ANYONE ELSE: "A ZecDrop request", nothing more.
+//  - Not signed in: Sign in with X (a full 30-day session, as /k), back to this request.
+// An unsigned, forged or expired link (or a site where one-tap is off) goes to the send page, where a recipient taken from
+// a link needs the "Yes, this is who I mean" tick. Every jump is a tap: this page never navigates by itself.
+//
+// Never twice: the request is marked sent (POST /api/attestor/requests/<post id>, once per request, site-wide) at the
+// tap, before any money moves; a second tap, tab or device then sees the status. This tab keeps its own record of the
+// send (sessionStorage), so a retry reuses the same card and never pays a second time.
+import { buildSealedLink, linkMeta, sealCard, senderProofDigest, senderProofParam } from '/lib/seal.browser.js';
+import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, markSignedIn, postJSON, readSession, setText, show } from './common.js';
+import { BOT_REQUEST_KEYS } from './bot-constants.js';
+import { DEV_SERVER } from './dev-flag.js';
+import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
+import { cardBirthday, keptCards, listKept, makeKeptCard, markKeptEmptied, openKept } from './kept-open.js';
+import { drawQr } from './qr-draw.js';
+import {
+  botKeysFor, centsText, composeReplyIntent, dropId, errorLine, FEE_RESERVE_ZATS, fetchJSON, FUNDED_CONFIRMATIONS, fundingCheckErrorText,
+  fundingCheckStops, fundingState, inXViewer, keptPlan, normHandle, oauthErrorText, parseBotRequest, paymentRequest,
+  priceMoved, priceText, priceUnits, progressLine, replyText, REQUEST_WAIT_MS, requestFallbackLink, requestName, requestPathId,
+  sendSignInReturn, settlingText, siteFailCode, stepUpMatches, stepUpNeeded, toHex,
+  unitOf, usdCents, usdToZats, verifyBotRequest, zatsToCents, zatsToZec, zecToZats,
+} from './util.js';
+
+const config = await loadConfig();
+show('dev-banner', config.mode === 'mock');
+const HOLD_MS = config.quoteHoldMs || 60_000; // design 3.4: a quote is held 60 s, then refreshed
+const POLL_MS = config.confirmPollMs || 25_000;
+const SETTLE_MS = 1500; // after the figure on the button changes, a tap that was already on its way does not count
+const MAX_OPENS = 3; // kept cards opened per visit, newest first (each is one key release)
+const STASH = 'zecdrop-request-pending'; // the request across the X sign-in (this tab)
+const RELEASED = (p) => `zecdrop-r-released:${p}`; // design 2.2: the balance opens on load once per tab per request
+const RECORD = (p) => `zecdrop-r:${p}`; // this tab's send for request p (its card, change card, stage, txid)
+const TODAY = 'zecdrop-r-today'; // what this browser sent today per account, for the step-up (design 2.2)
+const endpoint = location.origin + LIGHTWALLETD_PATH;
+const unit = unitOf(config.network || 't');
+
+function readJson(store, key) {
+  try {
+    return JSON.parse(globalThis[store].getItem(key) || 'null');
+  } catch {
+    return null;
+  }
+}
+function writeJson(store, key, v) {
+  try {
+    globalThis[store].setItem(key, JSON.stringify(v));
+  } catch {
+    // storage blocked: the page still holds it; only a reload loses it
+  }
+}
+
+// ---- the request: back from X sign-in, then parse and verify ----
+
+let signInError = '';
+let frag = location.hash.replace(/^#/, '');
+const back = sendSignInReturn(location.hash);
+if (back) {
+  const st = readJson('sessionStorage', STASH);
+  try {
+    sessionStorage.removeItem(STASH);
+  } catch {
+    // nothing was stashed either
+  }
+  frag = typeof st?.frag === 'string' && !sendSignInReturn(st.frag) ? st.frag : '';
+  history.replaceState(null, '', frag ? `${location.pathname}#${frag}` : location.pathname);
+  if (back.kind === 'error') signInError = oauthErrorText(back.error);
+}
+addEventListener('hashchange', () => location.reload()); // a new link pasted over this one
+
+const pathId = requestPathId(location.pathname);
+const parsed = parseBotRequest(frag);
+const network = config.network || 't';
+const req = parsed && parsed.req.n === network && pathId !== null && (pathId === '' || pathId === parsed.req.p)
+  ? await verifyBotRequest(frag, botKeysFor(network, { pinned: BOT_REQUEST_KEYS, devBotKeys: config.devBotKeys, devServer: DEV_SERVER }))
+  : null;
+const name = req ? requestName(req) : '';
+
+// ---- faces ----
+
+function face(kind, title, sub) {
+  document.querySelector('main').dataset.face = kind;
+  setText('title', title);
+  setText('sub', sub);
+  show('sub', !!sub);
+  for (const id of ['go', 'signin', 'confirm', 'pay', 'sent', 'error', 'retry']) show(id, false);
+  $('go-link').hidden = false;
+}
+
+function setError(text) {
+  setText('error', text);
+  show('error', !!text);
+}
+
+/** Not a confirmed request (unsigned, forged, another network, expired) or one-tap off here: the send page, by a tap. */
+function fallbackFace(why) {
+  face('fallback', why === 'expired' ? 'This request ran out' : 'Check this on the send page',
+    why === 'expired' ? 'Requests from @zecdrop last 24 hours. The send page has the same details; check who it\'s for there.'
+      : why === 'off' ? 'One-tap requests are off on this site right now. The send page has the same details; check who it\'s for there.'
+        : "This link isn't a confirmed request from @zecdrop. The send page shows what it asks for, and you check who it's for.");
+  $('go-link').href = requestFallbackLink(frag);
+  setText('go-link', 'Open the send page');
+  show('go', true);
+}
+
+function retryFace(title, text) {
+  face('retry', title, text);
+  $('go-link').hidden = true;
+  show('retry', true);
+  show('go', true);
+}
+$('retry').addEventListener('click', () => location.reload());
+
+/** The request's status on the site: { status: open | sent | expired, card?, path? } or { error }. */
+async function requestStatus() {
+  const { r, body } = await fetchJSON(`/api/attestor/requests/${req.p}?e=${req.e}`, { cache: 'no-store' }, REQUEST_WAIT_MS);
+  if (r.status === 503 && body.error === 'requests_not_configured') return { error: 'off' };
+  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+  return body;
+}
+
+let session = null;
+
+async function route() {
+  let st;
+  try {
+    st = await requestStatus();
+  } catch {
+    return retryFace("Couldn't check this request", "The site didn't answer just now. Nothing was sent.");
+  }
+  if (st.error === 'off') return fallbackFace('off');
+  session = await readSession(); // a full session only: the send page's one-hour sign-in opens no balance
+  if (session) markSignedIn(true);
+  const me = session?.x_id ?? null;
+  if (st.status === 'sent') {
+    const rec = readJson('sessionStorage', RECORD(req.p));
+    if (me === req.from && rec?.cardId === st.card) return resume(rec);
+    if (me === req.from) return sentFace({ path: st.path });
+    if (me && me !== req.to) return otherFace();
+    return cardHereFace(st.path);
+  }
+  if (st.status === 'expired') return fallbackFace('expired');
+  if (st.status !== 'open') return retryFace("Couldn't check this request", 'The site gave an answer this page cannot read.');
+  if (!me) return signInFace();
+  if (me === req.from) return senderFace();
+  if (me === req.to) return face('recipient', 'A ZecDrop request', "It's for you, and not sent yet. This link opens your card once it is.");
+  return otherFace();
+}
+
+function otherFace() {
+  face('other', 'A ZecDrop request', 'Only the people in it can use this link.');
+}
+
+/** Sent, seen by the recipient or someone not signed in: the card, one tap away (it opens only for its X account). */
+function cardHereFace(path) {
+  face('card', 'A ZecDrop card is here', 'Only the X account it was sent to can open it.');
+  $('go-link').href = path;
+  setText('go-link', 'Open the card');
+  show('go', true);
+}
+
+// ---- not signed in: Sign in with X (a full session, as the kept-cards page) ----
+
+function signInFace() {
+  face('signin', 'A ZecDrop request', 'Is it yours? Sign in with X to confirm it here.');
+  show('signin', true);
+  show('inapp', inXViewer(navigator.userAgent));
+  if (signInError) setError(signInError);
+}
+
+$('copy-page').addEventListener('click', async () => {
+  if (await copyText(location.href, 'clip-fallback')) show('copy-page-note', true);
+});
+
+$('signin-btn').addEventListener('click', () => {
+  setError('');
+  if (config.mode === 'mock') {
+    show('mock-signin', true);
+    return $('mock-id').focus();
+  }
+  try {
+    sessionStorage.setItem(STASH, JSON.stringify({ frag, t: Date.now() }));
+  } catch {
+    return setError('This browser blocks storage for this site, which X sign-in needs: allow site data for this site, then try again.');
+  }
+  // Runs only inside the tap: the jump to X is the user's. Back to /r/<post id>#signed_in=1, the request from the stash.
+  const q = new URLSearchParams({ return_to: `${location.origin}/r/${req.p}`, signin: 'full' });
+  location.assign(`/api/attestor/oauth/start?${q}`);
+});
+
+$('mock-go').addEventListener('click', async () => {
+  const id = $('mock-id').value.trim();
+  const handle = normHandle($('mock-handle').value);
+  try {
+    await postJSON('/api/attestor/session/mock', { x_access_token: `mock:${id}`, ...(handle ? { handle } : {}), full: true });
+    await route();
+  } catch (e) {
+    setError(`Mock sign-in failed (${errorLine(e)}).`);
+  }
+});
+
+$('signout-btn').addEventListener('click', async () => {
+  try {
+    await postJSON('/api/attestor/session/end', {});
+    markSignedIn(false);
+    engine?.terminate();
+    engine = null;
+    bal.opened = null;
+    await route();
+  } catch {
+    flash($('signout-btn'), "Couldn't sign out. Try again");
+  }
+});
+
+// ---- the sender's face ----
+
+const isUsd = req?.u === 'usd';
+const price = { units: null, at: 0, first: null, timer: null, failed: false };
+let holdUntil = 0;
+// The kept balance: phase idle (not opened: the tap opens it) | opening | ready | none | error.
+const bal = { phase: 'idle', opened: null, sum: null, feeChange: 0n, feeNoChange: 0n, error: '' };
+let engine = null;
+let busy = false;
+let shownPlan = null; // the plan the page last showed: the tap pays only that
+let cardModuleP = null;
+const cardModule = () => (cardModuleP ??= loadCardModule(config).catch((e) => {
+  cardModuleP = null;
+  throw e;
+}));
+
+/** The card's face value in zats: the ZEC amount, or the USD amount at the held price (null until there is one). */
+/** The card's amount once the request is marked with this tab's card (fixed from then on), else null. */
+function lockedZats() {
+  const rec = readJson('sessionStorage', RECORD(req.p));
+  return rec && rec.stage !== 'card' && /^\d+$/.test(rec.want || '') ? BigInt(rec.want) - FEE_RESERVE_ZATS : null;
+}
+
+function faceZats() {
+  const locked = lockedZats();
+  if (locked !== null) return locked;
+  if (!isUsd) return zecToZats(req.a);
+  return price.units ? usdToZats(usdCents(req.a), price.units) : null;
+}
+
+/** What this send is worth in cents (the USD amount itself, or the ZEC amount at the price), or null. */
+function sendCents() {
+  if (isUsd) return usdCents(req.a);
+  return price.units ? zatsToCents(zecToZats(req.a), price.units) : null;
+}
+
+function today() {
+  const t = readJson('localStorage', TODAY);
+  const day = new Date().toISOString().slice(0, 10);
+  return t?.day === day && t.x === req.from && /^\d+$/.test(String(t.cents)) ? BigInt(t.cents) : 0n;
+}
+function addToday(cents) {
+  if (cents === null) return;
+  writeJson('localStorage', TODAY, { day: new Date().toISOString().slice(0, 10), x: req.from, cents: String(today() + BigInt(cents)) });
+}
+
+async function loadPrice() {
+  clearTimeout(price.timer);
+  const before = faceZats();
+  try {
+    const { r, body } = await fetchJSON('/api/attestor/price/zec-usd', { cache: 'no-store' }, REQUEST_WAIT_MS);
+    const units = r.ok ? priceUnits(body.usd_per_zec) : null;
+    if (!units) throw new Error(body.reason || body.error || `HTTP ${r.status}`);
+    price.units = units;
+    price.at = Date.now();
+    price.first ??= units;
+    price.failed = false;
+    setText('price-label', body.testnet ? `${body.label || 'Testnet coins, priced as if they were ZEC.'} ${priceText(units)} a ZEC.` : `${priceText(units)} a ZEC.`);
+    show('price-label', true);
+    price.timer = setTimeout(loadPrice, HOLD_MS);
+  } catch {
+    price.failed = true;
+    price.units = null; // a quote is used only while it is held: never an old one
+    price.timer = setTimeout(loadPrice, 10_000);
+  }
+  const after = faceZats();
+  if (before !== null && after !== before) holdUntil = Date.now() + SETTLE_MS;
+  render();
+  if (holdUntil > Date.now()) setTimeout(render, SETTLE_MS + 50);
+}
+
+function senderFace() {
+  face('sender', isUsd ? `Send $${req.a} to ${name}` : `Send ${req.a} ${unit} to ${name}`, 'Only you can approve it.');
+  show('confirm', true);
+  setText('session-name', session.handle ? `@${session.handle}` : `X account #${session.x_id}`);
+  setText('to-name', name);
+  setText('to-l2', req.h ? `X account #${req.to}` : '');
+  show('to-l2', !!req.h);
+  if (!price.units && !price.timer) loadPrice();
+  render();
+  // Design 2.2: the balance opens on load only for a bot-signed, open request naming this account as sender (all true
+  // here), and once per tab: a page that sends a signed-in sender to an old request link cannot burn their key releases.
+  if (bal.phase === 'idle') {
+    if (readJson('sessionStorage', RELEASED(req.p))) return render();
+    writeJson('sessionStorage', RELEASED(req.p), Date.now());
+    openBalance();
+  }
+}
+
+$('open-balance').addEventListener('click', () => openBalance());
+
+function step(id, state) {
+  $(id).dataset.state = state;
+  show('steps', true);
+}
+
+/** Opens the sender's kept balance: the newest kept cards, one at a time, until one covers the request. */
+async function openBalance() {
+  if (config.lightwalletd === false) {
+    // No light-wallet server on this site: a balance cannot be read or spent here, so a wallet pays (design 3.2).
+    bal.phase = 'error';
+    bal.error = "this site isn't connected to the Zcash network.";
+    return render();
+  }
+  bal.phase = 'opening';
+  bal.error = '';
+  render();
+  step('rstep-key', 'active');
+  try {
+    const rows = await keptCards(req.from, req.n);
+    if (!rows.length) {
+      bal.phase = 'none';
+      step('rstep-key', '');
+      show('steps', false);
+      return render();
+    }
+    const cards = await cardModule();
+    engine ??= createEngine(config.engineDeadlines || {});
+    let best = null;
+    for (const row of rows.slice(0, MAX_OPENS)) {
+      const opened = await openKept(row, req.from, config, cards);
+      const sum = await engine.call('scan', { link: opened.gift, endpoint, minConf: FUNDED_CONFIRMATIONS });
+      const total = BigInt(sum.spendableZats) + BigInt(sum.pendingZats);
+      if (!best || total > best.total) best = { row, ...opened, sum, total };
+      best.last = best.row === row; // the engine holds the last card it scanned
+      const want = faceZats();
+      if (want !== null ? total >= want + FEE_RESERVE_ZATS : total > 0n) break; // the youngest card that covers it
+      if (total === 0n && BigInt(sum.spentZats ?? 0) > 0n) markKeptEmptied(row.f);
+    }
+    if (!best || best.total === 0n) {
+      bal.phase = 'none';
+    } else {
+      if (!best.last) best.sum = await engine.call('scan', { link: best.gift, endpoint, minConf: FUNDED_CONFIRMATIONS });
+      bal.opened = best;
+      await quoteFees(best.sum);
+      bal.phase = 'ready';
+    }
+    step('rstep-key', 'done');
+    show('steps', false);
+  } catch (e) {
+    bal.phase = 'error';
+    bal.error = e.text || engineLine(e);
+    step('rstep-key', 'failed');
+    if (e.code === 'no_session') return route();
+  }
+  render();
+}
+
+function engineLine(e) {
+  const m = errorLine(e);
+  if (/^(server|chain):/.test(m) || /not answering/.test(m)) return "Couldn't reach the Zcash network just now.";
+  return m;
+}
+
+/** The two fees the engine quotes for the opened card's notes: to the card with a change card, and without one. */
+async function quoteFees(sum) {
+  bal.sum = sum;
+  if (BigInt(sum.spendableZats) === 0n) {
+    bal.feeChange = 0n;
+    bal.feeNoChange = 0n;
+    return;
+  }
+  const out = [{ address: bal.opened.address, zats: 1 }];
+  const withChange = await engine.call('quote', { outputs: out, withChange: true, minConf: FUNDED_CONFIRMATIONS });
+  const without = await engine.call('quote', { outputs: out, withChange: false, minConf: FUNDED_CONFIRMATIONS });
+  bal.feeChange = BigInt(withChange.feeZats);
+  bal.feeNoChange = BigInt(without.feeZats);
+}
+
+/** How this send would be paid now, or null while the amount or the balance is not known yet. */
+function currentPlan() {
+  const face = faceZats();
+  if (face === null) return null;
+  const want = face + FEE_RESERVE_ZATS;
+  if (bal.phase === 'ready') {
+    return keptPlan({ spendable: bal.sum.spendableZats, pending: bal.sum.pendingZats, want, feeChange: bal.feeChange, feeNoChange: bal.feeNoChange });
+  }
+  if (bal.phase === 'none' || bal.phase === 'error' || walletOnly) return keptPlan({ spendable: 0n, want, feeChange: 0n, feeNoChange: 0n });
+  return null;
+}
+let walletOnly = false;
+$('wallet-instead').addEventListener('click', () => {
+  walletOnly = true;
+  render();
+});
+
+const usdOf = (zats) => (price.units ? centsText(zatsToCents(zats, price.units), { positive: zats > 0n }) : '');
+
+/** Draws the sender's face from the state: amount, from, fee, notes, the button. Changes nothing else. */
+function render() {
+  if (!req || document.querySelector('main').dataset.face !== 'sender') return;
+  const face = faceZats();
+  const zec = face === null ? null : zatsToZec(face);
+  if (isUsd) {
+    setText('amount-main', `$${req.a}`);
+    setText('amount-l2', zec ? `${zec} ${unit}${price.units ? ` at ${priceText(price.units)}` : ''}. Plus 0.0001 for their claim's network fee.`
+      : price.failed ? "Can't get a ZEC price right now. Retrying." : 'Getting the ZEC price…');
+  } else {
+    setText('amount-main', `${req.a} ${unit}`);
+    setText('amount-l2', `${price.units ? `About ${usdOf(face)}. ` : ''}Plus 0.0001 for their claim's network fee.`);
+  }
+  const moved = isUsd && lockedZats() === null && price.units && price.first && priceMoved(price.first, price.units);
+  setText('price-moved', moved ? `The price moved from ${priceText(price.first)} to ${priceText(price.units)} since you opened this page. You now send ${zec} ${unit}.` : '');
+  show('price-moved', !!moved);
+
+  const plan = (walletOnly && bal.phase !== 'opening') ? keptPlan({ spendable: 0n, want: (face ?? 0n) + FEE_RESERVE_ZATS, feeChange: 0n, feeNoChange: 0n }) : currentPlan();
+  shownPlan = plan;
+  const balZec = bal.sum ? zatsToZec(BigInt(bal.sum.spendableZats) + BigInt(bal.sum.pendingZats)) : '0';
+  let from = 'Your balance';
+  let fromL2 = '';
+  let fee = '';
+  let feeL2 = '';
+  let note = '';
+  if (bal.phase === 'idle') fromL2 = 'Not opened yet.';
+  else if (bal.phase === 'opening') fromL2 = 'Opening it…';
+  else if (bal.phase === 'error') {
+    from = 'Any Zcash wallet';
+    fromL2 = `Couldn't open your balance: ${bal.error}`;
+  }
+  if (plan) {
+    if (plan.kind === 'covered') {
+      fromL2 = `${balZec} ${unit}${usdOf(BigInt(bal.sum.spendableZats)) ? ` (${usdOf(BigInt(bal.sum.spendableZats))})` : ''}`;
+      const f = plan.changeZats === null ? BigInt(bal.sum.spendableZats) - plan.keptZats : bal.feeChange;
+      fee = `${zatsToZec(f)} ${unit}`;
+      feeL2 = usdOf(f);
+    } else if (plan.kind === 'settling') {
+      fromL2 = `${balZec} ${unit}`;
+      note = settlingText(bal.sum.blocksToWait);
+      fee = `${zatsToZec(bal.feeChange)} ${unit}`;
+    } else if (plan.kind === 'short') {
+      from = 'Your balance and a wallet';
+      fromL2 = `${zatsToZec(plan.keptZats)} ${unit} from your balance, ${zatsToZec(plan.gapZats)} from any Zcash wallet.`;
+      note = `You have ${zatsToZec(plan.keptZats)} ${unit}${usdOf(plan.keptZats) ? ` (${usdOf(plan.keptZats)})` : ''} to send. Pay the other ${zatsToZec(plan.gapZats)} ${unit}${usdOf(plan.gapZats) ? ` (${usdOf(plan.gapZats)})` : ''} from any Zcash wallet, straight into their card.`;
+      fee = `${zatsToZec(bal.feeNoChange)} ${unit}`;
+      feeL2 = "Plus your wallet's own fee for the rest.";
+    } else {
+      from = 'Any Zcash wallet';
+      fromL2 = walletOnly ? 'You chose to pay from a wallet.' : bal.phase === 'error' ? fromL2 : 'You have no ZecDrop balance yet.';
+      fee = "Your wallet's";
+      feeL2 = 'Your wallet shows it.';
+    }
+  }
+  setText('from-main', from);
+  setText('from-l2', fromL2);
+  setText('fee-main', fee || '—');
+  setText('fee-l2', feeL2);
+  setText('plan-note', note);
+  show('plan-note', !!note);
+
+  // Step-up (design 2.2): above the sender's own $50 a day, type who it's for.
+  const up = stepUpNeeded({ todayCents: today(), thisCents: sendCents() });
+  show('stepup', up && !!plan);
+  setText('stepup-label', req.h ? "Over your $50 a day: type the handle you're sending to" : "Over your $50 a day: type the X account number you're sending to");
+  const typedOk = !up || stepUpMatches($('stepup-in').value, req);
+
+  const usdBit = isUsd ? `$${req.a}${zec ? ` (${zec} ${unit})` : ''}` : `${req.a} ${unit}${price.units ? ` (${usdOf(face)})` : ''}`;
+  setText('send', `Send ${usdBit} to ${name}`);
+  show('open-balance', bal.phase === 'idle' && !walletOnly);
+  show('send', !(bal.phase === 'idle' && !walletOnly));
+  $('send').disabled = busy || !plan || plan.kind === 'settling' || !typedOk || Date.now() < holdUntil;
+  show('wallet-instead', !walletOnly && !busy && (bal.phase === 'idle' || bal.phase === 'opening' || plan?.kind === 'settling' || plan?.kind === 'short'));
+}
+$('stepup-in').addEventListener('input', render);
+
+// ---- the tap ----
+
+const saveRecord = (rec) => writeJson('sessionStorage', RECORD(req.p), rec);
+
+/** A failure with words for the page. */
+const said = (text) => Object.assign(new Error(text), { said: true });
+
+$('send').addEventListener('click', () => send().catch((e) => {
+  busy = false;
+  for (const id of ['rstep-build', 'rstep-send']) if ($(id).dataset.state === 'active') step(id, 'failed');
+  show('progress', false);
+  const rec = readJson('sessionStorage', RECORD(req.p));
+  if (rec?.txid) {
+    // Handed to the network: its answer was lost or refused. Never paid again from here.
+    sentFace({ path: rec.path, txid: rec.txid });
+    return setError(`The payment went to the Zcash network, but its answer didn't come back (${errorLine(e)}). Don't pay again: the card shows the money once it's in a block.`);
+  }
+  if (!e.said && rec?.stage === 'marked') {
+    setError(`The request is recorded with its card, but no money moved (${errorLine(e)}). Tap Send to try again: it pays into the same card.`);
+  } else {
+    setError(e.said ? e.message : `Nothing was sent: ${errorLine(e)}`);
+  }
+  render();
+}));
+
+async function send() {
+  if (busy || Date.now() < holdUntil) return;
+  busy = true;
+  setError('');
+  render();
+  // The request is still open, and this browser is still its sender.
+  const st = await requestStatus();
+  const rec0 = readJson('sessionStorage', RECORD(req.p));
+  const mine = rec0?.p === req.p && rec0.cardId === st.card;
+  // Sent already: only this tab's own send that was marked and never paid carries on (into the same card).
+  if (st.status === 'sent' && !(mine && rec0.stage === 'marked')) {
+    busy = false;
+    return mine ? resume(rec0) : sentFace({ path: st.path });
+  }
+  if (st.status !== 'open' && st.status !== 'sent') {
+    busy = false;
+    return fallbackFace('expired');
+  }
+  const s = await readSession();
+  if (s?.x_id !== req.from) throw said('Your X sign-in on this browser changed. Reload the page.');
+  // A quote older than its hold is refreshed first; if the amount changed, the new one is shown and nothing is sent.
+  if (isUsd && rec0?.stage !== 'marked' && Date.now() - price.at > HOLD_MS) {
+    const before = faceZats();
+    await loadPrice();
+    if (faceZats() !== before) {
+      busy = false;
+      render();
+      throw said('The price was refreshed. Check the amount, then tap again.');
+    }
+  }
+  const face = faceZats();
+  if (face === null) throw said("There's no ZEC price right now, so nothing was sent. Try again in a minute.");
+  const want = face + FEE_RESERVE_ZATS;
+  // The balance read again: the tap pays what the page showed, or nothing.
+  let plan = shownPlan;
+  if (bal.opened && !walletOnly) {
+    step('rstep-build', 'active');
+    setText('progress', 'Checking your balance…');
+    show('progress', true);
+    await quoteFees(await engine.call('scan', { link: bal.opened.gift, endpoint, minConf: FUNDED_CONFIRMATIONS }));
+    plan = keptPlan({ spendable: bal.sum.spendableZats, pending: bal.sum.pendingZats, want, feeChange: bal.feeChange, feeNoChange: bal.feeNoChange });
+    if (plan.kind !== shownPlan?.kind || plan.keptZats !== shownPlan?.keptZats) {
+      busy = false;
+      step('rstep-build', '');
+      show('progress', false);
+      render();
+      throw said('Your balance changed since this page showed it. Check it, then tap again.');
+    }
+  }
+  if (!plan || plan.kind === 'settling') throw said('Your balance is settling. Nothing was sent.');
+
+  // This tab's card for the request: reused once the request is marked with it (its amount is then fixed, faceZats).
+  const rec = rec0?.p === req.p && (rec0.stage !== 'card' || rec0.want === String(want)) ? rec0 : await makeCard(face);
+  if (plan.kind === 'covered' && plan.changeZats !== null && !rec.change) {
+    setText('progress', 'Saving a new kept card for your change…');
+    rec.change = await makeKeptCard({ xId: req.from, network: req.n, height: await cardBirthday(req.n, config, bal.sum.tip), config, cards: await cardModule() });
+    saveRecord(rec);
+  }
+  await markSent(rec);
+  if (plan.kind === 'covered' || plan.kind === 'short') {
+    await payFromBalance(rec, plan);
+    if (plan.kind === 'covered') {
+      busy = false;
+      return sentFace({ path: rec.path, txid: rec.txid });
+    }
+  }
+  busy = false;
+  rec.gapZats = String(plan.kind === 'short' ? plan.gapZats : want);
+  rec.keptZats = String(plan.kind === 'short' ? plan.keptZats : 0n);
+  rec.stage = 'wallet';
+  saveRecord(rec);
+  payFace(rec);
+}
+
+/**
+ * The recipient's card, as /s makes it: a new card in this browser, sealed to the recipient's id and (the take-back copy)
+ * to the sender's, with the sender proof when the session has a handle, kept on the site as a short link (the request is
+ * marked with it). Saved in this tab's record before anything else, so a retry reuses it.
+ */
+async function makeCard(face) {
+  setText('progress', 'Making their card…');
+  show('progress', true);
+  const cards = await cardModule();
+  const height = await cardBirthday(req.n, config, bal.sum?.tip);
+  const amount = zatsToZec(face);
+  const card = await cards.newCard(req.n, height, amount);
+  if (!/^[0-9a-f]{64}$/.test(card?.secretHex || '')) throw new Error('the card module made no card');
+  const kn = keyNetwork(req.n, config);
+  const mpk = kn.kind === 'near' ? kn.mpk : (await getJSON('/api/keyservice/mpk')).mpk;
+  const handle = /^[A-Za-z0-9_]{1,15}$/.test(session?.handle || '') ? session.handle : null;
+  const fields = { network: req.n, height, amount, ...(handle ? { from: handle } : {}) };
+  const opts = { meta: linkMeta(fields), ...(kn.kind === 'near' ? { hashToG1: kn.hashToG1 } : {}) };
+  const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
+  let r;
+  let s;
+  try {
+    r = sealCard(secret, req.to, req.n, mpk, opts);
+    s = sealCard(secret, req.from, req.n, mpk, opts);
+  } finally {
+    secret.fill(0);
+  }
+  const linkFields = { ...fields, recipient: r.bytes, sender: s.bytes };
+  let proof;
+  if (handle) {
+    const j = await postJSON('/api/attestor/session/sender', { card_hash: toHex(senderProofDigest(linkFields)) });
+    if (j.x_id !== req.from || j.handle !== handle) throw said('Your X sign-in changed while the card was being made. Reload the page.');
+    proof = senderProofParam(j.x_id, j.iat, j.signature);
+  }
+  const sealed = buildSealedLink({ origin: location.origin, ...linkFields, ...(proof ? { proof } : {}) });
+  const fragment = new URL(sealed).hash.slice(1);
+  const id = await dropId(fragment);
+  let j;
+  try {
+    j = await postJSON('/api/attestor/drops', { link: fragment });
+  } catch (e) {
+    throw said(`The site didn't keep the card's link (${siteFailCode(e)}). Nothing was sent.`);
+  }
+  if (j.id !== id) throw said('The site answered for another card. Nothing was sent.');
+  const rec = { p: req.p, want: String(face + FEE_RESERVE_ZATS), cardId: id, path: `/d/${id}`, address: card.address, gift: card.link, stage: 'card' };
+  saveRecord(rec);
+  return rec;
+}
+
+/** Marks the request sent with the card (once per request on the site): from here a second tap only sees the status. */
+async function markSent(rec) {
+  if (rec.stage !== 'card') return;
+  setText('progress', 'Recording the send…');
+  let j;
+  try {
+    j = await postJSON(`/api/attestor/requests/${req.p}`, { request: frag, card: rec.cardId });
+  } catch (e) {
+    const code = e.body?.error;
+    if (code === 'request_already_sent') throw said('This request was already sent from another page. Nothing more was sent. Reload to see it.');
+    if (code === 'request_expired') throw said('This request ran out (24 hours). Nothing was sent.');
+    if (code === 'not_request_sender' || code === 'no_session') throw said('Your X sign-in on this browser changed. Nothing was sent. Reload the page.');
+    if (code === 'request_rate_limited') throw said('You sent many requests in the last hour. Nothing was sent. Try again later.');
+    throw said(`The site didn't record the send (${code || errorLine(e)}). Nothing was sent. Try again.`);
+  }
+  if (j.status !== 'sent' || j.card !== rec.cardId) throw said('The site answered for another card. Reload the page.');
+  rec.stage = 'marked';
+  saveRecord(rec);
+  if (j.created) addToday(sendCents());
+}
+
+/** Pays from the opened kept card in the Web Worker: to the card (and change), proved and sent from this browser. */
+async function payFromBalance(rec, plan) {
+  if (rec.txid) return; // this tab already handed a payment to the network: never a second one
+  step('rstep-build', 'active');
+  const outputs = [{ address: rec.address, zats: Number(plan.keptZats) }];
+  const change = plan.kind === 'covered' && plan.changeZats !== null ? rec.change.address : null;
+  await engine.call('pay', { outputs, change, minConf: FUNDED_CONFIRMATIONS, endpoint }, (p) => {
+    const line = progressLine(p);
+    if (line) setText('progress', line);
+    if (p.stage === 'broadcasting') {
+      step('rstep-build', 'done');
+      step('rstep-send', 'active');
+      // From here the payment may be on the network whatever its answer says: recorded before the answer.
+      rec.txid = p.txid;
+      rec.stage = 'broadcast';
+      saveRecord(rec);
+      markKeptEmptied(bal.opened.row.f);
+      if (change) listKept(req.from, rec.change.frag, String(plan.changeZats));
+    }
+  });
+  step('rstep-send', 'done');
+  show('progress', false);
+}
+
+// ---- paying into the card from a wallet (design 3.2): the whole amount, or the part the balance did not cover ----
+
+let watch = null;
+
+function payFace(rec) {
+  const gap = BigInt(rec.gapZats);
+  const kept = BigInt(rec.keptZats || '0');
+  face('pay', kept > 0n ? `Pay the rest: ${zatsToZec(gap)} ${unit}` : `Pay ${zatsToZec(gap)} ${unit}`,
+    `Into ${name}'s card, from any Zcash wallet.${kept > 0n ? ` Your balance sent ${zatsToZec(kept)} ${unit}.` : ''} The request is on its way: the link in your post leads to this card.`);
+  show('pay', true);
+  const addr = rec.address;
+  const a = $('pay-addr-short');
+  a.textContent = addr.length > 20 ? `${addr.slice(0, 10)}…${addr.slice(-6)}` : addr;
+  a.title = addr;
+  showRequest(rec, gap);
+  if (config.lightwalletd === false) {
+    setFundStatus('off', "This page can't watch the payment here. The card shows the amount once it opens.");
+    return showSentActions(rec);
+  }
+  setFundStatus('', 'Looking for it on the Zcash network…');
+  watchCard(rec);
+}
+
+async function showRequest(rec, zats) {
+  if (zats === null || zats <= 0n) return show('fund-request', false);
+  const uri = paymentRequest(rec.address, zats);
+  rec.uri = uri;
+  setText('fund-request-amount', zatsToZec(zats));
+  show('fund-request', true);
+  show('fund-qr-box', await drawQr(uri));
+}
+
+function setFundStatus(state, text) {
+  $('fund-status').dataset.state = state;
+  setText('fund-status', text);
+}
+
+/** Watches the card until it holds face value + reserve with the confirmations a claim needs (send.js startFunding). */
+function watchCard(rec) {
+  const want = BigInt(rec.want);
+  const gap = BigInt(rec.gapZats);
+  const since = Date.now();
+  watch ??= createEngine(config.engineDeadlines || {});
+  const poll = async () => {
+    try {
+      const sum = await watch.call('scan', { link: rec.gift, endpoint, minConf: FUNDED_CONFIRMATIONS });
+      const st = fundingState(sum, want, Date.now(), { sinceMs: since });
+      // Until this page's own payment from the balance is in a block, the wallet still owes the whole gap less what came.
+      let ask = st.requestZats;
+      if (ask !== null && rec.txid) {
+        const s = await watch.call('status', { endpoint, txid: rec.txid }).catch(() => null);
+        if (!s?.height) ask = gap - BigInt(sum.balanceZats) > 0n ? gap - BigInt(sum.balanceZats) : null;
+      }
+      setFundStatus(st.state, st.text);
+      setText('fund-warn', st.warn);
+      show('fund-warn', !!st.warn);
+      show('fund-check-error', false);
+      showRequest(rec, ask);
+      if (st.state === 'funded') {
+        rec.stage = 'done';
+        saveRecord(rec);
+        watch.terminate();
+        watch = null;
+        return sentFace({ path: rec.path, txid: rec.txid });
+      }
+    } catch (e) {
+      const line = errorLine(e);
+      if (fundingCheckStops(line)) return setFundStatus('stopped', fundingCheckErrorText(line, { network: req.n }));
+      setText('fund-check-error', fundingCheckErrorText(line, { network: req.n }));
+      show('fund-check-error', true);
+    }
+    setTimeout(poll, POLL_MS);
+  };
+  poll();
+}
+
+$('copy-amount').addEventListener('click', async (ev) => {
+  const amount = $('fund-request-amount').textContent;
+  if (await copyText(amount, 'clip-fallback')) flash(ev.target, `Copied ${amount}`);
+});
+$('copy-address').addEventListener('click', async (ev) => {
+  const rec = readJson('sessionStorage', RECORD(req.p));
+  if (rec?.address && (await copyText(rec.address, 'clip-fallback'))) flash(ev.target, 'Copied address');
+});
+$('copy-request').addEventListener('click', async (ev) => {
+  const rec = readJson('sessionStorage', RECORD(req.p));
+  const amount = $('fund-request-amount').textContent;
+  if (rec?.address && amount && (await copyText(paymentRequest(rec.address, zecToZats(amount)), 'clip-fallback'))) flash(ev.target, 'Copied payment request');
+});
+
+// ---- sent ----
+
+function showSentActions(rec) {
+  const link = `${location.origin}${rec.path}`;
+  $('tell').href = composeReplyIntent(replyText(req.h, link), req.p); // opened only by the sender's tap
+  setText('tell', req.h ? `Tell @${req.h} in this thread` : 'Tell them in this thread');
+  $('copy-card').dataset.link = link;
+  show('sent', true);
+}
+
+/** The sender's view once the request is sent: Tell them in this thread, Done. */
+function sentFace({ path, txid = null }) {
+  face('sent', `Sent. ${name} can open it now.`, `It's in a card only ${name} can open. The link in your post leads them to it.`);
+  showSentActions({ path });
+  setText('txid', txid || '');
+  show('txid-line', !!txid);
+}
+
+$('copy-card').addEventListener('click', async (ev) => {
+  const link = $('copy-card').dataset.link;
+  if (link && (await copyText(link, 'clip-fallback'))) flash(ev.target, 'Copied');
+});
+
+/** This tab sent the request earlier (a reload): carry on from where it was, never paying twice. */
+function resume(rec) {
+  if (rec.stage === 'wallet') return payFace(rec);
+  if (rec.stage === 'marked') {
+    // Marked, and no payment was handed to the network from this tab: the money has not moved. The tap finishes it,
+    // into the same card (the balance opens again, or the wallet pays).
+    senderFace();
+    setError("This request is recorded as sent, but the money hasn't moved yet. Tap Send to finish it into the same card.");
+    return;
+  }
+  return sentFace({ path: rec.path, txid: rec.txid });
+}
+
+// ---- start ----
+
+if (!req) fallbackFace('unsigned');
+else if (signInError) {
+  signInFace();
+  route().catch(() => {});
+} else {
+  await route();
+}

@@ -174,7 +174,8 @@ everything posted before it, so the first real test is a new mention made after 
 4. **Start** in `dry` (deploy: `COMPOSE_PROFILES=bot`), mention the bot from a test post, read the would-be reply in
    the logs; then `BOT_X_MODE=real`. This is step 1 (the `/s` link) and works on its own.
 5. **One-tap** (once the `/r` page is deployed): `node bin/request-keygen.mjs deploy/secrets/bot/request-key.pem`; put
-   the printed `BOT_REQUEST_PUBKEY` in `deploy/.env` (attestor) and the `/r` page's pinned constant, and
+   the printed `BOT_REQUEST_PUBKEY` in `deploy/.env` (attestor) and the `/r` page's pinned constant (`web/js/bot-constants.js`,
+   `BOT_REQUEST_KEYS.t`, then a pages build and deploy), and
    `BOT_REQUEST_KEY_PATH=/run/bot-secrets/request-key.pem` (bot); restart the attestor, then the bot
    (deploy/README.md, "The reply bot"). Check: the bot's start line and `GET /api/attestor/pubkey`'s
    `bot_request_pubkey` show the same key; `GET /api/attestor/price/zec-usd` answers; in `dry`, a `@zecdrop send @bob $1`

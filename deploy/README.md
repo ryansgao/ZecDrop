@@ -113,7 +113,7 @@ Run from the repo root on the server.
 ```bash
 cd web && npm ci && npm run build      # web/dist: pages, scripts, seal bundle, card and engine WASM, favicon,
                                        # _headers (CSP, HSTS, no-referrer, nosniff, no-transform) and _redirects
-                                       # (/s /c /k); web/probe is left out
+                                       # (/s /c /k /r /r/*); web/probe is left out
 ```
 
 `npm run build` refuses to build unless `js/dev-flag.js` says `false`, so a deploy always uses the NEAR gate and master
@@ -155,7 +155,9 @@ export default {
 ```
 
 On this host `/s`, `/c` and `/k` answer 307 to `/send`, `/claim` and `/kept` (the asset server drops `.html`); the
-browser keeps the `#…` part across the redirect, so posted `/c#…` links open. `Cache-Control: no-transform` in `_headers`
+browser keeps the `#…` part across the redirect, so posted `/c#…` links open. `/r/<post id>` is a `_redirects` rewrite to
+`request.html`; if the host answers it with a redirect that drops the path, the page still works: the post id is in the
+signed fragment, and the path is only checked when present (not yet seen live). `Cache-Control: no-transform` in `_headers`
 stops the CDN from adding its analytics script to the pages. With `run_worker_first: true` every request, static
 files included, counts as a Worker request (free plan: 100,000 a day; over it Cloudflare answers 429 instead of serving
 the file), plenty for testnet. Cloudflare's zone setting "Always Use HTTPS" gives the same 301 without a Worker.
