@@ -10,138 +10,224 @@
 <script type="module" src="/js/send.js"></script>
 </head>
 <body>
-<main>
-<p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. The App Store and Play Store Zodl is mainnet-only, and no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it in the browser on this site. Unaudited: do not use real money. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source on GitHub</a></p>
-  <h1>Send ZEC</h1>
-  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in, X account lookup and the key network (NEAR on testnet, the key service on regtest) are mocked.</p>
-  <p id="cli-banner" class="banner warn" hidden>Dev only: the card module (WASM) did not load, so this card was made by the <code>zcard</code> CLI on the dev server. The dev server saw the card key. Never use this mode with real money.</p>
+<main class="send" data-step="1">
+  <header class="top"><a class="brand" href="/">ZecDrop</a><span class="pill-net">Testnet</span></header>
+  <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network are mocked.</p>
+  <p id="cli-banner" class="banner dev" hidden>Dev only: the card module (WASM) did not load, so this card was made by the <code>zcard</code> CLI on the dev server. The dev server saw the card key. Never use this mode with real money.</p>
+  <nav class="steps-row" aria-label="Steps">
+    <button type="button" class="back" id="to-step-1">‹ Back</button>
+    <button type="button" class="back" id="to-step-2">‹ Back</button>
+    <span class="prog"><span class="dashes" aria-hidden="true"><i></i><i></i><i></i></span><span class="sl" data-s="1">Step 1 of 3</span><span class="sl" data-s="2">Step 2 of 3</span><span class="sl" data-s="3">Step 3 of 3</span></span>
+  </nav>
 
   <section id="form">
-    <fieldset class="modes">
-      <legend>How will you send it?</legend>
-      <label class="mode"><input type="radio" name="mode" id="mode-bearer" value="bearer"><span><b>Send by message</b><span class="small">Anyone with the link can claim. For DMs, iMessage, Signal.</span></span></label>
-      <label class="mode"><input type="radio" name="mode" id="mode-x" value="x"><span><b>Post to @handle</b><span class="small">Only that X account can claim.</span></span></label>
-    </fieldset>
+    <h1 tabindex="-1">Send ZEC</h1>
+    <p class="sub" id="mode-sub"><span class="s-b">Whoever has the link can claim it. Send it in a private message.</span><span class="s-x">Only the X account you pick can open it.</span></p>
+    <div class="ticket">
+      <fieldset class="modes">
+        <legend>How will you send it?</legend>
+        <label class="mode"><input type="radio" name="mode" id="mode-x" value="x"><span>To an X account</span></label>
+        <label class="mode"><input type="radio" name="mode" id="mode-bearer" value="bearer"><span>As a link</span></label>
+      </fieldset>
 
-    <div id="x-fields" hidden>
-      <label for="to">Who gets it: numeric X id<span id="handle-ok"> or @handle</span></label>
-      <input id="to" inputmode="text" autocomplete="off" spellcheck="false" placeholder="1234">
-      <div id="to-info" class="info" hidden></div>
-      <div id="to-confirm-row" hidden>
-        <p class="small">The link you opened chose who gets it, and anyone can write such a link. Check this account is the person you mean: <a id="to-profile" rel="noopener noreferrer"></a><span id="to-handle-hint" hidden> (or type their @handle instead)</span>.</p>
-        <label class="check"><input type="checkbox" id="to-confirm"><span>This is the person I mean.</span></label>
-      </div>
-
-      <div id="sender-signin" hidden>
-        <p class="small"><b>Recommended: sign in with X.</b> The claim page then shows "@you — checked with X" before the recipient signs in, so your link does not look like a stranger's. Optional: without it, the claim page shows your name only as "the link says".</p>
-        <p class="small" id="sender-signin-scope">This sign-in only marks the links you make on this page. It lasts one hour on this browser and cannot open any card, your reclaim copies included.</p>
-        <button id="sender-signin-btn" type="button">Sign in with X</button>
-        <div id="sender-mock" hidden>
-          <label for="sender-mock-id">Mock X sign-in: your numeric X id</label>
-          <input id="sender-mock-id" inputmode="numeric" autocomplete="off" placeholder="5678">
-          <label for="sender-mock-handle">and your handle</label>
-          <input id="sender-mock-handle" autocomplete="off" spellcheck="false" placeholder="bob">
-          <button id="sender-mock-go" type="button">Continue as this account</button>
+      <div id="x-fields" hidden>
+        <div class="field">
+          <label for="to">To<span id="handle-ok"></span></label>
+          <input id="to" inputmode="text" autocomplete="off" spellcheck="false" placeholder="@handle">
+        </div>
+        <div id="to-info" class="info" hidden></div>
+        <div id="to-confirm-row" class="alert note" hidden>
+          <p>This link chose who gets it. Check it's them: <a id="to-profile" rel="noopener noreferrer"></a><span id="to-handle-hint" hidden></span></p>
+          <label class="check"><input type="checkbox" id="to-confirm"><span>Yes, this is who I mean.</span></label>
         </div>
       </div>
-      <p id="sender-session" class="small" hidden>Signed in with X as <b id="sender-name"></b>: the claim page will show this card is from you, checked with X. <span id="sender-scope"></span> <button id="sender-signout" class="linkish" type="button">Sign out</button></p>
-      <div id="sender-error" class="error" role="alert" hidden></div>
 
-      <label for="from">Reclaim copy goes to: your X account</label>
-      <input id="from" inputmode="text" autocomplete="off" spellcheck="false" placeholder="@yourhandle">
-      <div id="from-info" class="info" hidden></div>
-      <div id="from-note" class="info warn-text" hidden></div>
-      <label id="from-confirm-row" class="check" hidden><input type="checkbox" id="from-confirm"><span>This is my own X account. I want it to be able to take the money back.</span></label>
-      <div class="small" id="from-help">A second sealed copy that only this X account can open, so you can take the money back any time before it is claimed (if you both claim at once, the first claim to reach a block wins). A send link can be made by anyone, so check this is you. Leave it empty for no take-back through X.</div>
+      <div class="field">
+        <label for="amount">Amount</label>
+        <div class="amount-in"><input id="amount" inputmode="decimal" autocomplete="off" placeholder="0.00"><span class="unit unit-name">testnet ZEC</span></div>
+      </div>
+
+      <div class="x-only">
+        <div class="ticket-split"></div>
+        <p class="label">From you</p>
+        <div id="sender-signin" class="row" hidden>
+          <span class="v line ink">Sign in so they see it's from you.</span>
+          <button id="sender-signin-btn" class="pill" type="button">Sign in with X</button>
+        </div>
+        <div id="sender-mock" class="mock-box" hidden>
+          <label for="sender-mock-id" class="label">Mock sign-in (dev): X account number</label>
+          <input id="sender-mock-id" inputmode="numeric" autocomplete="off" placeholder="5678">
+          <label for="sender-mock-handle" class="label">and your handle</label>
+          <input id="sender-mock-handle" autocomplete="off" spellcheck="false" placeholder="bob">
+          <button id="sender-mock-go" class="secondary" type="button">Continue as this account</button>
+        </div>
+        <p id="sender-session" class="row" hidden><span class="v">From <b id="sender-name"></b> <span class="okmark">✓</span></span> <button id="sender-signout" class="linkish" type="button">Sign out</button></p>
+        <div id="sender-error" class="error" role="alert" hidden></div>
+        <div class="field">
+          <label for="from">Take-back account</label>
+          <input id="from" inputmode="text" autocomplete="off" spellcheck="false" placeholder="@yourhandle">
+        </div>
+        <p class="line" id="from-help">This X account can take the money back until it's claimed. Leave empty for none.</p>
+        <div id="from-info" class="info" hidden></div>
+        <div id="from-note" class="alert note" hidden></div>
+        <label id="from-confirm-row" class="check" hidden><input type="checkbox" id="from-confirm"><span>This is my own X account.</span></label>
+      </div>
     </div>
 
-    <label for="amount">Amount (ZEC)</label>
-    <input id="amount" inputmode="decimal" autocomplete="off" placeholder="0.05">
+    <div class="actions">
+      <button id="make" class="primary" type="button">Make card</button>
+      <div id="form-error" class="error" role="alert" hidden></div>
+      <div class="links"><button id="to-step-2b" class="textlink" type="button">Back to your card ›</button></div>
+    </div>
 
-    <details>
-      <summary>Network and scan height</summary>
-      <label for="network">Network</label>
-      <select id="network">
-        <option value="t">Testnet</option>
-        <option value="r">Regtest</option>
-        <option value="m" disabled>Mainnet (not yet: needs per-card caps and review)</option>
-      </select>
-      <label for="height">Birthday height (where wallets start scanning)</label>
-      <input id="height" inputmode="numeric" autocomplete="off">
-      <div id="height-note" class="small"></div>
+    <details class="fold">
+      <summary>Details</summary>
+      <div class="fold-body">
+        <p class="x-only">Signing in only adds your name to cards you make here. It lasts one hour and can't open any card.</p>
+        <p class="x-only" id="sender-scope"></p>
+        <p class="x-only">If you and they claim at the same moment, the first claim in a block wins.</p>
+        <p class="x-only">Anyone can write a send link, so check every account above.</p>
+        <div class="field">
+          <label for="network">Network</label>
+          <select id="network">
+            <option value="t">Testnet</option>
+            <option value="r">Regtest</option>
+            <option value="m" disabled>Mainnet (not yet: needs per-card caps and review)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="height">Wallets start scanning at block</label>
+          <input id="height" inputmode="numeric" autocomplete="off">
+        </div>
+        <p id="height-note"></p>
+      </div>
     </details>
-
-    <button id="make" class="primary" type="button">Make card</button>
-    <div id="form-error" class="error" role="alert" hidden></div>
   </section>
 
   <section id="bearer-result" hidden>
-    <p class="ok">Card made. <span class="made-by"></span></p>
-    <p class="stale-note warn-text" role="status" hidden></p>
-    <p class="banner warn" id="bearer-warning">Anyone who sees this link can take the money — send it privately, never in a public post.</p>
-
-    <h2>1. Send the link</h2>
-    <p class="small">Copy or share it now, in a private message. Keep your own copy too: until it is claimed, you can take the money back. To take it back, open your copy of the link on this site and use Send to my Zcash address: <code id="bearer-here-link" class="wrap"></code></p>
-    <button id="copy-link" class="primary" type="button">Copy link</button>
-    <button id="share-link" type="button" hidden>Share…</button>
-    <textarea id="bearer-link" readonly rows="3" spellcheck="false"></textarea>
-    <p class="small">The recipient pastes it into Zodl → Redeem Gift Card. Tapping the link does not redeem it: they copy it, then paste it in Zodl. <span id="bearer-zodl-testnet" hidden>On testnet, Zodl cannot open it today (no Zodl build opens testnet cards yet). Send the recipient this site's link above instead (the one with /c#): they open it in their browser and claim it there.</span></p>
-
-    <h2>2. Fund it</h2>
-    <p class="fund-ask">Send <b class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.</p>
-    <p class="fund-done" hidden></p>
-    <div class="fund-slot"></div>
-    <button id="copy-bearer-address" type="button">Copy card address</button>
-    <code id="bearer-address" class="wrap"></code>
+    <div class="step-2">
+      <h1 tabindex="-1">Pay <span class="fund-amount"></span> <span class="unit-name">testnet ZEC</span></h1>
+      <p class="sub fund-ask">Includes a 0.0001 fee reserve for the claim, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
+      <p class="sub fund-done" hidden></p>
+      <p class="stale-note alert note" role="status" hidden></p>
+      <div class="ticket pay">
+        <div class="fund-slot"></div>
+        <div class="row o-addr"><span class="v mono"><span class="addr-short"></span></span><button id="copy-bearer-address" class="pill" type="button">Copy address</button></div>
+        <code id="bearer-address" class="key-holder"></code>
+        <div class="row o-back"><span class="v">Your copy of the link<span class="l2">Opens on this site. It's your way back if nobody claims it.</span></span><button id="copy-bearer-here" class="pill" type="button">Copy</button></div>
+      </div>
+      <div class="fund-after-slot"></div>
+      <details class="fold">
+        <summary>Details</summary>
+        <ul>
+          <li class="made-by"></li>
+          <li class="testnet-line">Pay from a testnet wallet. Store apps use mainnet only.</li>
+          <li>Anything you copy can be read by other apps until you copy something else.</li>
+        </ul>
+      </details>
+    </div>
+    <div class="step-3">
+      <h1 tabindex="-1">Send the link privately</h1>
+      <p class="sub" id="bearer-warning">Whoever has it can take the money. Use a DM, not a public post.</p>
+      <div class="ticket">
+        <div class="row" id="bearer-link-row"><span class="v">Card link · <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span><span class="l2">Hidden here because it's the money.</span></span><button id="copy-link" class="pill" type="button">Copy link</button></div>
+        <textarea id="bearer-link" class="key-holder" readonly rows="3" spellcheck="false" tabindex="-1" aria-hidden="true"></textarea>
+        <div class="row" id="bearer-here-row"><span class="v">Link for this site<span class="l2" id="bearer-zodl-testnet" hidden>Zodl can't open test cards yet. Send them this one.</span></span><button id="copy-bearer-here-2" class="pill" type="button">Copy</button></div>
+        <code id="bearer-here-link" class="key-holder"></code>
+        <div class="ticket-split"></div>
+        <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b></div></div>
+      </div>
+      <div class="actions" id="bearer-actions">
+        <button id="share-link" class="primary" type="button" hidden>Share…</button>
+      </div>
+      <details class="fold">
+        <summary>Details</summary>
+        <ul>
+          <li>They can paste it into Zodl → Redeem Gift Card (mainnet).</li>
+          <li>Tapping the link doesn't redeem it; it has to be pasted.</li>
+          <li>To take it back, open your copy on this site and use Send to my Zcash address.</li>
+        </ul>
+      </details>
+    </div>
   </section>
 
   <section id="result" hidden>
-    <p class="ok">Card made. <span id="made-by" class="made-by"></span></p>
-    <p class="stale-note warn-text" role="status" hidden></p>
-    <p id="sealed-to" class="small"></p>
-    <p id="sender-line" class="small" hidden></p>
-
-    <h2>1. Post it</h2>
-    <p id="post-first" class="small"></p>
-    <p id="post-untagged" class="small" hidden></p>
-    <a id="post" class="button primary" target="_blank" rel="noopener noreferrer">Post to X</a>
-    <button id="copy-post-link" type="button">Copy link</button>
-    <textarea id="post-link" readonly rows="2" spellcheck="false"></textarea>
-    <p id="short-note" class="small" hidden></p>
-    <details id="long-link">
-      <summary>Long link</summary>
-      <p class="small">Opens the same card without this site's short-link store. Keep it if you want a copy that does not depend on this site.</p>
-      <button id="copy-sealed" type="button">Copy long link</button>
-      <textarea id="sealed" readonly rows="4" spellcheck="false"></textarea>
-    </details>
-
-    <h2>2. Fund it</h2>
-    <p class="fund-ask">Send <b id="fund-amount" class="fund-amount"></b> ZEC (the amount plus a 0.0001 ZEC fee reserve) to the card's address. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.</p>
-    <p class="fund-done" hidden></p>
-    <div class="fund-slot"></div>
-    <button id="copy-address" type="button">Copy card address</button>
-    <code id="address" class="wrap"></code>
-
-    <h2 id="backup-head">3. Optional: save a reclaim backup</h2>
-    <p class="small">The unsealed card. Anyone holding it can take the money, so keep it private (a password manager, not a chat). Anything you copy can be read by other apps until something else is copied.</p>
-    <button id="copy-backup" type="button">Copy reclaim backup</button>
-    <button id="copy-backup-here" type="button" hidden>Copy take-back link for this site</button>
-    <p class="small" id="backup-how" hidden>To take the money back, tap Copy take-back link for this site, open the copied link in your browser and use Send to my Zcash address.</p>
+    <div class="step-2">
+      <h1 tabindex="-1">Pay <b id="fund-amount" class="fund-amount"></b> <span class="unit-name">testnet ZEC</span></h1>
+      <p class="sub fund-ask">Includes a 0.0001 fee reserve for the claim, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
+      <p class="sub fund-done" hidden></p>
+      <p class="stale-note alert note" role="status" hidden></p>
+      <div class="ticket pay">
+        <div class="fund-slot"></div>
+        <div class="row o-addr"><span class="v mono"><span class="addr-short"></span></span><button id="copy-address" class="pill" type="button">Copy address</button></div>
+        <code id="address" class="key-holder"></code>
+        <div class="row o-back" id="wayback-none"><span class="v">Take-back link<span class="l2" id="backup-how">Your only way back. Keep it private; open it on this site to take the money back.</span></span><button id="copy-backup-here" class="pill" type="button">Copy</button></div>
+        <div class="row o-back" id="wayback-copy"><span class="v">Your card link<span class="l2" id="wayback-copy-line"></span></span><button id="copy-post-link-2" class="pill" type="button">Copy</button></div>
+      </div>
+      <div class="fund-after-slot"></div>
+      <details class="fold">
+        <summary>Details</summary>
+        <ul>
+          <li id="made-by" class="made-by"></li>
+          <li class="testnet-line">Pay from a testnet wallet. Store apps use mainnet only.</li>
+          <li>Anything you copy can be read by other apps until you copy something else.</li>
+        </ul>
+      </details>
+    </div>
+    <div class="step-3">
+      <h1 tabindex="-1" id="post-h1">Post it on X</h1>
+      <p class="sub" id="post-sub" hidden></p>
+      <p class="sub" id="post-untagged" hidden></p>
+      <div class="ticket">
+        <textarea id="post-link" readonly rows="2" spellcheck="false"></textarea>
+        <div class="row end"><span></span><button id="copy-post-link" class="pill" type="button">Copy link</button></div>
+        <div class="ticket-split"></div>
+        <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b></div></div>
+      </div>
+      <div class="actions">
+        <a id="post" class="button primary" target="_blank" rel="noopener noreferrer">Post on X</a>
+        <p class="line center">Opens X with the post written. Nothing is posted until you tap Post.</p>
+        <p id="short-note" class="alert note" hidden></p>
+      </div>
+      <details class="fold">
+        <summary>Details</summary>
+        <div class="fold-body">
+          <p id="short-days" hidden></p>
+          <details id="long-link">
+            <summary>Long link</summary>
+            <div class="fold-body">
+              <button id="copy-sealed" class="pill" type="button">Copy long link</button>
+              <textarea id="sealed" class="mono-in" readonly rows="3" spellcheck="false"></textarea>
+            </div>
+          </details>
+          <p id="sender-line" hidden></p>
+          <p id="backup-head" class="ink-bold"></p>
+          <p><button id="copy-backup" class="pill" type="button">Copy take-back link</button></p>
+          <p id="backup-line"></p>
+          <p id="sealed-to"></p>
+          <p id="post-first" hidden></p>
+        </div>
+      </details>
+    </div>
   </section>
-  <!-- Paying the card (BACKLOG E2): moved into the shown result's .fund-slot by js/send.js. -->
+  <!-- Paying the card (BACKLOG E2): moved into the shown result's .fund-slot (and its buttons into .fund-after-slot) by js/send.js. -->
   <div id="fund-pay" hidden>
     <div id="fund-request">
-      <div id="fund-qr-box" hidden><svg id="fund-qr" class="qr" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="fund-qr-title"><title id="fund-qr-title">QR code of the payment request</title><rect id="fund-qr-bg" fill="#fff"/><path id="fund-qr-path" fill="#000"/></svg></div>
-      <p class="small">The code asks for <b id="fund-request-amount"></b> ZEC to the card's address (payment request: <a id="fund-uri" class="wrap-any"></a>).
-        Tapping the request opens a wallet app that takes payment links; if yours does not, scan the code or copy instead.</p>
-      <button id="copy-amount" type="button">Copy amount</button>
-      <button id="copy-request" type="button">Copy payment request</button>
+      <div id="fund-qr-box" class="qr-tile o-qr" hidden><svg id="fund-qr" class="qr" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="fund-qr-title"><title id="fund-qr-title">QR code of the payment request</title><rect id="fund-qr-bg" fill="#fff"/><path id="fund-qr-path" fill="#000"/></svg></div>
+      <div class="row o-amount"><span class="v"><span id="fund-request-amount"></span> <span class="unit-name">testnet ZEC</span></span><button id="copy-amount" class="pill" type="button">Copy amount</button></div>
     </div>
-    <p id="fund-status" class="info" role="status" aria-live="polite" data-state=""></p>
-    <p id="fund-warn" class="info warn-text" hidden></p>
-    <p id="fund-check-error" class="small" hidden></p>
+    <div class="ticket-split o-split"></div>
+    <div class="wait fundwait o-wait"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b><p id="fund-status" role="status" aria-live="polite" data-state=""></p></div></div>
+    <p id="fund-warn" class="alert note o-warn" hidden></p>
+    <p id="fund-check-error" class="line o-warn" hidden></p>
+  </div>
+  <div id="fund-after">
+    <button id="to-step-3" class="textlink" type="button"><span class="next-skip">Skip to sharing ›</span><span class="next-primary">Next: share it</span></button>
+    <a id="fund-uri" class="button secondary">Open in a wallet app</a>
+    <div class="links"><button id="copy-request" class="textlink" type="button">Copy payment request</button></div>
   </div>
   <input id="clip-fallback" readonly hidden>
+  <p class="foot" id="testnet-banner">Test network: coins here (TAZ) have no value. Unaudited. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source</a></p>
 </main>
 </body>
 </html>

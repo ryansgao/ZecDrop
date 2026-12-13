@@ -57,10 +57,47 @@ window.addEventListener('hashchange', () => location.reload());
 
 show('dev-banner', config.mode === 'mock');
 show('handle-ok', !!(config.lookup || config.devResolver)); // the label offers @handle wherever resolveAccount can look one up
-if (!(config.lookup || config.devResolver)) $('from').placeholder = 'your numeric X id';
+if (!(config.lookup || config.devResolver)) {
+  // No @handle lookup on this site: both fields take an X account number.
+  $('to').placeholder = 'X account number';
+  $('from').placeholder = 'your X account number';
+}
 // Regtest is the dev server's chain: no visitor's wallet pays it and the live site cannot watch it (H1 fix 12).
 if (config.mode !== 'mock') $('network').querySelector('option[value="r"]')?.remove();
 $('network').value = config.network || 't';
+
+// ---- presentation: the three steps (main[data-step]), the unit, the short address (design Z2; no behaviour) ----
+
+/** Shows step `n` of 3 (1: the form, 2: pay, 3: share): the page's CSS picks what shows; the step's heading gets focus. */
+function setStep(n) {
+  document.querySelector('main').dataset.step = String(n);
+  scrollTo(0, 0);
+  const vis = n === 1 ? $('form') : [$('result'), $('bearer-result')].find((el) => !el.hidden)?.querySelector(`.step-${n}`);
+  vis?.querySelector('h1')?.focus({ preventScroll: true });
+}
+$('to-step-1').addEventListener('click', () => setStep(1));
+$('to-step-2').addEventListener('click', () => setStep(2));
+$('to-step-2b').addEventListener('click', () => setStep(2));
+$('to-step-3').addEventListener('click', () => setStep(3));
+
+/** "testnet ZEC" on testnet and regtest, "ZEC" on mainnet: after every amount on the page. */
+const unitOf = (network) => (network === 'm' ? 'ZEC' : 'testnet ZEC');
+function showUnit(network) {
+  for (const el of document.querySelectorAll('.unit-name')) el.textContent = unitOf(network);
+  for (const el of document.querySelectorAll('.testnet-line')) el.hidden = network === 'm';
+}
+showUnit($('network').value);
+$('network').addEventListener('change', () => {
+  if (!onPage.shown) showUnit($('network').value);
+});
+
+/** An address as "utest1abcd…qepjfe": first 10 and last 6 characters (the full one is copied, never typed). */
+const shortAddress = (a) => (a.length > 20 ? `${a.slice(0, 10)}…${a.slice(-6)}` : a);
+function showAddress(section, address) {
+  const el = $(section).querySelector('.addr-short');
+  el.textContent = shortAddress(address);
+  el.title = address;
+}
 
 // ---- mode switch ----
 
@@ -266,19 +303,40 @@ async function resolveAccount(input) {
   }
 }
 
+/** The lookup's answer under the To field: "✓ @alice · joined 2019 · 1,200 followers · X account #1234", and a red line for a new account. */
 function describe(u) {
-  const parts = [`X account #${u.id}`];
-  if (u.handle) parts.push(`@${u.handle}`);
+  const el = document.createDocumentFragment();
+  const parts = [];
   if (u.created_at) parts.push(`joined ${u.created_at.slice(0, 4)}`);
-  if (u.followers != null) parts.push(`${u.followers} followers`);
-  let s = parts.join(' · ');
-  if (isNewAccount(u.created_at)) s += ' · new account (under 30 days): check it is the right person';
-  if (u.mocked) s += ' (mock lookup)';
-  return s;
+  if (u.followers != null) parts.push(`${Number(u.followers).toLocaleString('en-US')} followers`);
+  parts.push(`X account #${u.id}`);
+  if (u.handle) {
+    const ok = document.createElement('span');
+    ok.className = 'okmark';
+    ok.textContent = `✓ @${u.handle}`;
+    el.append(ok);
+  }
+  const rest = document.createElement('span');
+  rest.className = 'muted';
+  rest.textContent = `${u.handle ? ' · ' : ''}${parts.join(' · ')}${u.mocked ? ' (mock lookup)' : ''}`;
+  el.append(rest);
+  if (isNewAccount(u.created_at)) {
+    const warn = document.createElement('span');
+    warn.className = 'newacct';
+    warn.textContent = "New account (under 30 days). Check it's the right person.";
+    el.append(warn);
+  }
+  return el;
 }
 
-const LOOKUP_DOWN = 'Could not look up @handles just now. Try again in a minute. You can also enter the numeric X id.';
-const unknownText = () => (config.devResolver || config.lookup ? 'No X account with that @handle. Check the spelling. You can also enter the numeric X id.' : 'Enter the numeric X id (not the handle).');
+const LOOKUP_DOWN = "Couldn't look up @handles just now. Try again in a minute.";
+const unknownText = () => (config.devResolver || config.lookup ? 'No X account with that @handle. Check the spelling.' : 'Enter their X account number, not the @handle.');
+
+/** Puts a lookup's answer (text, or describe()'s nodes) into a line. */
+function setInfo(id, v) {
+  if (typeof v === 'string') setText(id, v);
+  else $(id).replaceChildren(v);
+}
 
 // A press (mouse, touch or pen) lasts from its down to just after its click. Pressing a button blurs the field being
 // edited, whose change event looks the account up; a line shown or hidden in between would move the button between press
@@ -318,7 +376,7 @@ async function lookup() {
   state.recipientLookupDown = !!u?.error;
   whenNotPressed(() => {
     if (seq !== lookupSeq) return;
-    setText('to-info', u?.error ? LOOKUP_DOWN : u ? describe(u) : unknownText());
+    setInfo('to-info', u?.error ? LOOKUP_DOWN : u ? describe(u) : unknownText());
     show('to-info', true);
     toConfirmRow();
   });
@@ -328,7 +386,7 @@ function toConfirmRow() {
   const need = !!state.recipient && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to });
   if (need) {
     $('to-profile').href = xProfileLink(state.recipient.id); // same tab, only on the sender's tap
-    setText('to-profile', `See ${accountName(state.recipient)} on X`);
+    setText('to-profile', state.recipient.handle ? `@${normHandle(state.recipient.handle)} on X` : `X account #${state.recipient.id} on X`);
     show('to-handle-hint', !!(config.lookup || config.devResolver));
   }
   show('to-confirm-row', need);
@@ -367,12 +425,20 @@ function drawFrom(u) {
   } else if (!u) {
     setText('from-info', unknownText());
   } else {
-    let s = `Reclaim copy goes to ${accountName(u)}`;
-    if (u.id === signedInId()) s += ', the account you are signed in with';
-    if (u.created_at) s += ` · joined ${u.created_at.slice(0, 4)}`;
-    if (isNewAccount(u.created_at)) s += ' · new account (under 30 days): make sure it is yours';
-    if (u.mocked) s += ' (mock lookup)';
-    setText('from-info', s);
+    const h = normHandle(u.handle);
+    const frag = document.createDocumentFragment();
+    frag.append(`Take-back copy for ${h ? `@${h}` : `X account #${u.id}`}${u.id === signedInId() ? ", the account you're signed in with" : ''}`);
+    const rest = document.createElement('span');
+    rest.className = 'muted';
+    rest.textContent = `${h ? ` · X account #${u.id}` : ''}${u.created_at ? ` · joined ${u.created_at.slice(0, 4)}` : ''}${u.mocked ? ' (mock lookup)' : ''}`;
+    frag.append(rest);
+    if (isNewAccount(u.created_at)) {
+      const warn = document.createElement('span');
+      warn.className = 'newacct';
+      warn.textContent = "New account (under 30 days). Make sure it's yours.";
+      frag.append(warn);
+    }
+    setInfo('from-info', frag);
   }
   show('from-info', true);
   show('from-confirm-row', !!state.reclaim && reclaimNeedsConfirm({ reclaimId: u.id, linkFrom: frag.from, signedIn: signedInId() }));
@@ -391,8 +457,9 @@ function fromNote() {
   if (!me || !frag.from || frag.from === me) return whenNotPressed(() => show('from-note', false));
   resolveAccount(frag.from).then((u) => whenNotPressed(() => {
     if (signedInId() !== me) return;
-    setText('from-note', `The link you opened asked for the reclaim copy to go to ${accountName(u || { id: frag.from })}, ` +
-      'which is not the account you are signed in with. It goes to your account unless you change it.');
+    const who = u?.handle ? `@${normHandle(u.handle)}` : `X account #${frag.from}`;
+    setText('from-note', `The link you opened asked for a take-back copy for ${who}, which isn't the account you're signed in with. ` +
+      "It goes to your account unless you change it.");
     show('from-note', true);
   }));
 }
@@ -403,7 +470,7 @@ function drawSender() {
   show('sender-session', !!sender);
   show('sender-signin', !sender);
   if (sender) {
-    setText('sender-name', `@${sender.handle} (X account #${sender.x_id})`);
+    setText('sender-name', `@${sender.handle}`);
     setText('sender-scope', senderScopeText(sender)); // what this sign-in can do on this browser (BACKLOG A2 review)
     show('sender-error', false);
     show('sender-mock', false);
@@ -484,14 +551,14 @@ $('sender-mock-go').addEventListener('click', async () => {
   const id = normXId($('sender-mock-id').value);
   const handle = $('sender-mock-handle').value.trim().replace(/^@/, '');
   if (!id || !/^[A-Za-z0-9_]{1,15}$/.test(handle)) {
-    setText('sender-error', 'Enter a numeric X id and a handle.');
+    setText('sender-error', 'Enter an X account number and a handle.');
     return show('sender-error', true);
   }
   $('sender-mock-go').disabled = true;
   try {
     setSender(await postJSON('/api/attestor/session/mock', { x_access_token: `mock:${id}`, handle }));
   } catch (e) {
-    setText('sender-error', `Could not sign in: ${errorLine(e)}`);
+    setText('sender-error', `Couldn't sign in: ${errorLine(e)}`);
     show('sender-error', true);
   } finally {
     $('sender-mock-go').disabled = false;
@@ -504,7 +571,7 @@ $('sender-signout').addEventListener('click', async () => {
     await postJSON('/api/attestor/session/end', {});
     setSender(null);
   } catch {
-    flash($('sender-signout'), 'Could not sign out just now. Try again');
+    flash($('sender-signout'), "Couldn't sign out. Try again");
   } finally {
     $('sender-signout').disabled = false;
   }
@@ -530,24 +597,24 @@ function formChecks({ toLooked = false, fromLooked = false, senderRead = false }
   const post = mode() === 'x';
   const rec = state.recipient;
   if (post && !rec && (toLooked || !$('to').value.trim())) {
-    return fail(state.recipientLookupDown && $('to').value.trim() ? LOOKUP_DOWN : `Enter who gets it: a numeric X id${config.lookup || config.devResolver ? ' or @handle' : ''}.`);
+    return fail(state.recipientLookupDown && $('to').value.trim() ? LOOKUP_DOWN : config.lookup || config.devResolver ? "Enter who it's for: their @handle." : 'Enter their X account number.');
   }
   if (post && rec && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to }) && !$('to-confirm').checked) {
     toConfirmRow();
-    return fail(`Who gets it: the link you opened chose ${accountName(rec)}, and anyone can write such a link. ` +
-      `Tap "See ${accountName(rec)} on X" to check who it is, then tick "This is the person I mean". Otherwise change it.`);
+    return fail(`The link you opened chose who gets it: ${accountName(rec)}. Anyone can write such a link. ` +
+      'Check the account on X, then tick "Yes, this is who I mean", or change it.');
   }
   const f = commonFields();
   if (!f || !post) return f;
   const fromRaw = $('from').value.trim();
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
-  if (fromRaw && !senderId && fromLooked) return fail(`Reclaim copy: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your X @handle or numeric X id, or leave it empty.'}`);
+  if (fromRaw && !senderId && fromLooked) return fail(`Take-back account: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your @handle or X account number, or leave it empty.'}`);
   const typedSame = !!normXId(fromRaw) && normXId(fromRaw) === normXId($('to').value); // two numbers: no lookup needed
   if (typedSame || (senderId && rec && senderId === rec.id)) return fail(RECLAIM_IS_RECIPIENT_TEXT);
   if (senderId && (senderRead || senderAnswered) && reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
     show('from-confirm-row', true);
-    return fail(`Reclaim copy: the link you opened chose ${accountName(state.reclaim)} to be able to take the money back. ` +
-      'Tick "This is my own X account" only if it is yours. Otherwise change it or clear it.');
+    return fail(`The link you opened chose ${accountName(state.reclaim)} to take the money back. ` +
+      'Tick "This is my own X account" only if it\'s yours. Otherwise change it or clear it.');
   }
   return f;
 }
@@ -555,8 +622,9 @@ function formChecks({ toLooked = false, fromLooked = false, senderRead = false }
 /** Amount, network and height, shared by both modes. Returns null after showing the error. */
 function commonFields() {
   const amount = normAmount($('amount').value);
-  if (!amount) return fail('Enter an amount in ZEC, at most 8 decimals.');
-  if (!aboveDust(amount)) return fail('Amounts of 0.00005 ZEC or less can show as 0 in some wallets, so the smallest card is 0.0001 ZEC.');
+  const unit = unitOf($('network').value);
+  if (!amount) return fail(`Enter an amount in ${unit}, up to 8 decimals.`);
+  if (!aboveDust(amount)) return fail(`The smallest card is 0.0001 ${unit}.`);
   const heightStr = $('height').value.trim();
   if (!/^(0|[1-9][0-9]{0,9})$/.test(heightStr)) {
     // The field sits in the closed "Network and scan height" fold: open it and put the cursor there (H1 fix 13).
@@ -570,7 +638,7 @@ function commonFields() {
 function madeBy() {
   const wasm = state.cardModule.kind === 'wasm';
   document.querySelectorAll('.made-by').forEach((el) => {
-    el.textContent = wasm ? 'Your browser made the card key; no server saw it.' : 'Made by the dev server (dev only).';
+    el.textContent = wasm ? 'Your browser made the card key. No server saw it.' : 'Made by the dev server (dev only).';
   });
   show('cli-banner', !wasm);
 }
@@ -588,6 +656,13 @@ async function newCard({ network, height, amount }) {
 }
 
 /** "Send by message": the card itself is the message. No X, no key service, no sign-in. `live` as for makeSealed. */
+/** The amounts and units of the card just made: what to pay (face value + fee reserve) and what they get. */
+function showAmounts(f) {
+  document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(f.amount)));
+  document.querySelectorAll('.face-amount').forEach((el) => (el.textContent = f.amount));
+  showUnit(f.network);
+}
+
 async function makeBearer(live) {
   const f = formChecks({});
   if (!f) return;
@@ -599,14 +674,24 @@ async function makeBearer(live) {
   setText('bearer-here-link', claimHereLink(location.origin, card.link));
   show('bearer-zodl-testnet', f.network !== 'm'); // the store Zodl opens main-network cards only (H1 fix 17)
   setText('bearer-address', card.address);
-  document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(f.amount)));
-  show('share-link', typeof navigator.share === 'function');
+  showAddress('bearer-result', card.address);
+  showAmounts(f);
+  const canShare = typeof navigator.share === 'function';
+  show('share-link', canShare);
+  // No share sheet: Copy link is the share step's one amber button, under the ticket (presentation only).
+  if (canShare) {
+    $('copy-link').className = 'pill';
+    $('bearer-link-row').append($('copy-link'));
+  } else {
+    $('copy-link').className = 'primary';
+    $('bearer-actions').prepend($('copy-link'));
+  }
   madeBy();
   shown(card, f);
   startFunding('bearer-result', card, f);
   show('bearer-result', true);
   $('bearer-result').dataset.ready = '1';
-  $('copy-link').focus();
+  setStep(2);
 }
 
 /**
@@ -652,11 +737,11 @@ async function showSenderLine(signer, sealed) {
   const who = await checkedSender(parseSealedLink(sealed), config);
   if (state.sealed !== sealed) return;
   if (who) {
-    setText('sender-line', `The claim page shows this card as sent by @${shownHandle(who.handle)}, checked with X.`);
+    setText('sender-line', `They'll see it's from @${shownHandle(who.handle)}, checked with X.`);
   } else {
     $('sender-line').classList.add('warn-text');
-    setText('sender-line', 'Your sign-in was added to the link, but this page could not confirm it just now, ' +
-      'so the claim page may show the sender as unchecked.');
+    setText('sender-line', "Your sign-in was added to the link, but this page couldn't confirm it just now, " +
+      'so they may see the sender as unchecked.');
   }
   show('sender-line', true);
 }
@@ -737,32 +822,44 @@ async function makeSealed(live) {
   show('long-link', !!short.url);
   $('long-link').open = !!short.url;
   setText('post-first', postFirstText({ reclaim: !!s, short: !!short.url, keepDays: short.keepDays ?? null }));
-  setText('short-note', short.url ? shortLinkNote(short.keepDays ?? null) : shortLinkFailText(short.error));
-  $('short-note').classList.toggle('warn-text', !short.url);
-  show('short-note', true);
+  // A short link: how long it lasts, in Details. None: a note under the post button (the long link is posted instead).
+  setText('short-days', short.url ? shortLinkNote(short.keepDays ?? null) : '');
+  show('short-days', !!short.url);
+  setText('short-note', short.url ? '' : shortLinkFailText(short.error));
+  show('short-note', !short.url);
   $('post').href = composeIntent(replyText(rec.handle, state.postLink));
   $('post').textContent = rec.handle ? `Post to @${rec.handle}` : 'Post on X';
+  setText('post-h1', rec.handle ? `Post it to @${rec.handle}` : 'Post it on X');
+  setText('post-sub', rec.handle ? `Only @${rec.handle} can open it. Your post tags them.` : '');
+  show('post-sub', !!rec.handle);
   setText('post-untagged', rec.handle ? '' : UNTAGGED_POST_TEXT);
   show('post-untagged', !rec.handle);
   setText('address', card.address);
-  // Step 3: the unsealed card, shown, with how to use it. Without a reclaim copy it is the sender's only way back.
-  setText('backup-head', s ? '3. Optional: save a reclaim backup' : '3. Save your take-back link (your only way back)');
-  // Zodl opens main-network cards only, so on testnet the label does not send the sender to Zodl (review, H1-F3 low).
-  setText('copy-backup', s ? 'Copy reclaim backup' : network === 'm' ? 'Copy take-back link for Zodl' : 'Copy unsealed backup');
+  showAddress('result', card.address);
+  // The way back. Without a take-back copy it is the take-back link, which opens on this site on every network (step 2,
+  // before paying). With one, the card link (it opens for the take-back account too). The gift.zodl.com form of the
+  // unsealed card (Copy take-back link for Zodl) is in step 3's Details: on testnet nothing opens it (design Z2).
+  const testnet = network !== 'm';
+  setText('wayback-copy-line', s ? `It opens for ${state.reclaim.handle ? `@${normHandle(state.reclaim.handle)}` : `X account #${senderId}`} too, to take the money back.` : '');
+  setText('backup-head', s ? 'Extra backup: the take-back link' : 'Take-back link for Zodl');
+  setText('copy-backup', testnet ? 'Copy Zodl form (mainnet only)' : s ? 'Copy take-back link' : 'Copy take-back link for Zodl');
+  setText('backup-line', testnet
+    ? (s ? 'No Zodl build opens test cards yet. Your card link from step 2 is your way back.' : 'No Zodl build opens test cards yet. Use the take-back link from step 2.')
+    : 'Anyone holding it can take the money. Keep it in a password manager.');
   // The unsealed card is copied, never shown (G2: an unsealed link does not stay on screen; a sender screenshots this
   // result to post it). Without a reclaim copy, how to take the money back, and its claim-page link to copy (review 1).
   show('backup-how', !s);
   show('copy-backup-here', !s);
-  document.querySelectorAll('.fund-amount').forEach((el) => (el.textContent = fundingAmount(amount)));
+  showAmounts(f);
   madeBy();
   shown(card, f);
   startFunding('result', card, f);
-  setText('sealed-to', kn.kind === 'keyservice' ? 'Sealed with the regtest key service (dev only).'
-    : kn.dev ? `Sealed to the dev key network (gate ${kn.gate}), not NEAR testnet: dev only.`
-    : `Sealed to the NEAR testnet key network (gate ${kn.gate}).`);
+  setText('sealed-to', kn.kind === 'keyservice' ? 'Locked with the regtest key service (dev only).'
+    : kn.dev ? `Locked with the dev key network (${kn.gate}), not NEAR testnet: dev only.`
+    : `Locked with NEAR's testnet key network (${kn.gate}).`);
   show('result', true);
   $('result').dataset.ready = '1';
-  $('post').focus();
+  setStep(2);
 }
 
 // A whole tap on "Make card", from the tap to the result. Every wait in it has its own, shorter limit (TIP_WAIT_MS,
@@ -912,7 +1009,6 @@ async function showRequest(zats) {
   funding.request = uri;
   setText('fund-request-amount', zatsToZec(zats));
   $('fund-uri').href = uri; // a wallet app opens only when the sender taps it
-  setText('fund-uri', uri);
   show('fund-request', true);
   show('fund-qr-box', false);
   const drawn = await drawQr(uri);
@@ -948,6 +1044,7 @@ function startFunding(section, card, { amount, network }) {
   funding.card = card;
   const want = zecToZats(amount) + FEE_RESERVE_ZATS;
   $(section).querySelector('.fund-slot').append($('fund-pay'));
+  $(section).querySelector('.fund-after-slot').append($('fund-after'));
   show('fund-warn', false);
   show('fund-check-error', false);
   show('fund-pay', true);
@@ -955,10 +1052,9 @@ function startFunding(section, card, { amount, network }) {
   showRequest(want);
   // Only the network the site's light-wallet server is on can be watched (a regtest card on a testnet site cannot).
   if (config.lightwalletd === false || network === 'm' || network !== (config.network || 't')) {
-    return setFundStatus('off', 'This page cannot watch this network, so it will not say when the card is funded. ' +
-      'The claim page shows the amount on the card once it is opened.');
+    return setFundStatus('off', "This page can't watch this network. The claim page shows the amount once it opens.");
   }
-  setFundStatus('waiting', 'Checking the Zcash network for the payment…');
+  setFundStatus('', 'Looking for it on the Zcash network…');
   const pollMs = config.confirmPollMs || 25_000;
   const since = Date.now(); // the waiting line counts from here (H1 fix 9)
   const poll = async () => {
@@ -1054,6 +1150,21 @@ $('copy-request').addEventListener('click', async (ev) => {
 });
 $('copy-backup-here').addEventListener('click', async (ev) => {
   if (state.card?.link && (await copyText(claimHereLink(location.origin, state.card.link), 'clip-fallback'))) {
+    linkWentOut();
+    flash(ev.target, 'Copied');
+  }
+});
+// The way-back rows of step 2 and the this-site row of step 3 (design Z2): the claim-page form of the same card.
+for (const id of ['copy-bearer-here', 'copy-bearer-here-2']) {
+  $(id).addEventListener('click', async (ev) => {
+    if (state.card?.link && (await copyText(claimHereLink(location.origin, state.card.link), 'clip-fallback'))) {
+      linkWentOut();
+      flash(ev.target, 'Copied');
+    }
+  });
+}
+$('copy-post-link-2').addEventListener('click', async (ev) => {
+  if (state.postLink && (await copyText(state.postLink, 'clip-fallback'))) {
     linkWentOut();
     flash(ev.target, 'Copied');
   }
