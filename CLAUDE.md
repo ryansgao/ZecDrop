@@ -29,8 +29,9 @@ If you need a fact not here, read the primary source (ZIP text, crate source) �
   `https://<host>/#v=1&key=<bech32m zgift…>&height=<birthday>[&amount=…][&desc=…]`. Secret is BIP39 entropy;
   payment wallet = ZIP 32 account 0 of that seed; claim sweeps all pools to the claimant in one fully shielded tx and
   discards the payment wallet's OVK. Fee reserve 10,000 zats. No on-chain expiry; minter and claimant race.
-- **Zodl (ex-Zashi) accepts pasted links only with host `gift.zodl.com` or `link.vizor.cash`.** Always re-emit unsealed
-  cards in the `https://gift.zodl.com/#…` form. Tapping that link does NOT redeem (iOS opens a scanner; Android app
+- **Zodl (ex-Zashi) accepts pasted links only with host `gift.zodl.com` or `link.vizor.cash`.** On mainnet, always re-emit
+  unsealed cards in the `https://gift.zodl.com/#…` form (on testnet no Zodl build opens them, so a testnet card hands out
+  this site's `/c#…` form: design D4, 2026-12-13). Tapping that link does NOT redeem (iOS opens a scanner; Android app
   links 404). Zodl iOS refuses incoming `zcash:` (ZIP 321) deep links. Design for copy → paste.
 - Zodl's SDK (`zodl-swift-wallet-sdk`, `rust/src/liberated_payment.rs`) has `derive_payment_secret` / `to_link`: reuse its logic.
 - Spec security rule: a page that can see an unsealed key in its URL fragment must load **no third-party script**. Our pages

@@ -8,7 +8,7 @@ The club evaluates once, when all of this is done:
    words, safety notes in one line or a fold-out; no button on a testnet card that hands out a link nothing opens there
    (BACKLOG H1-F4). The owner sees the new designs once, side by side, before they go live.
 2. **Chrome extension** (BACKLOG I1): start a card from X; testnet.
-3. **Reply bot** (BACKLOG E1): in if its X account exists in time; otherwise left out of this round, and said so.
+3. **Reply bot** (BACKLOG E1): in this round (owner, 2026-12-13); its X account is being set up.
 4. **The mainnet gate asked.** The NEAR MPC maintainers are asked whether this use of confidential key derivation is
    sound. Their answer is not needed for the testnet evaluation; mainnet waits for it.
 5. **One evaluation round** with everything above in place.
