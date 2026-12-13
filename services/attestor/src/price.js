@@ -7,7 +7,9 @@
 //   coingecko  GET https://api.coingecko.com/api/v3/simple/price?ids=zcash&vs_currencies=usd&include_last_updated_at=true
 //              usd, as of last_updated_at (an aggregate that can lag the books by a minute)
 // Rule: a source's price counts only if it is at most 60 s old (its own timestamp when it gives one, else the time we
-// fetched it). Fresh prices "agree" when the highest of them is at most 2% above the lowest: the largest such group
+// fetched it); CoinGecko's public aggregate, which updates about once a minute and was 83 s old in a live sample
+// (2026-12-13 09:43Z), counts up to 180 s (its maxAgeMs), so the quote normally rests on three sources, not two. The
+// 2% agreement with the live books still holds it to them. Fresh prices "agree" when the highest of them is at most 2% above the lowest: the largest such group
 // is used (ties: the tighter one), and with fewer than two in it the quote is refused (503 price_unavailable). The
 // quote is the median of that group (for two, their mean). A stale, failing or outlying source is left out, never
 // averaged in. A quote is cached 10 s; concurrent askers share one fetch.
@@ -43,6 +45,7 @@ export const SOURCES = Object.freeze([
   },
   {
     name: 'coingecko',
+    maxAgeMs: 180_000,
     url: 'https://api.coingecko.com/api/v3/simple/price?ids=zcash&vs_currencies=usd&include_last_updated_at=true',
     read(j) {
       const price = num(j?.zcash?.usd);
@@ -66,7 +69,7 @@ export function decide(readings, nowMs, { maxAgeMs = PRICE_DEFAULTS.maxAgeMs, ag
   const sources = readings.map((r) => {
     if (r.error || r.price == null) return { name: r.name, ok: false, why: r.error || 'no_price' };
     const age = nowMs - r.atMs;
-    if (age > maxAgeMs) return { name: r.name, ok: false, why: 'stale', price: r.price, age_s: Math.round(age / 1000) };
+    if (age > (r.maxAgeMs ?? maxAgeMs)) return { name: r.name, ok: false, why: 'stale', price: r.price, age_s: Math.round(age / 1000) };
     if (age < -maxAgeMs) return { name: r.name, ok: false, why: 'from_the_future', price: r.price }; // a clock far off
     return { name: r.name, ok: true, price: r.price, age_s: Math.max(0, Math.round(age / 1000)) };
   });
@@ -104,7 +107,7 @@ export function createPriceQuote({ fetch = globalThis.fetch, now = () => Date.no
       if (!r.ok) return { name: src.name, error: `http_${r.status}` };
       const at = now();
       const got = src.read(await r.json(), at);
-      return got ? { name: src.name, ...got } : { name: src.name, error: 'bad_response' };
+      return got ? { name: src.name, ...got, ...(src.maxAgeMs ? { maxAgeMs: src.maxAgeMs } : {}) } : { name: src.name, error: 'bad_response' };
     } catch {
       return { name: src.name, error: 'unreachable' };
     }

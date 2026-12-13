@@ -82,7 +82,11 @@ test('quote: a down or stale source is left out; two down, or two that disagree,
   assert.equal(one.status, 200);
   assert.deepEqual(one.body.used, ['kraken', 'coingecko']);
   assert.equal(one.body.usd_per_zec, '729.5500');
-  const stale = await createPriceQuote({ fetch: exchanges({ geckoAgeS: 61 }), now: () => T0 }).quote();
+  // CoinGecko's public aggregate lags the books (83 s old in a live sample, 2026-12-13 09:43Z): it counts up to 180 s,
+  // so three sources stay three; past that it is stale. The live books (Kraken, Coinbase) are read at fetch time.
+  const lagging = await createPriceQuote({ fetch: exchanges({ geckoAgeS: 83 }), now: () => T0 }).quote();
+  assert.deepEqual(lagging.body.used, ['kraken', 'coinbase', 'coingecko']);
+  const stale = await createPriceQuote({ fetch: exchanges({ geckoAgeS: 181 }), now: () => T0 }).quote();
   assert.deepEqual(stale.body.used, ['kraken', 'coinbase']);
   assert.equal(stale.body.sources[2].why, 'stale');
   const calls = [];
