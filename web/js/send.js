@@ -885,11 +885,14 @@ async function makeSealed(live) {
 
   $('sealed').value = sealed;
   $('post-link').value = state.postLink;
-  // Shown whole without its scheme (nothing cut off: design Z2 layout check); Copy link copies the whole link. Where it
-  // needs two lines it breaks after the site (a <wbr>), not inside the short id.
+  // Shown whole without its scheme (nothing cut off: design Z2 layout check); Copy link copies the whole link. A short
+  // link that needs two lines breaks after the site (a <wbr>), never inside "d/<id>" (an id may hold a "-").
   const bare = state.postLink.replace(/^https?:\/\//, '');
   const slash = bare.indexOf('/') + 1;
-  $('post-link-shown').replaceChildren(...(slash > 0 ? [bare.slice(0, slash), document.createElement('wbr'), bare.slice(slash)] : [bare]));
+  const path = document.createElement('span');
+  path.className = 'path';
+  path.textContent = bare.slice(slash);
+  $('post-link-shown').replaceChildren(...(short.url && slash > 0 ? [bare.slice(0, slash), document.createElement('wbr'), path] : [bare]));
   // With a short link the long one is the copy that does not depend on this site's store (which keeps a short link
   // for a limited time): shown open, not tucked away. Without, the long link is the one to post, shown above.
   show('long-link', !!short.url);

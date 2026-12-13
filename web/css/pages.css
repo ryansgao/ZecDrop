@@ -306,6 +306,7 @@ main:has(#fund-status[data-state="claimed"]) .step-2 h1 > .h-claimed { display: 
 .o-addr:has(> .pill[hidden]) > .addr-k { display: inline; }
 /* The short link beside its Copy link: shown whole without its scheme, wrapping inside the row rather than cut off. */
 #post-link-shown { flex: 1; overflow-wrap: anywhere; }
+#post-link-shown > .path { white-space: nowrap; } /* "d/<id>": a line of its own when the link needs two */
 /* A row in Details (testnet's Zodl form of a link): the fold's small type. */
 details.fold > .row, .fold-body > .row { margin-top: 12px; }
 details.fold > .row > .v, .fold-body > .row > .v { font-size: 14px; color: var(--ink); }

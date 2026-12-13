@@ -182,8 +182,10 @@ test('phone: the short link is shown whole without its scheme, never cut off, it
   expect(await shown.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).overflowX === 'visible')).toBe(true);
   const [a, b] = [await shown.boundingBox(), await page.locator('#copy-post-link').boundingBox()];
   expect(a.height).toBeLessThan(50); // at most two lines
-  // When it wraps, it wraps between the site and the path, never inside the host or the short id (checker nit 4).
+  // When it wraps, it wraps between the site and the path, never inside the host or the short id (checker nit 4). A short
+  // id may hold a "-" (a break point): an id with one early is the hard case, so the shown id is swapped for one.
   const tops = await shown.evaluate((el) => {
+    el.lastChild.textContent = 'd/a-bcdefghijklmn';
     const out = [];
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
