@@ -221,7 +221,7 @@ test('send page: a session read that does not answer stops "Make card" where thi
   await expect(page.locator('#sender-line')).toContainText('not signed in with X'); // true now: the site said so
 });
 
-test('send page: a session read that does not answer, on a browser never seen signed in, makes the card without the sender proof and offers the sign-in (lead 7 R11)', async ({ page }) => {
+test('send page: a session read that does not answer, on a browser never seen signed in, makes the card without the sender proof and offers the sign-in (review R11)', async ({ page }) => {
   await page.clock.install();
   const session = await stall(page, (u) => u.pathname === '/api/attestor/session');
   await page.goto('/s#to=1234&a=0.05');

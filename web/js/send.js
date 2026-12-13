@@ -441,7 +441,7 @@ function loadSender() {
 
 /**
  * Whether this browser shows signs of a send-page sign-in: this tab is back from X sign-in, or a session read here said
- * "signed in" and none has said "signed out" since. Only then does a failed session read stop Make card (lead 7 R11): a
+ * "signed in" and none has said "signed out" since. Only then does a failed session read stop Make card (review R11): a
  * card made without the proof of someone who is signed in would look like a stranger's.
  */
 function signInSeen() {

@@ -26,13 +26,13 @@ test('every page links the source at its current name, and the landing page does
 test('no page sends a tester to a testnet Zodl: none exists, so the banner says to claim in the browser', async ({ page }) => {
   for (const path of ['/', '/s', '/c']) {
     await page.goto(path);
-    await expect(page.locator('#testnet-banner')).toContainText('no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it here in the browser.');
+    await expect(page.locator('#testnet-banner')).toContainText('no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it in the browser on this site.');
     await expect(page.locator('body')).not.toContainText('testnet build of Zodl');
     await expect(page.locator('body')).not.toContainText('redeem with a testnet wallet');
   }
 });
 
-// ---- send page (items 3-8, 10-13; lead 7's A and B) ----
+// ---- send page (items 3-8, 10-13; review A and B) ----
 
 async function waitMade(page, resultSel) {
   await page.locator(`${resultSel}[data-ready="1"]:visible, #form-error:visible`).first().waitFor({ timeout: 30_000 });
@@ -371,7 +371,7 @@ test('the "seen signed in" mark is kept by every page that reads the session: th
 
 test('Send by message on testnet: the recipient line and the payment request do not send anyone to the store Zodl (review 4)', async ({ page }) => {
   await makeBearer(page);
-  await expect(page.locator('#bearer-zodl-testnet')).toHaveText('On testnet, Zodl cannot open it today (no Zodl build opens testnet cards yet): the recipient claims it on this site in the browser.');
+  await expect(page.locator('#bearer-zodl-testnet')).toHaveText('On testnet, Zodl cannot open it today (no Zodl build opens testnet cards yet). Send the recipient this site\'s link above instead (the one with /c#): they open it in their browser and claim it there.');
   await expect(page.locator('#bearer-zodl-testnet')).toBeVisible();
   await expect(page.locator('#fund-pay')).not.toContainText('Zodl');
 });
@@ -444,7 +444,7 @@ test('a funded card whose link was copied: Make card still asks before replacing
   await expect(page.locator('#bearer-result')).toBeVisible();
 });
 
-test('the session read fails (502, 429, or no answer): a sender with no sign of a sign-in still makes a card, unsigned; a tab back from sign-in is stopped (lead 7 A, B)', async ({ page }) => {
+test('the session read fails (502, 429, or no answer): a sender with no sign of a sign-in still makes a card, unsigned; a tab back from sign-in is stopped (review A, B)', async ({ page }) => {
   for (const status of [502, 429]) {
     await page.unroute(/\/api\/attestor\/session$/).catch(() => {});
     await page.route(/\/api\/attestor\/session$/, (r) => r.fulfill({ status, json: { error: status === 429 ? 'rate_limited' : 'bad_gateway' } }));
@@ -553,7 +553,11 @@ test('a testnet card: Put it in Zodl offers no store app (it opens main-network 
   await openBearerCard(page, 31);
   await expect(page.locator('#get-zodl')).toBeHidden();
   await expect(page.locator('#zodl-testnet')).toBeVisible();
-  await expect(page.locator('#zodl-testnet')).toHaveText('Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser on this page.');
+  await expect(page.locator('#zodl-testnet')).toHaveText('Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser with the buttons below.');
+  // The wallet list says the same for this card: no Zodl paste, no detour through Zodl.
+  await page.locator('#wallets summary').click();
+  await expect(page.locator('#wallets')).toContainText('Not this testnet card: no Zodl build opens testnet cards yet.');
+  await expect(page.locator('#wallets')).toContainText('On testnet, send it to a testnet wallet\'s shielded address instead.');
   await expect(page.locator('#here-head')).toHaveText('Or send it to a wallet you already have');
   // A sealed card its recipient opened offers Keep: no app needed there.
   const link = await sealedCard(page);

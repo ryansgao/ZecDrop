@@ -11,7 +11,7 @@
 </head>
 <body>
 <main>
-<p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. The App Store and Play Store Zodl is mainnet-only, and no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it here in the browser. Unaudited: do not use real money. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source on GitHub</a></p>
+<p class="banner warn" id="testnet-banner"><b>Testnet prototype.</b> Cards here use Zcash testnet coins (TAZ), which have no value. The App Store and Play Store Zodl is mainnet-only, and no Zodl build opens testnet cards yet: fund the card from a testnet wallet and claim it in the browser on this site. Unaudited: do not use real money. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source on GitHub</a></p>
   <h1 id="title">You've been sent ZEC</h1>
   <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network (NEAR on testnet, the key service on regtest) are mocked.</p>
 
@@ -74,7 +74,7 @@
     <p class="small" id="get-zodl">No wallet yet? Zodl is free, and it is the only wallet known to take this link directly: <a href="https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439" rel="noopener noreferrer">iPhone (App Store)</a> · <a href="https://play.google.com/store/apps/details?id=co.electriccoin.zcash" rel="noopener noreferrer">Android (Google Play)</a>. Install it, then come back to this page.</p>
     <ol id="zodl-steps">
       <li>Tap <b>Copy link for Zodl</b> (you stay on this page).</li>
-      <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem. <span id="zodl-testnet" hidden>Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser on this page.</span></li>
+      <li>Open Zodl → More → Redeem Gift Card → Paste link → Redeem. <span id="zodl-testnet" hidden>Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser with the buttons below.</span></li>
     </ol>
     <button id="copy-gift" class="primary" type="button">Copy link for Zodl</button>
     <p class="small" id="redeem-note">Until you redeem, anyone who gets this copied link can take the money, and other apps can read what you copy. Redeem soon. Cards are capped while this is in testing.</p>
@@ -88,9 +88,9 @@
       <details id="wallets">
         <summary>Which wallets can take it?</summary>
         <ul class="small">
-          <li><b>Paste the link:</b> Zodl.</li>
+          <li><b>Paste the link:</b> Zodl.<span class="testnet-only" hidden> Not this testnet card: no Zodl build opens testnet cards yet.</span></li>
           <li><b>Send to my Zcash address</b> (below): Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge, or a Gemini shielded deposit address. Copy your wallet's shielded address (it starts with <span class="ua-prefix">u1</span>).<span class="testnet-only" hidden> This card is on testnet: the address must come from a testnet wallet, not the store apps.</span></li>
-          <li><b>Not directly:</b> Coinbase, Kraken, Binance and other exchanges, Trust Wallet and Exodus take Zcash only at public (transparent) addresses. Put it in Zodl first, then send it on from there.</li>
+          <li><b>Not directly:</b> Coinbase, Kraken, Binance and other exchanges, Trust Wallet and Exodus take Zcash only at public (transparent) addresses. Put it in Zodl first, then send it on from there.<span class="testnet-only" hidden> On testnet, send it to a testnet wallet's shielded address instead.</span></li>
         </ul>
       </details>
       <div id="here-actions">

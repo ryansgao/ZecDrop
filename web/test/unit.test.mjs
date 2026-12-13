@@ -1585,7 +1585,7 @@ test('H1 fix 11: the out-of-date line names the amount the card was made for; Ma
   assert.equal(replaceCardQuestion({ copied: true, money: false }), null);
 });
 
-test('lead 7 B: the sender-check line says the site may have answered busy, not only not at all', () => {
+test('review B: the sender-check line says the site may have answered busy, not only not at all', () => {
   assert.match(SENDER_CHECK_FAILED_TEXT, /did not answer or is busy/);
 });
 

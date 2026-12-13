@@ -44,7 +44,7 @@ export function keyNetwork(network, config) {
  * A sender session (the send page's 1-hour sign-in) cannot open cards, so it counts only where `senderOk` (the send page).
  */
 // A mark that this browser was seen signed in with X (any page whose session read said so; removed by a sign-out). The
-// send page stops "Make card" on a failed session read only where it is set (lead 7 R11): an unsigned card then would
+// send page stops "Make card" on a failed session read only where it is set (review R11): an unsigned card then would
 // leave out the sender proof of someone who is signed in.
 const SIGNED_IN_SEEN = 'zecdrop-sender-seen';
 
