@@ -835,6 +835,7 @@ test('after this page sends the money: no more Zodl steps, copy button or claim 
   for (const id of ['#zodl-head', '#zodl-steps', '#copy-gift', '#redeem-note', '#here-actions', '#here-balance']) await expect(page.locator(id)).toBeHidden();
 });
 
+const ORCHARD_STAYS = 'Another 0.0501 ZEC on the card is in the old Orchard pool and stays there: this page cannot move it, and no wallet opens testnet cards yet.';
 test('money in the old Orchard pool beside the rest: the lines shown before and while the rest moves say that part stays (testnet card)', async ({ page }) => {
   await claimConfig(page);
   // The engine answers the scans; the sweep never answers, so the line shown while it runs can be read.
@@ -857,16 +858,25 @@ test('money in the old Orchard pool beside the rest: the lines shown before and 
   await page.locator('#send-go').click();
   await expect(page.locator('#here-balance')).toBeVisible();
   await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 ZEC. Moving 0.25 ZEC after the 0.0001 ZEC network fee. ' +
-    'This card also holds 0.0501 ZEC in the old Orchard pool. This page cannot move that part and no wallet opens testnet cards yet, ' +
-    'so it stays on the card. This page moves the rest.');
+    ORCHARD_STAYS);
   // Pass it on says it before the move is agreed to: on the screen that shows the new card's link.
   await page.goto('/');
   await openBearerCard(page, 45);
   await page.locator('#pass-start').click();
   await expect(page.locator('#new-card')).toBeVisible();
   await expect(page.locator('#here-balance')).toHaveText("The card holds 0.2501 ZEC. Will move 0.25 ZEC (after the 0.0001 ZEC network fee) once the new card's link is saved. " +
-    'This card also holds 0.0501 ZEC in the old Orchard pool. This page cannot move that part and no wallet opens testnet cards yet, ' +
-    'so it stays on the card. This page moves the rest.');
+    ORCHARD_STAYS);
+  // A new card another tab of this browser made, with its link already saved: the line says the next tap moves the money,
+  // and still that the Orchard part stays.
+  await page.goto('/');
+  await openBearerCard(page, 46);
+  const address = (await page.locator('#card-address').textContent()).trim();
+  await page.evaluate(([address, card]) => localStorage.setItem(`zecdrop-pass-on:${address}`,
+    JSON.stringify({ ...card, saved: true, moveStarted: false })), [address, newCard]);
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 ZEC. Will move 0.25 ZEC (after the 0.0001 ZEC network fee) into the new card ' +
+    `when you tap Move the money into the new card. ${ORCHARD_STAYS}`);
 });
 
 test('Pass it on and Send to my address are never open together; the move button sits under the save tick; the new link wraps at 16 px (items 7, 8, 24)', async ({ page }) => {

@@ -1713,8 +1713,9 @@ test('H1-F3: a server that is behind tells a testnet card to Check again, not to
 
 test('H1-F3: Orchard money on a testnet card says it stays there, never "use Zodl"; mainnet text unchanged', () => {
   for (const network of TEST_NETS) {
-    assert.equal(orchardPartText(5_010_000n, network), 'This card also holds 0.0501 ZEC in the old Orchard pool. This page ' +
-      'cannot move that part and no wallet opens testnet cards yet, so it stays on the card. This page moves the rest.');
+    // One paragraph after "The card holds X ZEC. Moving Y ZEC…": no second "this card holds", no repeat of what moves.
+    assert.equal(orchardPartText(5_010_000n, network), 'Another 0.0501 ZEC on the card is in the old Orchard pool and stays ' +
+      'there: this page cannot move it, and no wallet opens testnet cards yet.');
   }
   for (const network of MAIN_NETS) {
     assert.equal(orchardPartText(5_010_000n, network), 'This card also holds 0.0501 ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.');
