@@ -499,7 +499,8 @@ const VIA_ZODL = 'Or put the money in Zodl first (Copy link for Zodl, above), th
 const VIA_PASS_ON = 'Or use Pass it on: it moves the money into a new card link that you can send on.';
 
 const SHIELDED_WALLETS = "Copy your wallet's shielded address instead (Zodl, Zingo, Zkool and Cake give one that works).";
-const SHIELDED_TESTNET = "Copy your testnet wallet's shielded address instead.";
+// Named for the card's network, as the engine's own wrong-network line names "a regtest wallet".
+const shieldedTestnet = (network) => `Copy your ${network === 'r' || network === 'regtest' ? 'regtest' : 'testnet'} wallet's shielded address instead.`;
 /**
  * An engine error of kind 'user' in written words with one next step (H1 fix 21). 'recipient:' lines are written for the
  * person by the engine (packages/engine ironwood_recipient) and shown as they are; funds, build and link lines, and
@@ -510,7 +511,7 @@ function userErrorText(m, network) {
   const said = m.replace(/^(link|recipient|funds|build): /, '');
   if (kind === 'recipient') {
     // On testnet no Zodl build opens the card, so the engine's wallet list is narrowed to a testnet wallet (H1-F3 low).
-    return zodlOpens(network) ? said : said.replace(VIA_ZODL, VIA_PASS_ON).replace(SHIELDED_WALLETS, SHIELDED_TESTNET);
+    return zodlOpens(network) ? said : said.replace(VIA_ZODL, VIA_PASS_ON).replace(SHIELDED_WALLETS, shieldedTestnet(network));
   }
   if (kind === 'funds') {
     if (/not confirmed yet/.test(said)) return 'The money on this card is not confirmed yet, so nothing moved. Try again in a few minutes.';

@@ -1774,8 +1774,10 @@ test("H1-F3: the claim engine's address refusals send a testnet card to Pass it 
   for (const network of TEST_NETS) {
     const t = engineErrorText(noOrchard, { network });
     assert.doesNotMatch(t, /Zodl/, network);
+    // The wallet is named for the card's network, as the engine's own wrong-network line does ("a regtest wallet").
+    const net = network === 'r' || network === 'regtest' ? 'regtest' : 'testnet';
     assert.equal(t, 'This unified address has no Orchard receiver, so the money could not arrive privately. Copy your ' +
-      "testnet wallet's shielded address instead. Or use Pass it on: it moves the money into a new card link that you can send on.", network);
+      `${net} wallet's shielded address instead. Or use Pass it on: it moves the money into a new card link that you can send on.`, network);
   }
   // A line without the Zodl sentence is shown as it is on every network.
   const other = 'recipient: This is a testnet address, but this card is on regtest. Use an address from a regtest wallet (uregtest1…).';
