@@ -2284,6 +2284,9 @@ test('lost broadcast answer, then a retry refused as a conflict with it: never "
   await expect(page.locator('#tx-line')).toHaveText('0.25 testnet ZEC is in the new card. The old link is empty.');
   await expect(page.locator('#tx-title')).toHaveText('3 of 10 confirmations');
   await expect(page.locator('#confirmations')).toContainText(`In block ${TIP + 1}.`);
+  // The confirmations row sits in the new card's ticket while the new card shows (design Z2 recheck).
+  await expect(page.locator('#new-card #tx-wait')).toBeVisible();
+  await expect(page.locator('#new-card #tx-title')).toHaveText('3 of 10 confirmations');
   await expect(err).toBeHidden();
   await expect(page.locator('#here-actions')).toBeHidden();
   const calls = await page.evaluate(() => window.__engineCalls);
