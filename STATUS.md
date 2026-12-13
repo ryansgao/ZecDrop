@@ -1,4 +1,4 @@
-# Status (2026-12-12; deployed: API `c8b44c7`, pages `772f2b8`)
+# Status (2026-12-12; deployed: API `c8b44c7`, pages `7867dbc`)
 
 Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
 
@@ -20,7 +20,9 @@ mainnet wording unchanged; release gate and post-deploy check ok, live JS and cl
 01:05Z (after review of H1-F3): the claim page's note that money in the old Orchard pool stays on the card is now
 shown (it was set, then overwritten), also on Pass it on's first screen; on testnet the send page's backup button reads
 'Copy unsealed backup' and the no-Orchard address refusal names a testnet wallet; release gate and post-deploy check ok,
-live JS equal to the commit.
+live JS equal to the commit. Sixth pages release `7867dbc` at 01:35Z (the release-5 check's lows): a claimed card that
+still holds money in the old Orchard pool says so instead of "nothing is left"; the Orchard line reads as one paragraph;
+a regtest card's address line names a regtest wallet; release gate and post-deploy check ok, live JS equal to the commit.
 
 **Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: main `6627c0b` on the API host
 (rebuilt, Envoy front recreated 2026-12-12 12:47Z) and the pages (Worker `76d5803c`). It carries the G2 security review's
