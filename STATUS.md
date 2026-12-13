@@ -6,7 +6,7 @@ Dates before 13 Dec 2026 have no time zone and may be one day late; commit times
 The club evaluates once, when all of this is done:
 1. **Polished site live.** Every page restyled to a launchable-product bar: the task first, three numbered steps, few
    words, safety notes in one line or a fold-out; no button on a testnet card that hands out a link nothing opens there
-   (BACKLOG H1-F4).
+   (BACKLOG H1-F4). The owner sees the new designs once, side by side, before they go live.
 2. **Chrome extension** (BACKLOG I1): start a card from X; testnet.
 3. **Reply bot** (BACKLOG E1): in if its X account exists in time; otherwise left out of this round, and said so.
 4. **The mainnet gate asked.** The NEAR MPC maintainers are asked whether this use of confidential key derivation is
