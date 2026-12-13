@@ -747,7 +747,8 @@ async function makeSealed(live) {
   setText('address', card.address);
   // Step 3: the unsealed card, shown, with how to use it. Without a reclaim copy it is the sender's only way back.
   setText('backup-head', s ? '3. Optional: save a reclaim backup' : '3. Save your take-back link (your only way back)');
-  setText('copy-backup', s ? 'Copy reclaim backup' : 'Copy take-back link for Zodl');
+  // Zodl opens main-network cards only, so on testnet the label does not send the sender to Zodl (review, H1-F3 low).
+  setText('copy-backup', s ? 'Copy reclaim backup' : network === 'm' ? 'Copy take-back link for Zodl' : 'Copy unsealed backup');
   // The unsealed card is copied, never shown (G2: an unsealed link does not stay on screen; a sender screenshots this
   // result to post it). Without a reclaim copy, how to take the money back, and its claim-page link to copy (review 1).
   show('backup-how', !s);

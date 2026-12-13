@@ -1766,6 +1766,17 @@ test("H1-F3: the claim engine's address refusals send a testnet card to Pass it 
     assert.equal(engineErrorText(line, { network }), said.replace(VIA_ZODL,
       'Or use Pass it on: it moves the money into a new card link that you can send on.'), network);
   }
+  // A unified address with no Orchard receiver: the wallets it names include Zodl, which gives main-network addresses only.
+  const noOrchard = 'recipient: This unified address has no Orchard receiver, so the money could not arrive privately. ' +
+    `Copy your wallet's shielded address instead (Zodl, Zingo, Zkool and Cake give one that works). ${VIA_ZODL}`;
+  assert.ok(engineSrc.includes("Copy your wallet's shielded address instead (Zodl, Zingo, Zkool and Cake give one that works)."), 'the engine still writes this sentence');
+  for (const network of MAIN_NETS) assert.equal(engineErrorText(noOrchard, { network }), noOrchard.replace(/^recipient: /, ''));
+  for (const network of TEST_NETS) {
+    const t = engineErrorText(noOrchard, { network });
+    assert.doesNotMatch(t, /Zodl/, network);
+    assert.equal(t, 'This unified address has no Orchard receiver, so the money could not arrive privately. Copy your ' +
+      "testnet wallet's shielded address instead. Or use Pass it on: it moves the money into a new card link that you can send on.", network);
+  }
   // A line without the Zodl sentence is shown as it is on every network.
   const other = 'recipient: This is a testnet address, but this card is on regtest. Use an address from a regtest wallet (uregtest1…).';
   for (const network of [...MAIN_NETS, ...TEST_NETS]) assert.equal(engineErrorText(other, { network }), other.replace(/^recipient: /, ''));
