@@ -34,7 +34,7 @@ header.top a.brand, header.top > a:first-child { font-size: 15px; font-weight: 7
 .banner.dev code { font-size: 12px; }
 
 /* ---- headline ---- */
-h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; text-wrap: balance; }
+h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; } /* plain wrapping: balance (and pretty) broke lines early with room left on the line */
 @media (max-width: 480px) { h1 { font-size: 30px; } }
 .sub { font-size: 17px; line-height: 1.45; color: var(--muted); margin-top: 8px; }
 h1 + .ticket, .sub + .ticket, .sub + .inapp, .sub + .alert, h1 + .alert { margin-top: 24px; }
@@ -42,7 +42,7 @@ h1 + .ticket, .sub + .ticket, .sub + .inapp, .sub + .alert, h1 + .alert { margin
 
 /* ---- step row ---- */
 .steps-row { display: flex; align-items: center; justify-content: space-between; min-height: 24px; margin-bottom: 16px; gap: 12px; }
-.prog { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.prog { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
 .dashes { display: inline-flex; gap: 4px; }
 .dashes > i { display: block; width: 16px; height: 4px; border-radius: 2px; background: var(--line); }
 .prog .sl { display: none; }
@@ -107,6 +107,8 @@ button.primary, .button.primary, button.secondary, .button.secondary, .button {
 }
 button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 button:disabled { opacity: 0.45; cursor: default; }
+/* A disabled primary is muted, not a darker amber (dark mode read it as enabled: design Z2 recheck). */
+button.primary:disabled { opacity: 1; background: var(--chip); border-color: var(--line); color: var(--muted); }
 button.pill, .pill {
   display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; margin: 0; border-radius: 999px;
   background: var(--chip); border: 1px solid var(--line); color: var(--ink); font-size: 14px; font-weight: 700; white-space: nowrap; text-decoration: none;
@@ -205,7 +207,8 @@ main:has(#fund-status[data-state=""]) .mirror .wl[data-s=""], main:has(#fund-sta
 .inapp .textlink { display: inline-block; font-size: 14px; margin-top: 6px; }
 #copy-page-note { display: block; margin-top: 6px; }
 /* A plain card's strip sits in its ticket as one more line (design Z2 recheck: not a fourth block). */
-#opened-ticket > .inapp { background: none; padding: 0; border-radius: 0; color: var(--muted); }
+#opened-ticket > .inapp, #card-ticket > .inapp { background: none; padding: 0; border-radius: 0; color: var(--muted); margin-top: 12px; }
+main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #card-ticket > .inapp { display: none; }
 main.claim:has(#inapp:not([hidden])) #bearer-note { display: none; }
 .ok { color: var(--ok); font-weight: 700; }
 .small { font-size: 14px; color: var(--muted); }
@@ -266,7 +269,7 @@ main.send:has(#result:not([hidden])) #to-step-2b, main.send:has(#bearer-result:n
 /* Before any payment is seen, Skip to sharing is a text link; once it is seen, it is the primary "Next: share it". */
 #fund-after { display: flex; flex-direction: column; gap: 12px; margin-top: 24px; }
 main:has(#fund-pay[hidden]) #fund-after { display: none; }
-main:has(#fund-request[hidden]) #fund-uri, main:has(#fund-request[hidden]) #copy-request { display: none; }
+main:has(#fund-request[hidden]) #fund-uri, main:has(#fund-request[hidden]) #request-row { display: none; }
 #to-step-3 { order: 3; align-self: flex-start; }
 #to-step-3 .next-primary { display: none; }
 main:has(#fund-status[data-state="seen"]) #to-step-3, main:has(#fund-status[data-state="funded"]) #to-step-3,
@@ -286,8 +289,24 @@ main:has(#fund-status[data-state="short"]) #to-step-3 .next-primary { display: i
 .ticket.pay .fund-slot, #fund-pay, #fund-request { display: contents; }
 .o-qr { order: 1; } .o-addr { order: 2; } .o-amount { order: 3; } .o-back { order: 4; } .o-split { order: 5; } .o-wait { order: 6; } .o-warn { order: 7; }
 .ticket.pay .ticket-split { margin: 8px 12px !important; }
+/* The way back sits under the pay buttons, apart from the pay ticket (design Z2 recheck: the ticket is about paying). */
+.wayback { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.wayback > .row + .row { margin-top: 12px; }
 #wayback-none:has(#copy-backup-here[hidden]) { display: none; }
-.ticket:has(#copy-backup-here:not([hidden])) #wayback-copy { display: none; }
+.wayback:has(#copy-backup-here:not([hidden])) #wayback-copy { display: none; }
+/* The heading follows the payment (no JS): Pay …, then Payment seen, Paid, Already claimed. */
+.step-2 h1 > .h-seen, .step-2 h1 > .h-paid, .step-2 h1 > .h-claimed { display: none; }
+main:has(#fund-status:is([data-state="seen"], [data-state="funded"], [data-state="claimed"])) .step-2 h1 > .h-pay { display: none; }
+main:has(#fund-status[data-state="seen"]) .step-2 h1 > .h-seen, main:has(#fund-status[data-state="funded"]) .step-2 h1 > .h-paid,
+main:has(#fund-status[data-state="claimed"]) .step-2 h1 > .h-claimed { display: inline; }
+/* The card address is labelled once its Copy button goes (paid): never a bare string at the top of the ticket. */
+.o-addr > .addr-k { display: none; }
+.o-addr:has(> .pill[hidden]) > .addr-k { display: inline; }
+/* The short link: one line, cut with an ellipsis, its Copy link beside it. */
+.one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+/* A row in Details (testnet's Zodl form of a link): the fold's small type. */
+details.fold > .row, .fold-body > .row { margin-top: 12px; }
+details.fold > .row > .v, .fold-body > .row > .v { font-size: 14px; color: var(--ink); }
 #bearer-here-row:has(#bearer-zodl-testnet[hidden]) { display: none; }
 main:has(#x-fields[hidden]) .x-only { display: none; }
 .row.end { justify-content: flex-end; }
@@ -429,11 +448,14 @@ main.claim:has(#new-card:not([hidden])) #opened-as { display: none; }
 #here > #here-actions { margin-top: 24px; }
 #gift-links { margin-top: 16px; gap: 4px; }
 #bearer-note, #claimed-kept { margin-top: 16px; }
-#new-saved-row + #pass-start, #new-saved-row + #pass-start:disabled { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); margin-top: 16px; }
+#new-saved-row + #pass-start { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); margin-top: 16px; }
+#new-saved-row + #pass-start:disabled { opacity: 1; background: var(--chip); border-color: var(--line); color: var(--muted); }
 #new-card { margin-top: 24px; }
 #new-saved-row { margin-top: 16px; }
 #share-new { margin-top: 12px; }
 #new-here-row:has(#new-zodl-testnet[hidden]) { display: none; }
+#opened-fold #new-link-row { display: none; }
+main.claim:has(#new-card:not([hidden])) #opened-fold #new-link-row { display: flex; }
 #kept, #tx { margin-top: 24px; }
 #kept > .sub { margin-top: 0; }
 /* After a send, pass-on or keep: sub line, ticket(s), primary, fold — in that order. */
@@ -448,7 +470,7 @@ main.claim:has(#tx:not([hidden])) #tx > .fold { order: 6; }
 #tx-dot { border-color: var(--accent-strong); animation: pulse 1.6s ease-in-out infinite; }
 main.claim:has(#step-confirm[data-state="done"]) #tx-dot { animation: none; background: var(--ok); border-color: var(--ok); }
 #tx-ticket:not(:has(#tx-wait)) { display: none; }
-main:has(#keep-start[hidden]) .keep-fact { display: none; }
+main:has(#keep-start[hidden]) .keep-fact, main.claim:has(#send-form:not([hidden])) .keep-fact { display: none; }
 #here-error { margin-top: 16px; }
 #opened-fold { order: 10; }
 main.claim:has(#tx:not([hidden])) #gift-links { display: none; }
@@ -461,3 +483,5 @@ main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #mock-signin { d
 .ticket.pay .row > .pill { min-width: 128px; }
 #new-card:has(> #here-balance:not([hidden])) #new-holds { display: none; } /* one line on what the new card gets, not two */
 main.claim:has(#tx:not([hidden])) #kept > .actions { margin-top: 0; } /* ticket → primary: 24 px, as everywhere */
+/* A link inside a line of text does not break (its underline split across two lines). */
+.line a, .sub a { white-space: nowrap; }
