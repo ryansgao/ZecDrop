@@ -1,4 +1,4 @@
-# Status (2026-12-12; deployed: API `c8b44c7`, pages `7867dbc`)
+# Status (2026-12-13; deployed: API and pages from main after `373ad5a`)
 
 Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
 
@@ -15,6 +15,8 @@ The club evaluates once, when all of this is done:
 Mainnet is not part of this round.
 
 ## Now
+
+**One-tap bot flow live on the site, bot still off (2026-12-13, BACKLOG E1).** `@zecdrop send @bob $10` -> the bot replies with a signed `/r/<post id>` link -> the sender taps Send on our page -> the browser pays @bob's sealed card from the sender's kept balance (change to a fresh kept card) or by QR. The API host serves `/price/zec-usd` and `/requests/<post id>` and pins the bot's testnet request key; the pages pin the same key. The bot service stays off until the owner's @zecdrop account and its developer app exist (`services/bot/README.md`, "Going live").
 
 **H1 objective fixes live (2026-12-12, main `c8b44c7`, API host and pages; BACKLOG H1-F).** Plain wording and a next step on
 every error the design pass found, no unsealed key on screen, a made card kept until its replacement is drawn, time limits
