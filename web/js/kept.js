@@ -6,9 +6,9 @@
 import { parseSealedLink } from '/lib/seal.browser.js';
 import { $, loadConfig, postJSON, readSession, setText, show } from './common.js';
 import { markSignedIn } from './common.js'; // H1 review, own line: keeps merges small
-import { isKeptCard, keptRowText, normXId, oauthErrorText, sendSignInReturn } from './util.js';
+import { isKeptCard, keptAmountText, keptRowText, normXId, oauthErrorText, sendSignInReturn } from './util.js';
 
-const KEPT_LIST = 'zecdrop-kept'; // claim.js: this browser's backup, [{ x, f, t }]
+const KEPT_LIST = 'zecdrop-kept'; // claim.js: this browser's backup, [{ x, f, t, z? }] (z: zats moved in)
 const OPEN_KEPT = 'zecdrop-open-kept'; // claim.js takeOpenKept: open this card at once (this tab, 2 minutes)
 
 const config = await loadConfig();
@@ -76,13 +76,15 @@ async function refresh() {
   }
   const rows = [];
   const seen = new Set();
+  const local = localKept(xId);
+  const amountOf = new Map(local.map((e) => [e.f, e.z])); // the site keeps no amount; this browser may know it
   for (const e of server) {
     const link = keptLink(e?.link);
-    if (link && !seen.has(e.link)) (seen.add(e.link), rows.push({ f: e.link, t: e.t, n: link.network, local: false }));
+    if (link && !seen.has(e.link)) (seen.add(e.link), rows.push({ f: e.link, t: e.t, n: link.network, z: amountOf.get(e.link), local: false }));
   }
-  for (const e of localKept(xId)) {
+  for (const e of local) {
     const link = keptLink(e.f);
-    if (link && !seen.has(e.f)) (seen.add(e.f), rows.push({ f: e.f, t: e.t, n: link.network, local: true }));
+    if (link && !seen.has(e.f)) (seen.add(e.f), rows.push({ f: e.f, t: e.t, n: link.network, z: e.z, local: true }));
   }
   rows.sort((a, b) => (b.t ?? 0) - (a.t ?? 0));
   const ul = $('list');
@@ -96,11 +98,14 @@ function row(r) {
   const li = document.createElement('li');
   li.dataset.link = r.f;
   const p = document.createElement('p');
-  p.textContent = keptRowText(r);
-  if (r.local) {
+  // The amount leads when this browser knows it (rows kept the same day then differ); the date goes under it.
+  const amount = keptAmountText(r);
+  p.textContent = amount || keptRowText(r);
+  const sub = [amount ? keptRowText(r) : '', r.local ? 'this browser only' : ''].filter(Boolean).join(' · ');
+  if (sub) {
     const l2 = document.createElement('span');
     l2.className = 'l2';
-    l2.textContent = 'this browser only';
+    l2.textContent = sub;
     p.append(l2);
   }
   const b = document.createElement('button');

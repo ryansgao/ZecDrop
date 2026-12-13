@@ -21,18 +21,18 @@
 
   <section id="card" hidden>
     <p id="who" class="sub">Only the X account it was sent to can open it.<span class="who-signin"> Sign in with X to check it's you.</span></p>
-    <section id="inapp" class="inapp" hidden>
-      <p><span class="inapp-sealed">In X's viewer, X may ask you to log in again.</span><span class="inapp-plain">You can claim right here. This page's link is the money: paste it only in your own browser.</span><span id="inapp-zodl" hidden></span><span id="inapp-here" hidden></span><span id="inapp-keep" hidden></span></p>
-      <a id="open-safari" class="button" hidden>Open in Safari</a>
-      <button id="copy-page" class="textlink" type="button">Copy link for Safari</button>
-      <span id="copy-page-note" hidden>Copied. Paste it in Safari or Chrome.</span>
-    </section>
     <div id="claim-error" class="error" role="alert" hidden></div>
-    <p id="wrong-v2" class="sub" hidden>Or ask the sender for the original link.</p>
+    <p id="wrong-v2" class="sub" hidden>Sign in with the account it was sent to, or ask the sender for the original link.</p>
     <div class="ticket" id="card-ticket">
       <div class="row kv"><span class="k label">From</span><span class="v r"><span id="from">Not shown</span><span class="l2" id="from-l2"></span></span></div>
       <div class="row kv"><span class="k label">Amount</span><span class="v r"><span id="amount-note">Shown when it opens</span><span class="l2" id="amount-l2"></span></span></div>
       <div class="ticket-split"></div>
+      <section id="inapp" class="inapp" hidden>
+        <p><span class="inapp-sealed">In X's viewer, X may ask you to log in again. If a step stalls here, open the link in Safari.</span><span class="inapp-plain">You can claim it here in X's viewer. This page's link is the money: if you open it in Safari, paste it there and nowhere else.</span><span id="inapp-zodl" hidden></span><span id="inapp-here" hidden></span><span id="inapp-keep" hidden></span></p>
+        <a id="open-safari" class="button" hidden>Open in Safari</a>
+        <button id="copy-page" class="textlink" type="button">Copy link for Safari</button>
+        <span id="copy-page-note" hidden>Copied. Paste it in Safari or Chrome.</span>
+      </section>
       <p class="line" id="signin-note">X may ask you to log in. ZecDrop reads only your account number. It can't post, DM or follow.</p>
       <div id="session" class="row" hidden><span class="v line ink">Signed in as <b id="session-name"></b></span><button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></div>
       <ol id="open-steps" class="steps" hidden>

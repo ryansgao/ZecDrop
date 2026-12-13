@@ -37,7 +37,10 @@ const STASH = 'zcard-claim-pending';
 const CARD_KEPT = 'zcard-claim-card';
 const CARD_KEPT_MS = 15 * 60 * 1000;
 // "Keep it with my X account" (BACKLOG D4; the section at the end). Up here: the code below the card's load uses them.
-/** This browser's backup of kept cards: [{ x, f, t }] (X id, fragment, kept at). Not secret: each opens for one account. */
+/**
+ * This browser's backup of kept cards: [{ x, f, t, z }] (X id, fragment, kept at, zats moved in). Not secret: each opens
+ * for one account. z only labels the row on /k (the site's copy carries no amount).
+ */
 const KEPT_LIST = 'zecdrop-kept';
 /** The kept card made for the card on this page, under the old card's address: a retry or a reload reuses it. */
 const KEEP_FOR = () => `zecdrop-keep:${$('card-address').textContent.trim()}`;
@@ -614,8 +617,10 @@ function setupHere() {
   show('copy-gift', state.net === 'm');
   show('new-zodl-testnet', state.net !== 'm'); // the new card in Pass it on is on the same network
   if (state.net !== 'm') {
-    // Testnet: the link for this site is the new card's link; the gift.zodl.com form (D4) stays, second and plain.
-    setText('new-link-name', 'Zodl form of the link');
+    // Testnet: the link for this site is the new card's link; the gift.zodl.com form (D4) stays, in Details (nothing on
+    // testnet opens it, so it is not a second row in the new card: design Z2 recheck).
+    $('zodl-testnet').after($('new-link-row'));
+    setText('new-link-name', 'Zodl form of the new card link');
     setText('new-link-line', 'For Zodl on mainnet. Nothing opens it on testnet yet.');
     $('copy-new').textContent = 'Copy';
   }
@@ -728,8 +733,9 @@ async function claimHere(kind, to) {
     }
     const unit = unitOf(state.net);
     const holds = `The card holds ${zatsToZec(BigInt(sum.balanceZats))} ${unit}.`;
-    const moving = `${zatsToZec(BigInt(sum.sweepZats))} ${unit}`;
-    const fee = `${zatsToZec(BigInt(sum.feeZats))} ${unit} network fee`;
+    // The unit once per sentence (design Z2 recheck): "holds 0.0501 testnet ZEC. Moving 0.05 after the 0.0001 network fee."
+    const moving = zatsToZec(BigInt(sum.sweepZats));
+    const fee = `${zatsToZec(BigInt(sum.feeZats))} network fee`;
     // Money in the old Orchard pool is not swept: said on the same line, so it is seen while the rest moves.
     const orchard = sum.unsupportedOrchardZats > 0 ? ` ${orchardPartText(sum.unsupportedOrchardZats, state.net)}` : '';
     setText('here-balance', `${holds} Moving ${moving} after the ${fee}.${orchard}`);
@@ -782,14 +788,14 @@ async function claimHere(kind, to) {
       if (p.stage === 'broadcasting' && p.txid) {
         attempt = { txid: p.txid, targetHeight: p.targetHeight, expiryHeight: p.expiryHeight, valueZats: p.valueZats, kind, at: Date.now() };
         here.sent.push(attempt);
-        if (kind === 'keep') listKept(here.keepCard);
+        if (kind === 'keep') listKept(here.keepCard, p.valueZats);
       }
       onEngineProgress(p);
     });
     step('send', 'done');
     attempt ??= { txid: sweep.txid, targetHeight: sweep.targetHeight, expiryHeight: sweep.expiryHeight, valueZats: sweep.valueZats, kind, at: Date.now() };
     if (!here.sent.includes(attempt)) here.sent.push(attempt);
-    if (kind === 'keep') listKept(here.keepCard);
+    if (kind === 'keep') listKept(here.keepCard, attempt.valueZats);
     showSent(attempt, false);
     $('tx').dataset.wasmMb = String(sweep.wasmMemoryMb ?? '');
     show('new-saved-row', false);
@@ -1682,10 +1688,11 @@ function rememberKept(kept) {
 }
 
 /** Adds a kept card to this browser's backup list (/k), once money may be moving into it: never an empty, refused one. */
-function listKept(kept) {
+function listKept(kept, valueZats) {
   try {
     const list = (readJsonStore('localStorage', KEPT_LIST) ?? []).filter((e) => e?.f !== kept.frag);
-    list.push({ x: kept.xId, f: kept.frag, t: Date.now() });
+    const z = valueZats != null && /^\d+$/.test(String(valueZats)) ? String(valueZats) : undefined;
+    list.push({ x: kept.xId, f: kept.frag, t: Date.now(), z });
     localStorage.setItem(KEPT_LIST, JSON.stringify(list.slice(-200)));
   } catch {
     // as above
@@ -1787,9 +1794,8 @@ $('copy-keep').addEventListener('click', async (ev) => {
  */
 function openedFrame(net) {
   for (const el of document.querySelectorAll('.unit-name')) el.textContent = unitOf(net);
-  // A plain card's strip is part of its ticket (one block, not a fourth); a sealed card's stays under the sub-line.
-  if (document.querySelector('main').dataset.kind === 'plain') $('opened-ticket').append($('inapp'));
-  else $('opened-as').after($('inapp'));
+  // X's viewer strip is part of the ticket (one block, never a second one above it: design Z2 recheck).
+  $('opened-ticket').append($('inapp'));
   $('opened-fold').before($('session'));
 }
 

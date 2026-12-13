@@ -1064,9 +1064,9 @@ export function fundStepText(state, requestZats = null, network = null) {
     case 'short':
       return `Send the missing ${zatsToZec(BigInt(requestZats))} ${unitOf(network)}.`;
     case 'seen':
-      return 'Paid. Nothing more to send; waiting for confirmations.';
+      return 'Nothing more to send. Waiting for confirmations.'; // the heading says Payment seen
     case 'funded':
-      return 'Paid. Nothing more to send.';
+      return 'Nothing more to send.'; // the heading says Paid
     case 'claimed':
       return 'Nothing more to send. The money has moved out.';
     default:
@@ -1408,11 +1408,26 @@ export function keptText({ xId, handle }) {
   return `Kept with ${who}. Only that account can open it. Find it under Your kept cards.`;
 }
 
-/** One row of the kept-cards list: when it was kept, and on which network. */
+/**
+ * One row of the kept-cards list: when it was kept (day and time, in this browser's time zone, so cards kept the same
+ * day differ: design Z2 recheck), and on which network.
+ */
 export function keptRowText({ t, n }) {
   // The site is testnet: only a card of another network says which.
   const net = n === 't' ? '' : n === 'r' ? ' · regtest' : ' · mainnet';
-  return `Kept ${Number.isSafeInteger(t) ? dayText(Math.floor(t / 1000)) : 'earlier'}${net}`;
+  if (!Number.isSafeInteger(t)) return `Kept earlier${net}`;
+  const d = new Date(t);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `Kept ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${hm}${net}`;
+}
+
+/**
+ * What a kept-cards row leads with (design Z2 recheck: rows kept the same day must differ): the amount moved into the
+ * card, when this browser kept it and so knows it (`z`, zats as a string), else '' (the row leads with its date).
+ */
+export function keptAmountText({ z, n }) {
+  if (typeof z !== 'string' || !/^[1-9]\d{0,17}$/.test(z)) return '';
+  return `${zatsToZec(BigInt(z))} ${unitOf(n)}`;
 }
 
 // ---- time limits (a request or step that never answers must not leave a page waiting for minutes) ----

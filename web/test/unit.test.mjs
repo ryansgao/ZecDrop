@@ -1363,7 +1363,7 @@ test('F10: the send page\'s "Fund it" step says what is true per watch state: th
 });
 
 // ---- "Keep it with my X account" (BACKLOG D4) ----
-import { isKeptCard, keepErrorText, keepId, keptRowText, keptText } from '../js/util.js';
+import { isKeptCard, keepErrorText, keepId, keptAmountText, keptRowText, keptText } from '../js/util.js';
 
 test('kept cards: the id matches the attestor\'s (shared vector); only a recipient-only v=2 link with no fields is a kept card', async () => {
   assert.equal(await keepId('v=2&n=t&h=1&r=x'), 'TJR6lXvphYvmZgPq');
@@ -1387,8 +1387,21 @@ test('kept cards: words for keeping, a failed keep (nothing moved), the list row
   }
   assert.match(keepErrorText('whatever'), /the site did not answer/);
   assert.match(keepErrorText('HTTP 503'), /the site answered with an error \(HTTP 503\); try again in a minute\. Nothing moved/);
-  assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 't' }), 'Kept 12 Dec 2026');
-  assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 'r' }), 'Kept 12 Dec 2026 · regtest');
+  // Day and time in the browser's zone (design Z2 recheck: cards kept the same day differ).
+  const tz = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12, 20, 5), n: 't' }), 'Kept 12 Dec 2026, 12:05');
+    assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12, 7, 30), n: 'r' }), 'Kept 11 Dec 2026, 23:30 · regtest');
+    assert.equal(keptRowText({ t: undefined, n: 't' }), 'Kept earlier');
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
+  // A row leads with the amount this browser kept (design Z2 recheck); none known, nothing (the date leads).
+  assert.equal(keptAmountText({ z: '5000000', n: 't' }), '0.05 testnet ZEC');
+  assert.equal(keptAmountText({ z: '5000000', n: 'm' }), '0.05 ZEC');
+  for (const z of [undefined, null, '', '0', '-5', '1e9', 5000000, 'abc']) assert.equal(keptAmountText({ z, n: 't' }), '', String(z));
   assert.equal(sentText({ kind: 'keep', zec: '0.25', confirmed: true }),
     "0.25 testnet ZEC is in the card kept with your X account. The sender can't take it back anymore.");
   assert.match(sentText({ kind: 'keep', zec: '0.25' }), /moving into the card kept with your X account\. Keep the old link/);

@@ -384,7 +384,9 @@ test("X's in-app viewer (iPhone UA) shows the viewer hint with Copy this page's 
   const claim = await ctx.newPage();
   await claim.goto(card.sealed);
   await expect(claim.locator('#inapp')).toBeVisible();
-  await expect(claim.locator('#inapp')).toContainText("In X's viewer, X may ask you to log in again.");
+  await expect(claim.locator('#inapp')).toContainText("In X's viewer, X may ask you to log in again. If a step stalls here, open the link in Safari.");
+  await expect(claim.locator('#card-ticket #inapp')).toBeVisible(); // in the ticket's lower half, not a box above it
+  await expect(claim.locator('#signin-note')).toBeHidden(); // the viewer note takes the sign-in note's place
   await expect(claim.locator('#open-safari')).toBeHidden();
   await expect(claim.locator('#signin-inapp')).toContainText("X's viewer doesn't share the X app's login");
   await claim.locator('#copy-page').click();
@@ -1631,6 +1633,7 @@ test('Send by message (default): card made in the browser, plain gift.zodl.com l
   const link = await page.locator('#bearer-link').inputValue();
   expect(link).toMatch(/^https:\/\/gift\.zodl\.com\/#v=1&key=zgifttest1[02-9ac-hj-np-z]+&height=\d+&amount=0\.05$/);
   await toStep(page, 3);
+  await page.locator('#bearer-result .step-3 details.fold > summary').click(); // testnet: the Zodl form is in Details
   await page.locator('#copy-link').click();
   expect(await clipboard(page)).toBe(link);
   const scure = giftSecret(link, 't'); // 32 bytes, HRP zgifttest, decoded independently of packages/card
@@ -2032,7 +2035,7 @@ test('Pass it on: no money moves until the new link is copied, shared or ticked;
   await expect(page.locator('#pass-start')).toHaveText('Move the money into the new card');
   await expect(page.locator('#pass-start')).toBeDisabled();
   await expect(page.locator('#new-saved')).not.toBeChecked();
-  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.5 testnet ZEC. Will move 0.4999 testnet ZEC (after the 0.0001 testnet ZEC network fee) once the new card's link is saved.");
+  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.5 testnet ZEC. Will move 0.4999 (after the 0.0001 network fee) once the new card's link is saved.");
   await page.waitForTimeout(300);
   expect(ops.map((o) => o.op)).not.toContain('sweep');
   await expect(page.locator('#tx')).toBeHidden();
@@ -2052,7 +2055,8 @@ test('Pass it on: no money moves until the new link is copied, shared or ticked;
   await expect(again.locator('#pass-start')).toBeEnabled();
   await again.locator('#new-saved').uncheck();
   await expect(again.locator('#pass-start')).toBeDisabled();
-  // Copy saves it.
+  // Copy saves it (on testnet the Zodl form's Copy is in Details).
+  await again.locator('#opened-fold > summary').click();
   await again.locator('#copy-new').click();
   expect(await clipboard(again)).toBe(NEW.link);
   await expect(again.locator('#new-saved')).toBeChecked();
@@ -3014,6 +3018,8 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await list.goto('/k');
   await expect(list.locator('#list li')).toHaveCount(1);
   await expect(list.locator('#list li')).toHaveAttribute('data-link', keepLink.split('#')[1]);
+  // This browser kept it, so the row leads with the amount and the date goes under it (design Z2 recheck).
+  await expect(list.locator('#list li p')).toHaveText(/^0\.05 testnet ZEC\s*Kept \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}$/, { useInnerText: true });
   await list.locator('#signout-btn').click();
   await expect(list.locator('#signin-btn')).toBeVisible();
   await expect(list.locator('#list')).toBeHidden();
@@ -3037,7 +3043,7 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await k.locator('#mock-go').click();
   await expect(k.locator('#session-name')).toHaveText('X account #1234');
   await expect(k.locator('#list li')).toHaveCount(1);
-  await expect(k.locator('#list li p')).toHaveText(/^Kept \d{1,2} [A-Z][a-z]{2} \d{4}$/);
+  await expect(k.locator('#list li p')).toHaveText(/^Kept \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}$/);
   await expect(k.locator('#list li')).toHaveAttribute('data-link', keepLink.split('#')[1]);
   await k.locator('#list li button').click();
   await expect(k).toHaveURL(keepLink);
@@ -3355,7 +3361,7 @@ test("keep (D4) in X's in-app viewer: the banner names Keep only where Keep is o
   await plain.goto(`/c#${bearerFragment('t', 58)}`);
   await expect(plain.locator('#opened')).toHaveAttribute('data-ready', '1');
   await expect(plain.locator('#inapp')).toBeVisible();
-  await expect(plain.locator('#inapp')).toHaveText(/^You can claim right here\. This page's link is the money: paste it only in your own browser\./, { useInnerText: true });
+  await expect(plain.locator('#inapp')).toHaveText(/^You can claim it here in X's viewer\. This page's link is the money: if you open it in Safari, paste it there and nowhere else\./, { useInnerText: true });
   await expect(plain.locator('#inapp')).not.toContainText('Keep it with my X account', { useInnerText: true });
   await expect(plain.locator('#keep-start')).toBeHidden();
   expect(await plain.locator('#inapp-keep').evaluate((el) => el.hidden)).toBe(true);
