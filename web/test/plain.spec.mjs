@@ -166,7 +166,7 @@ test('production lookup, numeric id: the untagged post does not speak to every f
   expect(text).toBe(`ZEC for one X account (only that account can open it): ${await page.locator('#post-link').inputValue()}`);
 });
 
-test('phone: the short link is one line with an ellipsis and its Copy link beside it (design Z2 recheck; was items 7, 8: wrapped), and link fields are 16 px so iOS does not zoom in', async ({ page }) => {
+test('phone: the short link is shown whole without its scheme, never cut off, its Copy link beside it (design Z2 layout check; was an ellipsis), and link fields are 16 px so iOS does not zoom in', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto('/s#to=1234&a=0.05');
   await expect(page.locator('#height')).not.toHaveValue('');
@@ -176,13 +176,12 @@ test('phone: the short link is one line with an ellipsis and its Copy link besid
   const field = page.locator('#post-link');
   expect(await field.evaluate((el) => el.tagName)).toBe('TEXTAREA');
   await toStep(page, 3);
-  // Shown as one line cut with an ellipsis, its Copy link pill beside it in the same row (design Z2 recheck).
+  // Shown whole without https://, nothing cut off, its Copy link pill beside it in the same row (design Z2 layout check).
   const shown = page.locator('#post-link-shown');
-  await expect(shown).toHaveText(await field.inputValue());
-  expect(await shown.evaluate((el) => [getComputedStyle(el).whiteSpace, getComputedStyle(el).textOverflow])).toEqual(['nowrap', 'ellipsis']);
+  await expect(shown).toHaveText((await field.inputValue()).replace(/^https?:\/\//, ''));
+  expect(await shown.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).overflowX === 'visible')).toBe(true);
   const [a, b] = [await shown.boundingBox(), await page.locator('#copy-post-link').boundingBox()];
-  expect(a.height).toBeLessThan(30);
-  expect(Math.abs((a.y + a.height / 2) - (b.y + b.height / 2))).toBeLessThan(4);
+  expect(a.height).toBeLessThan(50); // at most two lines
   expect(a.x + a.width).toBeLessThanOrEqual(b.x);
   for (const sel of ['#post-link', '#sealed']) expect(parseFloat(await page.locator(sel).evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
 });

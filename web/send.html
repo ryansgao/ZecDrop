@@ -24,8 +24,7 @@
     <h1 tabindex="-1">Send ZEC</h1>
     <p class="sub" id="mode-sub"><span class="s-b">Whoever has the link can claim it. Send it in a private message.</span><span class="s-x">Only the X account you pick can open it.</span></p>
     <div class="ticket">
-      <fieldset class="modes">
-        <legend>How will you send it?</legend>
+      <fieldset class="modes" aria-label="How will you send it?">
         <label class="mode"><input type="radio" name="mode" id="mode-x" value="x"><span>To an X account</span></label>
         <label class="mode"><input type="radio" name="mode" id="mode-bearer" value="bearer"><span>As a link</span></label>
       </fieldset>
@@ -188,7 +187,7 @@
       <p class="sub" id="post-untagged" hidden></p>
       <div class="ticket">
         <textarea id="post-link" class="key-holder" readonly rows="2" spellcheck="false" tabindex="-1" aria-hidden="true"></textarea>
-        <div class="row" id="post-link-row"><span class="v mono one-line" id="post-link-shown"></span><button id="copy-post-link" class="pill" type="button">Copy link</button></div>
+        <div class="row" id="post-link-row"><span class="v mono" id="post-link-shown"></span><button id="copy-post-link" class="pill" type="button">Copy link</button></div>
         <div class="ticket-split"></div>
         <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b><span class="wl" data-s="">Looking for your payment.</span><span class="wl" data-s="waiting">They can claim it once your payment arrives.</span><span class="wl" data-s="seen">Arrived. It can be claimed after a few more blocks.</span><span class="wl" data-s="funded">It can be claimed now.</span><span class="wl" data-s="short">Not all of it arrived. Step 2 says what is missing.</span><span class="wl" data-s="claimed">The money has left this card.</span><span class="wl" data-s="off">This page can't watch this network.</span><span class="wl" data-s="stopped">Can't reach the Zcash network. Retrying.</span></div></div>
       </div>
