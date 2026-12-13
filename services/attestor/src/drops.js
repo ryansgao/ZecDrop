@@ -186,7 +186,7 @@ ${STYLESHEET}
 </head>
 ${dropBody(`<h1>Opening your card…</h1>
 <p class="sub">${esc(title)}.</p>
-<div class="links"><a href="${esc(target)}">Open the card</a></div>`)}
+<div class="actions"><a class="button primary" href="${esc(target)}">Open the card</a></div>`)}
 </html>
 `;
 }
@@ -203,7 +203,7 @@ ${STYLESHEET}
 </head>
 ${dropBody(`<h1>This link has expired</h1>
 <p class="sub">Or it was mistyped. Ask the sender for the longer link.</p>
-<div class="links"><a href="/">Go to ZecDrop</a></div>`)}
+<div class="actions"><a class="button secondary" href="/">Go to ZecDrop</a></div>`)}
 </html>
 `;
 }

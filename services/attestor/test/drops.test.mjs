@@ -117,7 +117,7 @@ test('POST /drops stores the public fields under the content id; the same link a
   for (const k of ['og:title', 'og:description']) assert.doesNotMatch(meta(html, k), /0\.05/, k);
   assert.equal(meta(html, 'og:url'), `${PAGE}/d/${id}`);
   assert.ok(html.includes(`<meta http-equiv="refresh" content="0; url=/c#${l.replace(/&/g, '&amp;')}">`));
-  assert.ok(html.includes(`<a href="/c#${l.replace(/&/g, '&amp;')}">Open the card</a>`));
+  assert.ok(html.includes(`<a class="button primary" href="/c#${l.replace(/&/g, '&amp;')}">Open the card</a>`));
 
   const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);
   assert.equal(missing.status, 404);
@@ -199,7 +199,7 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
     '',
   ].join('\n'));
   assert.ok(html.includes(`<h1>Opening your card…</h1>`));
-  assert.ok(html.includes(`<div class="links"><a href="${target}">Open the card</a></div>`));
+  assert.ok(html.includes(`<div class="actions"><a class="button primary" href="${target}">Open the card</a></div>`));
 
   const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);
   assert.equal(missing.status, 404);
