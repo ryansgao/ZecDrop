@@ -1,5 +1,4 @@
-// The repo is public; the maintainers' working notes live in an untracked notes/ folder. No tracked file may point
-// into it (a path there is a dead link for every reader and says what the private folder holds).
+// No tracked file links to a path under notes/, which is not part of this repository (such a link is dead for every reader).
 //   node --test tests/repo/*.test.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
