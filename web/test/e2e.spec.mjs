@@ -728,6 +728,41 @@ test('send link handle hint with the production lookup (no dev resolver): the ha
   expect(problems).toEqual([]);
 });
 
+test('send link handle hint: a slow lookup of the link\'s handle that answers after the sender started typing is dropped, never shown under To', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devResolver: false, lookup: true } });
+  });
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const asked = [];
+  await page.route('**/api/attestor/lookup*', async (route) => {
+    const h = new URL(route.request().url()).searchParams.get('handle');
+    asked.push(h);
+    if (h === 'Alice') await held; // the link's handle answers late
+    return route.fulfill({ status: 200, json: h === 'Alice' ? { id: '1234', handle: 'alice', created_at: '2015-01-01T00:00:00Z', followers: 10 } : { id: '5678', handle: 'bob', created_at: '2016-01-01T00:00:00Z', followers: 20 } });
+  });
+  await page.goto('/s#h=Alice&a=0.5');
+  await expect.poll(() => asked).toEqual(['Alice']);
+  await page.locator('#to').fill('@bob'); // the focus stays in the field: no change event, no new lookup yet
+  const late = page.waitForResponse((r) => r.url().includes('handle=Alice'));
+  release();
+  await late;
+  await page.waitForTimeout(300); // time for the late answer to be drawn, were it kept
+  const line = await page.locator('#to-info').evaluate((el) => (el.hidden ? '' : el.textContent));
+  expect(line).not.toContain('alice');
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  // Leaving the field looks up what the sender typed: their own choice, no tick.
+  await page.locator('#to').blur();
+  await expect(page.locator('#to-info')).toContainText('✓ @bob');
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post to @bob');
+  expect(problems).toEqual([]);
+});
+
 test('the recipient label offers "or @handle" only when a handle can be looked up', async ({ page }) => {
   for (const [cfg, shown, id] of [[{ devResolver: false, lookup: true }, true, '9999'], [{ devResolver: false, lookup: false }, false, '8888']]) {
     await page.unroute('**/api/config');

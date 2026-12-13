@@ -396,6 +396,7 @@ function toConfirmRow() {
 }
 $('to').addEventListener('input', () => {
   $('to-confirm').checked = false; // a tick belongs to the value it was given for
+  ++lookupSeq; // a lookup still out answers for the old value: dropped (a slow one for the link's h= drew its account here)
   state.recipient = null;
   show('to-confirm-row', false);
 });
