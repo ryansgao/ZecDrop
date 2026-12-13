@@ -18,6 +18,7 @@ import {
 import { NEAR_SEAL } from '../js/near-constants.js';
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from '../js/util.js';
 import { insecurePageText, recipientNeedsConfirm, siteFailCode, STORAGE_BLOCKED_TEXT, xProfileLink } from '../js/util.js';
+import { FROM_CHECKED, FROM_UNCHECKED, amountBeforeOpenLine, unitOf, watchTitleText } from '../js/util.js'; // design-z2
 import { BAD_LINK_TEXT, engineErrorDetail, replaceCardQuestion, SENDER_CHECK_FAILED_TEXT, staleCardText } from '../js/util.js'; // H1 fixes
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
@@ -58,10 +59,10 @@ test("X's in-app viewer detected by user agent", () => {
 test('reply text, compose intent and Safari link', () => {
   const link = 'https://zec.to/c#v=1&n=t&h=1&r=AAAA';
   const t = replyText('alice', link);
-  assert.equal(t, `@alice I sent you some ZEC (private Zcash). Only your X account can claim it: ${link}`);
+  assert.equal(t, `@alice I sent you ZEC. Only your X account can open it: ${link}`);
   assert.ok(!replyText(null, link).includes('@'));
   // H1 fix 4: a post that tags nobody is read by every follower, so it does not say "you".
-  assert.equal(replyText(null, link), `A ZecDrop for one X account (only that account can open it): ${link}`);
+  assert.equal(replyText(null, link), `ZEC for one X account (only that account can open it): ${link}`);
   const u = new URL(composeIntent(t));
   assert.equal(u.origin + u.pathname, 'https://x.com/intent/tweet');
   assert.equal(u.searchParams.get('text'), t); // & and # in the sealed link survive encoding
@@ -141,9 +142,11 @@ test('account names are keyed to the id; new accounts are flagged', () => {
 });
 
 test("claim page labels the link's from= as unverified", () => {
-  assert.equal(fromClaimText('bob'), 'the link says it is from @bob');
-  assert.equal(fromClaimText('5678'), 'the link says it is from X account #5678');
-  assert.equal(fromClaimText(undefined), 'not given');
+  // The row shows who the link names; its second line (FROM_UNCHECKED) says the link says so, unchecked.
+  assert.equal(fromClaimText('bob'), '@bob');
+  assert.equal(fromClaimText('5678'), 'X account #5678');
+  assert.equal(fromClaimText(undefined), 'Not shown');
+  assert.match(FROM_UNCHECKED, /^the link says, not checked$/);
 });
 
 test('X sign-in returns: success, error, and plain card fragments told apart', () => {
@@ -278,7 +281,7 @@ test('claim page: a plain card fragment is a bearer link; sealed links and sign-
 
 test('claim engine progress: one line per stage, grouped into scan / prove / send steps', () => {
   assert.match(progressLine({ stage: 'scanning', height: 150, start: 136, tip: 160 }), /136–160: at 150/);
-  assert.match(progressLine({ stage: 'proving', spends: 1 }), /proof/);
+  assert.match(progressLine({ stage: 'proving', spends: 1 }), /private transaction/);
   assert.equal(progressLine({ stage: 'nope' }), '');
   assert.deepEqual(['connecting', 'scanning', 'scanned', 'proving', 'proved', 'broadcasting', 'broadcast', 'x'].map(progressStep),
     ['scan', 'scan', 'scan', 'prove', 'prove', 'send', 'send', null]);
@@ -479,9 +482,9 @@ test('a key that may still arrive: timeout and dropped connection are told apart
       assert.ok(!/_|\(|Failed to fetch|Load failed/.test(t), t);
     }
   }
-  assert.match(keyWaitText('dropped', true), /^The connection to this site dropped or could not be made\./);
-  assert.match(keyWaitText('timeout', true), /^The key network is taking longer than usual to answer\./);
-  assert.match(KEY_STILL_WAITING, /^Still waiting for the key network\. It can take a minute or more; keep this page open\./);
+  assert.match(keyWaitText('dropped', true), /^The connection dropped\./);
+  assert.match(keyWaitText('timeout', true), /^The key network is slow\./);
+  assert.match(KEY_STILL_WAITING, /^Still unlocking\. It can take a minute\. Keep this page open\./);
 });
 
 test('dev server: /api/near/* goes to the relayer, its mock gate + MPK reach /api/config, /js/dev-flag.js says true', async () => {
@@ -586,30 +589,34 @@ test('tipBirthday: a light-wallet server tip is taken only if the clock allows i
 });
 
 test('amount rows: the link\'s amount is never shown as fact; the chain balance is (FORMAT-v2 section 2)', () => {
-  assert.equal(amountBeforeOpenText('0.05'), 'the link says 0.05 ZEC; the real amount shows once the card opens');
-  assert.equal(amountBeforeOpenText(undefined), 'shows once the card opens');
-  // on-chain: balance is the amount; less than stated or empty warns; unconfirmed part is said
+  // Before opening: the row shows the link's amount, and its second line always says it is only what the link says.
+  assert.equal(amountBeforeOpenText('0.05'), '0.05 testnet ZEC');
+  assert.equal(amountBeforeOpenText('0.05', 'm'), '0.05 ZEC');
+  assert.equal(amountBeforeOpenLine('0.05'), 'the link says · checked when it opens');
+  assert.equal(amountBeforeOpenText(undefined), 'Shown when it opens');
+  assert.equal(amountBeforeOpenLine(undefined), '');
+  // on-chain: balance is the amount (the display shows it); less than stated warns; unconfirmed part is said
   assert.deepEqual(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 5_010_000 }),
-    { text: '0.0501 ZEC on the Zcash network', warn: '' });
-  assert.deepEqual(amountOnChainText({ stated: '10000000', balanceZats: 5_010_000, spendableZats: 5_010_000 }),
-    { text: '0.0501 ZEC on the Zcash network', warn: 'The link says 10000000 ZEC, but the card holds only 0.0501 ZEC.' });
+    { text: 'On the Zcash network. Ready to move.', warn: '' });
+  assert.deepEqual(amountOnChainText({ stated: '10000000', balanceZats: 5_010_000, spendableZats: 5_010_000, network: 'm' }),
+    { text: 'On the Zcash network. Ready to move.', warn: 'The link said 10000000 ZEC; the card holds 0.0501 ZEC.' });
   // none of it confirmed: says so (not "some of it"), with the wait from the scan
   assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 0, blocksToWait: 7 }).text,
-    '0.0501 ZEC on the Zcash network, not confirmed yet: it can be moved in about 7 blocks (3 min)');
+    'Not confirmed yet. Ready in about 7 blocks (3 min).');
   // no wait known (the server's tip lags): no "about 0 blocks"
   assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 5_010_000, spendableZats: 0, blocksToWait: 0 }).text,
-    '0.0501 ZEC on the Zcash network, not confirmed yet: it can be moved in a few minutes');
+    'Not confirmed yet. Ready in a few minutes.');
   // part of it confirmed: what is ready now, and when all of it is
-  assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 10_010_000, spendableZats: 5_010_000, blocksToWait: 1 }).text,
-    '0.1001 ZEC on the Zcash network: 0.0501 ZEC confirmed now, all of it in about 1 block (1 min)');
+  assert.equal(amountOnChainText({ stated: '0.05', balanceZats: 10_010_000, spendableZats: 5_010_000, blocksToWait: 1, network: 'm' }).text,
+    '0.0501 ZEC ready now, all of it in about 1 block (1 min).');
   // empty cards are covered by the "empty card" test below
   // no chain access: say what it rests on
   // never fact, even on a v=2 link: anyone can seal a fresh link with any amount
   assert.equal(amountUncheckedText({ stated: '0.05', version: 2 }),
-    'the link says 0.05 ZEC (the link was not edited after it was made); your wallet shows the real amount');
-  assert.equal(amountUncheckedText({ stated: '0.05', version: 1 }), 'the link says 0.05 ZEC (an older link: not checked); your wallet shows the real amount');
-  assert.equal(amountUncheckedText({ stated: '0.05', version: 'bearer' }), 'the link says 0.05 ZEC; your wallet shows the real amount');
-  assert.equal(amountUncheckedText({ version: 2 }), 'your wallet shows it after you redeem');
+    'The link says (not edited since it was made). Your wallet shows the real amount.');
+  assert.equal(amountUncheckedText({ stated: '0.05', version: 1 }), 'The link says (an older link: not checked). Your wallet shows the real amount.');
+  assert.equal(amountUncheckedText({ stated: '0.05', version: 'bearer' }), 'The link says. Your wallet shows the real amount.');
+  assert.equal(amountUncheckedText({ version: 2 }), 'Your wallet shows it after you claim.');
 });
 
 const NOW = Date.parse('2026-12-11T12:00:00Z');
@@ -620,28 +627,28 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   const claimedArgs = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 5_010_000, lastSpentHeight: 988, tip: 1000, tipTime: FRESH };
   const claimed = cardChainState(claimedArgs, NOW);
   assert.equal(claimed.state, 'claimed');
-  assert.equal(claimed.text, 'already claimed: nothing is left on this card');
-  assert.match(claimed.warn, /^The link says 0\.05 ZEC, but this card was already claimed about 5 minutes ago: the money was moved out of it\./);
-  assert.match(claimed.warn, /If you claimed it yourself .* the money is in your wallet, or in the new card link you were shown then\./);
+  assert.equal(claimed.text, 'The money has left this card about 5 minutes ago.');
+  assert.match(claimed.warn, /^Claimed it yourself\? It's in your wallet, or the new card link you were shown\./);
   assert.doesNotMatch(claimed.warn, /kept/);
   // A sealed card opened by its recipient could have been kept with their X account (D4): the warning names that place.
   const keptClaimed = cardChainState({ ...claimedArgs, keepable: true }, NOW);
-  assert.match(keptClaimed.warn, /the money is in your wallet, or in the new card link you were shown then, or under Your kept cards if you kept it with your X account\. If not,/);
-  assert.match(claimed.warn, /the sender may have taken it back, or someone else had the link: ask the sender\.$/);
-  assert.match(cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 1, lastSpentHeight: 1, tip: 10000, tipTime: FRESH }, NOW).warn, /^This card was already claimed about 3 days ago/);
+  assert.match(keptClaimed.warn, /It's in your wallet, or the new card link you were shown, or Your kept cards\. If not,/);
+  assert.match(claimed.warn, /If not, ask the sender\.$/);
+  assert.match(cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 1, lastSpentHeight: 1, tip: 10000, tipTime: FRESH }, NOW).text, /^The money has left this card about 3 days ago\.$/);
   // Nothing ever arrived: not "already claimed"; when it can show up, and to keep the page open.
-  const unfunded = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: FRESH, minConfirmations: 10 }, NOW);
+  const unfunded = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: FRESH, minConfirmations: 10, network: 'm' }, NOW);
   assert.equal(unfunded.state, 'unfunded');
-  assert.equal(unfunded.text, 'nothing on the Zcash network yet');
-  assert.match(unfunded.warn, /^The link says 0\.05 ZEC, but nothing has arrived on this card yet\. If it was just sent, the money shows up within a block or two \(about a minute\) and can be moved about 5 minutes after that: keep this page open and tap Check again then\./);
-  assert.doesNotMatch(unfunded.warn, /already claimed/);
+  assert.equal(unfunded.text, 'Not there yet');
+  assert.equal(unfunded.warn, "The link says 0.05 ZEC, but nothing has arrived yet. A payment shows up about a minute after it's sent, and can be moved about 5 minutes later. Tap Check again then.");
+  assert.doesNotMatch(unfunded.warn, /already claimed|has left/);
   // A server whose newest block is old, or that is below the card's birthday, cannot see the money: not "empty".
   const stale = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 40 * 60 }, NOW);
   assert.equal(stale.state, 'behind');
-  assert.equal(stale.warn, "The Zcash network server this page uses is behind (its newest block is about 40 minutes old), so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl, or tap Check again in a few minutes: it reads the network again.");
+  assert.equal(stale.text, 'Our Zcash server is behind (its newest block is 40 minutes old). Nothing has moved.');
+  assert.equal(stale.warn, 'Use Copy link for Zodl, or tap Check again in a few minutes.');
   const ahead = cardChainState({ balanceZats: 0, spendableZats: 0, tip: 100, birthday: 120, tipTime: null }, NOW);
   assert.equal(ahead.state, 'behind');
-  assert.match(ahead.warn, /^The Zcash network server this page uses is behind, so it cannot see/);
+  assert.equal(ahead.text, 'Our Zcash server is behind. Nothing has moved.');
   assert.deepEqual(serverBehind({ birthday: 990, tip: 1000, tipTime: FRESH }, NOW), null);
   assert.deepEqual(serverBehind({ birthday: 990, tip: 1000 }, NOW), null); // unknown: not behind
   // A claimed card is claimed even on a slow server (the spend is in a block it has).
@@ -650,12 +657,12 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   for (const network of ['testnet', 'regtest']) {
     const orchardLeft = cardChainState({ ...claimedArgs, network, unsupportedOrchardZats: 5_010_000 }, NOW);
     assert.equal(orchardLeft.state, 'claimed', network);
-    assert.equal(orchardLeft.text, 'already claimed: only 0.0501 ZEC in the old Orchard pool is left on this card', network);
-    assert.match(orchardLeft.warn, /^The link says 0\.05 ZEC, but this card was already claimed about 5 minutes ago: the money was moved out of it, except 0\.0501 ZEC in the old Orchard pool, which stays on the card: this page cannot move it, and no wallet opens testnet cards yet\. If you claimed it yourself/, network);
-    assert.equal(sweepRefusalText({ ...claimedArgs, network, unsupportedOrchardZats: 5_010_000 }, NOW), orchardLeft.warn, network);
+    assert.equal(orchardLeft.text, 'The money has left this card about 5 minutes ago, except 0.0501 testnet ZEC in the old Orchard pool.', network);
+    assert.match(orchardLeft.warn, /^The 0\.0501 testnet ZEC in the old Orchard pool stays on the card: this page can't move it, and no wallet opens testnet cards yet\. Claimed it yourself\?/, network);
+    assert.equal(sweepRefusalText({ ...claimedArgs, network, unsupportedOrchardZats: 5_010_000 }, NOW), `This card was already claimed. ${orchardLeft.warn}`, network);
   }
   const orchardLeftMain = cardChainState({ ...claimedArgs, network: 'mainnet', unsupportedOrchardZats: 5_010_000 }, NOW);
-  assert.match(orchardLeftMain.warn, /the money was moved out of it, except 0\.0501 ZEC in the old Orchard pool, which stays on the card: this page cannot move it, but Zodl can\. If you claimed/);
+  assert.match(orchardLeftMain.warn, /^The 0\.0501 ZEC in the old Orchard pool stays on the card: this page can't move it, but Zodl can\. Claimed it yourself\?/);
   // amountOnChainText is the same text
   assert.deepEqual(amountOnChainText({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 5_010_000, lastSpentHeight: 988, tip: 1000 }, NOW),
     { text: claimed.text, warn: claimed.warn });
@@ -665,18 +672,18 @@ test('sweep refusals: empty, nothing confirmed, part confirmed (no partial sweep
   const base = { tip: 1000, birthday: 900, tipTime: FRESH, feeZats: 10_000 };
   assert.equal(sweepRefusalText({ ...base, balanceZats: 5_010_000, spendableZats: 5_010_000, blocksToWait: 0 }, NOW), null);
   assert.equal(sweepRefusalText({ ...base, balanceZats: 5_010_000, spendableZats: 0, blocksToWait: 7 }, NOW),
-    'The money on this card is not confirmed yet, so nothing moved. Try again in about 7 blocks (3 min).');
+    'Not confirmed yet, so nothing moved. Try again in about 7 blocks (3 min).');
   // A card with a confirmed note and a newer one (e.g. a top-up) is not swept at all: the page would call it empty.
   assert.equal(sweepRefusalText({ ...base, balanceZats: 10_010_000, spendableZats: 5_010_000, blocksToWait: 4 }, NOW),
-    '0.05 ZEC of the 0.1001 ZEC on this card is not confirmed yet, so nothing moved. Try again in about 4 blocks (2 min) to move all of it in one go.');
+    "0.05 of 0.1001 testnet ZEC isn't confirmed yet, so nothing moved. Try again in about 4 blocks (2 min).");
   assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 9, lastSpentHeight: 999 }, NOW), /^This card was already claimed/);
-  assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 0 }, NOW), /^Nothing has arrived on this card yet/);
+  assert.match(sweepRefusalText({ ...base, balanceZats: 0, spendableZats: 0, spentZats: 0 }, NOW), /^Nothing has arrived yet/);
   // Paid straight to the card address, less than the claim's network fee (the engine's sweep is 0): refused in words
   // before the engine is asked to build it.
   assert.equal(sweepRefusalText({ ...base, balanceZats: 1_500, spendableZats: 1_500, feeZats: 0, sweepZats: 0 }, NOW),
-    'This card holds 0.000015 ZEC, too little to pay the network fee of a claim, so nothing can be moved from it. Nothing moved.');
+    "This card holds too little to pay a claim's fee. Nothing moved.");
   assert.equal(sweepRefusalText({ ...base, balanceZats: 1_500, spendableZats: 1_500, feeZats: 0, sweepZats: 0 }, NOW, { sealed: true }),
-    'This card holds 0.000015 ZEC, too little to pay the network fee of a claim, so nothing can be moved from it. Nothing moved.');
+    "This card holds too little to pay a claim's fee. Nothing moved.");
   assert.equal(sweepRefusalText({ ...base, balanceZats: 5_010_000, spendableZats: 5_010_000, sweepZats: 5_008_000 }, NOW), null);
   assert.equal(blocksWaitText(1), 'about 1 block (1 min)');
   assert.equal(blocksWaitText(10), 'about 10 blocks (5 min)');
@@ -710,7 +717,7 @@ test('engine errors in words: no raw gRPC text, "nothing moved" only when true, 
     assert.doesNotMatch(engineErrorText(m, { amountRow: true }), /Send to my|Pass it on/, m);
   }
   for (const w of [stateWarn('behind'), stateWarn('unfunded')]) {
-    assert.match(w, /tap Check again/);
+    assert.match(w, /[Tt]ap Check again/);
     assert.doesNotMatch(w, /Send to my|Pass it on/);
   }
   // The Amount row and its warning sit above the Copy link for Zodl button (claim.html), the claim-here lines below it.
@@ -838,9 +845,9 @@ test('failed claim: what the page says depends on whether a sweep of its own may
 
 test('sealed cards: a refusal that means waiting says to wait on this page (each reopen costs one of the card\'s opens)', () => {
   const pending = { balanceZats: 5_000_000, spendableZats: 0, blocksToWait: 3, tip: 100, birthday: 90 };
-  assert.equal(sweepRefusalText(pending, Date.now()), 'The money on this card is not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min).');
-  assert.equal(sweepRefusalText(pending, Date.now(), { sealed: true }), `The money on this card is not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min). ${SEALED_STAY}`);
-  assert.match(SEALED_STAY, /^Try again from this page: reloading or reopening the link opens the card again, and a card can be opened only a few times an hour\.$/);
+  assert.equal(sweepRefusalText(pending, Date.now()), 'Not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min).');
+  assert.equal(sweepRefusalText(pending, Date.now(), { sealed: true }), `Not confirmed yet, so nothing moved. Try again in about 3 blocks (2 min). ${SEALED_STAY}`);
+  assert.match(SEALED_STAY, /^Try again from this page; reopening the link uses one of its few opens an hour\.$/);
   const unfunded = { balanceZats: 0, spendableZats: 0, tip: 100, birthday: 90, tipTime: Math.floor(Date.now() / 1000) };
   assert.ok(sweepRefusalText(unfunded, Date.now(), { sealed: true }).endsWith(SEALED_STAY));
   // Already claimed is not a wait: no tail.
@@ -849,21 +856,28 @@ test('sealed cards: a refusal that means waiting says to wait on this page (each
 });
 
 test('sent, confirmations, dropped and expired lines: "now empty" only once it is in a block (F3/F4/F7)', () => {
-  assert.equal(sentText({ kind: 'send', zec: '0.05' }), 'Sent to the network: 0.05 ZEC on its way to your address. Keep this link until the first confirmation below.');
-  assert.equal(sentText({ kind: 'pass', zec: '0.05' }), 'Sent to the network: 0.05 ZEC on its way into the new card. Keep the old link until the first confirmation below.');
-  assert.equal(sentText({ kind: 'send', zec: '0.05', confirmed: true }), 'Sent 0.05 ZEC to your address. This card is now empty.');
-  assert.equal(sentText({ kind: 'pass', zec: '0.05', confirmed: true }), 'Moved 0.05 ZEC into the new card. The old link is now empty.');
+  assert.equal(sentText({ kind: 'send', zec: '0.05' }), '0.05 testnet ZEC is on its way to your address. Keep this link until the first block.');
+  assert.equal(sentText({ kind: 'pass', zec: '0.05' }), '0.05 testnet ZEC is moving into the new card. Keep the old link until the first block.');
+  assert.equal(sentText({ kind: 'send', zec: '0.05', confirmed: true, network: 'm' }), '0.05 ZEC is in your wallet. This card is now empty.');
+  assert.equal(sentText({ kind: 'pass', zec: '0.05', confirmed: true }), '0.05 testnet ZEC is in the new card. The old link is empty.');
   for (const kind of ['send', 'pass']) {
     assert.doesNotMatch(sentText({ kind, zec: '1' }), /empty/);
     assert.doesNotMatch(sentText({ kind, zec: '1', maybe: true }), /empty/);
   }
-  assert.equal(watchLineText({ kind: 'send' }), 'Waiting for the first block (about 25 seconds)…');
-  assert.equal(watchLineText({ kind: 'send', failures: 2 }), 'Waiting for the first block (about 25 seconds)…');
-  assert.match(watchLineText({ kind: 'send', failures: 3 }), /^Can't reach the Zcash network server to check on it just now; still trying\. If it went out, it shows in your wallet within about 20 minutes\./);
+  // The waiting row: a title (watchTitleText) and a line under it (watchLineText).
+  assert.equal(watchTitleText({ kind: 'send' }), 'Waiting for the first block');
+  assert.equal(watchLineText({ kind: 'send' }), 'About 25 seconds.');
+  assert.equal(watchTitleText({ kind: 'send', failures: 2 }), 'Waiting for the first block');
+  assert.equal(watchLineText({ kind: 'send', failures: 2 }), 'About 25 seconds.');
+  assert.equal(watchTitleText({ kind: 'send', failures: 3 }), 'Checking');
+  assert.match(watchLineText({ kind: 'send', failures: 3 }), /^Can't reach the Zcash server; still trying\. If it went out it shows in your wallet within 20 minutes\./);
   assert.match(watchLineText({ kind: 'pass', failures: 3 }), /shows on the new card within/);
-  assert.equal(watchLineText({ kind: 'pass', confirmations: 3, height: 200 }), '3 of 10 confirmations (mined in block 200). The new card can be claimed once all are in.');
-  assert.match(watchLineText({ kind: 'send', confirmations: 3, height: 200, failures: 4 }), /Can't reach the Zcash network server just now to count more; still trying\.$/);
-  assert.equal(watchLineText({ kind: 'pass', confirmations: 10, height: 200 }), '10 confirmations (mined in block 200). Done: the new card can be claimed now.');
+  assert.equal(watchTitleText({ kind: 'pass', confirmations: 3 }), '3 of 10 confirmations');
+  assert.equal(watchLineText({ kind: 'pass', confirmations: 3, height: 200 }), 'In block 200.');
+  assert.match(watchLineText({ kind: 'send', confirmations: 3, height: 200, failures: 4 }), /Can't reach the Zcash server to count more; still trying\.$/);
+  assert.equal(watchTitleText({ kind: 'pass', confirmations: 10 }), 'Done');
+  assert.equal(watchLineText({ kind: 'pass', confirmations: 10, height: 200 }), 'In block 200. Done. The new card can be claimed now.');
+  assert.equal(watchLineText({ kind: 'keep', confirmations: 10, height: 200 }), 'In block 200. Done. You can send it on now.');
   assert.match(sweepDroppedText({ pass: true }), /was confirmed first\. Your transaction was dropped, so nothing reached the new card: do not send its link\.$/);
   assert.match(sweepDroppedText(), /nothing reached your address\.$/);
   assert.equal(sweepExpiredText({ newCard: true }),
@@ -871,9 +885,9 @@ test('sent, confirmations, dropped and expired lines: "now empty" only once it i
 });
 
 test('race note: a recipient learns the sender can take it back; the sender learns the first claim wins (F6)', () => {
-  assert.match(raceNoteText({ role: 'recipient', hasSenderCopy: true }), /^The sender also holds a copy of this card and can take the money back until you claim it\./);
+  assert.equal(raceNoteText({ role: 'recipient', hasSenderCopy: true }), 'The sender can still take it back until you claim it.');
   assert.equal(raceNoteText({ role: 'recipient', hasSenderCopy: false }), '');
-  assert.match(raceNoteText({ role: 'sender', hasSenderCopy: true }), /whichever claim reaches a block first gets the money/);
+  assert.match(raceNoteText({ role: 'sender', hasSenderCopy: true }), /the first claim in a block gets the money/);
 });
 
 test('engine deadlines: a silent scan fails as a server error and the next call gets a fresh worker; progress keeps it alive (F3)', async () => {
@@ -1011,8 +1025,9 @@ test('sender proof: a signed link from /s verifies against the gate\'s attestor 
   const gate = { gate: NEAR_SEAL.t.gate, attestor_public_key: signer.pub };
   const who = senderFromGate(seal.parseSealedLink(link), gate, pinnedWith(signer.pub), seal.verifySenderProof);
   assert.deepEqual(who, { xId: '5678', handle: 'bob', iat: 1_796_976_000 });
-  assert.equal(fromCheckedText(who), '@bob — checked with X');
-  assert.match(senderCheckedNote(who, 2), /^Whoever made this link was signed in with X as @bob \(X account #5678\); X confirmed that handle on 11 Dec 2026\./);
+  assert.equal(fromCheckedText(who), '@bob ✓');
+  assert.equal(FROM_CHECKED, 'checked with X');
+  assert.match(senderCheckedNote(who, 2), /^@bob was signed in with X as account #5678 when making this link \(checked 11 Dec 2026\)\./);
   assert.equal(dayText(0), '1 Jan 1970');
   // no p at all: nothing to check
   const bare = seal.parseSealedLink(link.replace(/&p=.*$/, ''));
@@ -1109,23 +1124,23 @@ test('sender display: handles lowercased; the note says what an edit does for th
   const who = { xId: '5678', handle: 'EIonMusk', iat: 1_796_976_000 };
   // capital I passes for l in a sans-serif font; lowercase shows it as the different account it is
   assert.equal(shownHandle('EIonMusk'), 'eionmusk');
-  assert.equal(fromCheckedText(who), '@eionmusk — checked with X');
+  assert.equal(fromCheckedText(who), '@eionmusk ✓');
   const v2 = senderCheckedNote(who, 2);
   const v1 = senderCheckedNote(who, 1);
-  assert.match(v2, /as @eionmusk \(X account #5678\)/);
+  assert.match(v2, /^@eionmusk was signed in with X as account #5678/);
   assert.doesNotMatch(v2 + v1, /EIonMusk/);
-  assert.match(v2, /A link changed after it was made does not open, and its sender no longer shows as checked\./);
-  assert.doesNotMatch(v1, /does not open/);
-  assert.match(v1, /A link changed after it was made no longer shows its sender as checked\./);
+  assert.match(v2, /A link changed after it was made won't open\./);
+  assert.doesNotMatch(v1, /won't open/);
+  assert.match(v1, /An older link: if it was changed, its sender no longer shows as checked\./);
   for (const n of [v1, v2]) {
-    assert.match(n, /@eionmusk made it for one X account, and only that account can open it: a checked sender does not mean the card was meant for you/);
+    assert.match(n, /A checked sender doesn't mean the card was meant for you: only the account it was sent to can open it\./);
   }
   // With a reclaim copy (s=) a second account can open it too: "only that account" would be untrue (F9). Which account
   // is not bound by the proof (it covers the copy's bytes, not whose it is), so it is not named as the sender's (G2).
   const reclaim = senderCheckedNote(who, 2, true);
-  assert.doesNotMatch(reclaim, /only that account can open it/);
-  assert.doesNotMatch(reclaim, /@eionmusk too/);
-  assert.match(reclaim, /@eionmusk made it for one X account\. Only that account can open it, and also the X account the sender chose for a copy to take it back: a checked sender does not mean the card was meant for you/);
+  assert.doesNotMatch(reclaim, /only the account it was sent to can open it\./);
+  assert.doesNotMatch(reclaim, /@eionmusk too|@eionmusk's take-back/);
+  assert.match(reclaim, /A checked sender doesn't mean the card was meant for you: only the account it was sent to can open it, and the sender's take-back account\./);
 });
 
 test('send page: a failed X sign-in in plain words with a next step, never a raw code; the way on without signing in', () => {
@@ -1142,10 +1157,10 @@ test('send page: a failed X sign-in in plain words with a next step, never a raw
 
 test('send page, signed in: says what the sign-in can do on this browser', () => {
   assert.equal(senderScopeText({ x_id: '5678', handle: 'bob', expires: 1, sender_only: true }),
-    'This sign-in only marks the links you make here, cannot open any card, and ends within an hour.');
+    "This sign-in only adds your name to cards you make here, can't open any card, and ends within an hour.");
   const full = senderScopeText({ x_id: '5678', handle: 'bob', expires: 1_799_568_000 });
   // Not "from opening a card here": a send-page sign-in before the sender-session change also made a 30-day one (F9).
-  assert.match(full, /^This browser stays signed in to this X account until 10 Jan 2027, so it can also open cards sealed to this account, including the reclaim copies of the cards you make\. Sign out when you are done if others use this device\.$/);
+  assert.match(full, /^Your sign-in lasts until 10 Jan 2027 on this browser\. It also opens cards sent to this account, your take-back copies included: sign out when you are done if others use this device\.$/);
 });
 
 test('send page sign-in return: #signed_in=1 or #error=…, nothing else', () => {
@@ -1158,7 +1173,7 @@ test('send page sign-in return: #signed_in=1 or #error=…, nothing else', () =>
 test('short link id (A3): same bytes as the attestor (services/attestor test/drops.test.mjs vector); failure lines in words', async () => {
   assert.equal(await dropId('v=2&n=t&h=1&r=x'), 'aqV5YUiJ2MVSa1ec');
   assert.match(await dropId('v=2&n=t&h=3712345&r=' + 'A'.repeat(247)), /^[A-Za-z0-9_-]{16}$/);
-  assert.equal(shortLinkFailText('drop_daily_limit'), 'No short link this time (the site made its most short links for today). The long link above opens the same card; X shows it without a preview.');
+  assert.equal(shortLinkFailText('drop_daily_limit'), 'No short link this time (the site made its most short links for today). The long link in Details works the same; X shows it without a preview.');
   assert.match(shortLinkFailText('drop_rate_limited'), /many links in the last hour/);
   assert.match(shortLinkFailText('not_served'), /did not open on this site/);
   assert.match(shortLinkFailText('HTTP 502'), /\(the site answered with an error \(HTTP 502\); try again in a minute\)/);
@@ -1187,8 +1202,8 @@ test('post-first line (A3 review): with a short link the reclaim copy is promise
   assert.equal(postFirstText({ reclaim: false, short: false, keepDays: null }),
     'Post first, then fund. This card has no reclaim copy: if nobody claims it, only the take-back link (step 3) gets the money back.');
   assert.match(postFirstText({ reclaim: false, short: true, keepDays: 30 }), /back\. The short link is kept on this site for 30 days; copy the long link below to keep the card longer\.$/);
-  assert.equal(shortLinkNote(365), 'Short link: X shows a preview card with it. This site keeps it for 365 days; the long link below opens the same card without it.');
-  assert.match(shortLinkNote(null), /This site keeps it for a limited time;/);
+  assert.equal(shortLinkNote(365), 'This short link lasts 365 days. The long link never expires.');
+  assert.match(shortLinkNote(null), /^This short link lasts a limited time\./);
 });
 
 // ---- funding from the send page (BACKLOG E2) ----
@@ -1239,11 +1254,11 @@ test('funding states: waiting, server behind, seen in a block (n of 10), enough 
   assert.equal(st.state, 'waiting');
   assert.equal(st.done, false);
   assert.equal(st.requestZats, FUND_WANT);
-  assert.match(st.text, /^Waiting for the payment\. It shows here once it is in a block, about a minute after you send it \(a payment still waiting for a block cannot be seen yet\)/);
+  assert.equal(st.text, 'It shows up about a minute after your wallet sends it.');
 
   st = fundingState(scanOf({ tipTime: 1_765_000_000 - 40 * 60 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'behind');
-  assert.match(st.text, /behind \(its newest block is about 41 minutes old\), so it cannot see a payment yet/);
+  assert.equal(st.text, 'Our Zcash server is behind (its newest block is 41 minutes old). This page keeps checking.');
   assert.equal(st.requestZats, FUND_WANT);
   assert.equal(fundingState(scanOf({ birthday: 4_700_020 }), FUND_WANT, FUND_NOW).state, 'behind');
 
@@ -1252,21 +1267,21 @@ test('funding states: waiting, server behind, seen in a block (n of 10), enough 
   assert.equal(st.state, 'seen');
   assert.equal(st.requestZats, null);
   assert.equal(st.done, false);
-  assert.equal(st.text, 'Seen in a block: 0.0501 ZEC on the card, 1 of 10 confirmations: it can be claimed in about 9 blocks (4 min). This page keeps checking.');
-  assert.match(fundingState(scanOf({ balanceZats: 5_010_000, blocksToWait: 1 }), FUND_WANT, FUND_NOW).text, /9 of 10 confirmations: it can be claimed in about 1 block \(1 min\)/);
+  assert.equal(st.text, '0.0501 testnet ZEC arrived. Ready to claim in about 9 blocks (4 min).');
+  assert.match(fundingState(scanOf({ balanceZats: 5_010_000, blocksToWait: 1 }), FUND_WANT, FUND_NOW).text, /Ready to claim in about 1 block \(1 min\)/);
 
   st = fundingState(scanOf({ balanceZats: 5_010_000, spendableZats: 5_010_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'funded');
   assert.equal(st.done, true);
   assert.equal(st.requestZats, null);
-  assert.equal(st.text, 'Funded: 0.0501 ZEC on the card, with the 10 confirmations a claim needs. The recipient can claim it now.');
+  assert.equal(st.text, '0.0501 testnet ZEC is on the card. It can be claimed now.');
   assert.match(fundingState(scanOf({ balanceZats: 6_000_000, spendableZats: 6_000_000 }), FUND_WANT, FUND_NOW).text,
-    /^Funded: 0\.06 ZEC on the card \(more than the 0\.0501 ZEC asked\)/);
+    /^0\.06 testnet ZEC \(more than asked\) is on the card/);
 
   st = fundingState(scanOf({ spentZats: 5_010_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'claimed');
   assert.equal(st.done, true);
-  assert.match(st.text, /already moved out: it was claimed, or taken back/);
+  assert.equal(st.text, 'The money has left this card: claimed or taken back.');
 });
 
 test('funding: less than asked asks for the rest, and says what arrived; Orchard-pool money is named, not counted', () => {
@@ -1274,24 +1289,23 @@ test('funding: less than asked asks for the rest, and says what arrived; Orchard
   assert.equal(st.state, 'short');
   assert.equal(st.requestZats, 10_000n);
   assert.equal(st.done, false);
-  assert.equal(st.text, 'Less than asked: 0.05 ZEC arrived (3 of 10 confirmations: it can be claimed in about 7 blocks (3 min)), 0.0001 ZEC short ' +
-    'of the 0.0501 ZEC asked. Send the missing 0.0001 ZEC to the same address: the code and request above now ask for it. ' +
-    'The card holds the 0.05 ZEC you entered, but not all of the fee reserve that pays for the claim.');
+  assert.equal(st.text, '0.05 testnet ZEC arrived. Send the missing 0.0001 testnet ZEC to the same address; the code now asks for it. ' +
+    "The card already holds the 0.05 testnet ZEC you entered; the rest is the claim's fee reserve.");
   // Paid the face value only, confirmed: the engine's sweep (after its actual fee) is what the recipient would get.
   st = fundingState(scanOf({ balanceZats: 5_000_000, spendableZats: 5_000_000, sweepZats: 4_998_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'short');
   assert.equal(st.requestZats, 10_000n);
-  assert.match(st.text, / The card holds the 0\.05 ZEC you entered, but not all of the fee reserve that pays for the claim\. Claimed now, the recipient gets 0\.04998 ZEC\.$/);
+  assert.match(st.text, / The card already holds the 0\.05 testnet ZEC you entered; the rest is the claim's fee reserve\. Claimed now, the recipient gets 0\.04998 testnet ZEC\.$/);
   assert.doesNotMatch(st.text, /less than you entered/);
   // Face + 2,000 or more, short of the reserve: the recipient already gets at least the face value.
   st = fundingState(scanOf({ balanceZats: 5_002_000, spendableZats: 5_002_000, sweepZats: 5_000_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'short');
   assert.equal(st.requestZats, 8_000n);
-  assert.match(st.text, /The card holds the 0\.05 ZEC you entered, but not all of the fee reserve that pays for the claim\. Claimed now, the recipient gets 0\.05 ZEC\.$/);
+  assert.match(st.text, /The card already holds the 0\.05 testnet ZEC you entered; the rest is the claim's fee reserve\. Claimed now, the recipient gets 0\.05 testnet ZEC\.$/);
   st = fundingState(scanOf({ balanceZats: 1_000_000, spendableZats: 1_000_000, sweepZats: 998_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'short');
-  assert.match(st.text, /0\.01 ZEC arrived \(with the 10 confirmations a claim needs\), 0\.0401 ZEC short/);
-  assert.match(st.text, / Until then the card holds less than you entered\. Claimed now, the recipient gets 0\.00998 ZEC\.$/);
+  assert.match(st.text, /^0\.01 testnet ZEC arrived\. Send the missing 0\.0401 testnet ZEC/);
+  assert.match(st.text, / Until then the card holds less than you entered\. Claimed now, the recipient gets 0\.00998 testnet ZEC\.$/);
   // Not all confirmed yet: no recipient figure (the engine's sweep covers confirmed money only).
   assert.match(fundingState(scanOf({ balanceZats: 1_000_000, pendingZats: 1_000_000, blocksToWait: 3 }), FUND_WANT, FUND_NOW).text,
     / Until then the card holds less than you entered\.$/);
@@ -1300,42 +1314,39 @@ test('funding: less than asked asks for the rest, and says what arrived; Orchard
 
   st = fundingState(scanOf({ unsupportedOrchardZats: 5_010_000 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'waiting');
-  assert.equal(st.warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim page cannot move (and no wallet opens ' +
-    'testnet cards yet), and is not counted here. Pay from a wallet that sends to the Ironwood pool.');
+  assert.equal(st.warn, "0.0501 testnet ZEC came in the old Orchard pool and can't be claimed here. Pay from a wallet that sends to Ironwood.");
   assert.equal(fundingState(scanOf({ network: 'mainnet', unsupportedOrchardZats: 5_010_000 }), FUND_WANT, FUND_NOW).warn,
-    '0.0501 ZEC reached the card in the old Orchard pool, which the claim page cannot move (Zodl can), and is not counted here. ' +
-    'Pay from a wallet that sends to the Ironwood pool.');
+    "0.0501 ZEC came in the old Orchard pool and can't be claimed here (Zodl can). Pay from a wallet that sends to Ironwood.");
   assert.equal(fundingState(scanOf(), FUND_WANT, FUND_NOW).warn, '');
 });
 
 test('funding: a failed check says so in words and that the page retries; never a raw engine error', () => {
   for (const [m, why] of [
-    ["server: GetBlockRange: the Zcash network server is not answering", 'the server did not answer'],
-    ['server: local_rate_limited', "this site's connection to it is busy"],
-    ['scan: boom', 'the server did not answer'],
+    ["server: GetBlockRange: the Zcash network server is not answering", "Can't reach the Zcash network right now."],
+    ['server: local_rate_limited', "This site's connection to the Zcash network is busy right now."],
+    ['scan: boom', "Can't reach the Zcash network right now."],
   ]) {
     assert.equal(fundingCheckStops(m), false, m);
     const t = fundingCheckErrorText(m);
-    assert.equal(t, `Could not check the Zcash network just now: ${why}. This page tries again by itself; a payment already sent is not affected.`, m);
+    assert.equal(t, `${why} Retrying. A payment you sent is not affected.`, m);
   }
 });
 
 test('F10: a funding check against a server on another Zcash network stops the watch and gives a next step, never "tries again by itself"', () => {
   const m = 'chain: the server is on `main`, the card is for `test`';
   assert.equal(fundingCheckStops(m), true);
-  assert.equal(fundingCheckErrorText(m), 'Could not check the Zcash network: the server this site uses is on a different Zcash network, so this ' +
-    'page stopped checking for the payment. A payment already sent is not affected: your wallet shows when it is confirmed, and ' +
-    'the card can still be redeemed in Zodl (Copy link for Zodl on the claim page gives the link to paste).');
+  assert.equal(fundingCheckErrorText(m), 'Our Zcash server is on another network, so this page stopped checking. A payment you sent is not ' +
+    'affected; the card can still be redeemed in Zodl.');
   // The claim page uses the same server, so it cannot read the card either: never promised (wave 2 review).
   assert.doesNotMatch(fundingCheckErrorText(m), /reads what is on the card/);
-  assert.doesNotMatch(fundingCheckErrorText(m), /just now|tries again/);
+  assert.doesNotMatch(fundingCheckErrorText(m), /right now|Retrying/);
   assert.equal(fundingCheckStops('server: local_rate_limited'), false);
 });
 
 test('F10: the send page\'s "Fund it" step says what is true per watch state: the ask, the missing amount, or nothing more to send', () => {
   for (const st of ['waiting', 'behind', 'off', 'stopped', undefined]) assert.equal(fundStepText(st, 5_010_000n), null, String(st));
-  assert.equal(fundStepText('short', 10_000n), "Send the missing 0.0001 ZEC to the card's address: the code and the request below now ask " +
-    "for it. Pay it from your Zcash wallet: scan the code, or copy the payment request and paste it in your wallet's Send.");
+  assert.equal(fundStepText('short', 10_000n), 'Send the missing 0.0001 testnet ZEC.');
+  assert.equal(fundStepText('short', 10_000n, 'm'), 'Send the missing 0.0001 ZEC.');
   assert.doesNotMatch(fundStepText('short', 10_000n), /Zodl/); // H1 fix 3: the store Zodl cannot pay a testnet card
   for (const st of ['seen', 'funded', 'claimed']) {
     assert.match(fundStepText(st, null), /nothing more to send/i, st);
@@ -1358,8 +1369,8 @@ test('kept cards: the id matches the attestor\'s (shared vector); only a recipie
 });
 
 test('kept cards: words for keeping, a failed keep (nothing moved), the list rows and the sweep lines', () => {
-  assert.equal(keptText({ xId: '1234', handle: 'Alice' }).slice(0, 44), 'Kept with @alice (X account #1234). Only tha');
-  assert.match(keptText({ xId: '1234' }), /^Kept with X account #1234\. .*"Your kept cards": sign in with X there\.$/);
+  assert.equal(keptText({ xId: '1234', handle: 'Alice' }), 'Kept with @alice. Only that account can open it. Find it under Your kept cards.');
+  assert.match(keptText({ xId: '1234' }), /^Kept with X account #1234\. .*Find it under Your kept cards\.$/);
   for (const code of ['no_session', 'sender_only_session', 'store_full', 'keeps_full_for_account', 'keep_daily_limit', 'mismatch', 'other_account', 'whatever']) {
     const t = keepErrorText(code);
     assert.match(t, /^Could not keep it with your X account: /, code);
@@ -1368,11 +1379,12 @@ test('kept cards: words for keeping, a failed keep (nothing moved), the list row
   }
   assert.match(keepErrorText('whatever'), /the site did not answer/);
   assert.match(keepErrorText('HTTP 503'), /the site answered with an error \(HTTP 503\); try again in a minute\. Nothing moved/);
-  assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 't' }), 'Kept 12 Dec 2026 · testnet');
+  assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 't' }), 'Kept 12 Dec 2026');
+  assert.equal(keptRowText({ t: Date.UTC(2026, 11, 12), n: 'r' }), 'Kept 12 Dec 2026 · regtest');
   assert.equal(sentText({ kind: 'keep', zec: '0.25', confirmed: true }),
-    'Moved 0.25 ZEC into the card kept with your X account. Only that account can open it, and the old link is now empty, so the sender can no longer take it back. Find it again on any device under Your kept cards.');
-  assert.match(sentText({ kind: 'keep', zec: '0.25' }), /on its way into the card kept with your X account\. Keep the old link/);
-  assert.match(watchLineText({ confirmations: 10, height: 5, kind: 'keep' }), /Done: your kept card can be opened and sent on now\.$/);
+    "0.25 testnet ZEC is in the card kept with your X account. The sender can't take it back anymore.");
+  assert.match(sentText({ kind: 'keep', zec: '0.25' }), /moving into the card kept with your X account\. Keep the old link/);
+  assert.match(watchLineText({ confirmations: 10, height: 5, kind: 'keep' }), /Done\. You can send it on now\.$/);
   assert.match(sweepDroppedText({ keep: true }), /nothing reached the card kept with your X account \(it stays listed, empty\)\.$/);
   const lost = "server: SendTransaction: code: 'Unknown error', message: \"JS API error: TypeError: network error\"";
   assert.match(sweepFailureText({ message: lost, kind: 'keep', mayHaveSent: true }).text, /on its way into the card kept with your X account/);
@@ -1455,13 +1467,12 @@ test('live testnet scripts that make a card on /s handle every checkbox the send
 test('signed-out sender line says what the claim page will show: "the link says" only when the link names a sender', () => {
   for (const from of ['bob', '5678']) {
     const line = unsignedSenderLine(from);
-    assert.match(line, /^You are not signed in with X, so the claim page shows the sender only as "the link says"\.$/);
-    assert.ok(fromClaimText(from).startsWith('the link says'));
+    assert.match(line, /^You're not signed in, so they see the sender only as "the link says"\.$/);
+    assert.match(FROM_UNCHECKED, /^the link says/); // the claim page's From row, second line
   }
   for (const from of [undefined, null, '']) {
-    assert.equal(fromClaimText(from), 'not given');
-    assert.equal(unsignedSenderLine(from),
-      'You are not signed in with X and the card has no reclaim copy, so the claim page names no sender ("not given").');
+    assert.equal(fromClaimText(from), 'Not shown');
+    assert.equal(unsignedSenderLine(from), "You're not signed in and there's no take-back copy, so no sender is shown.");
   }
 });
 
@@ -1591,10 +1602,11 @@ test('time limits: never shorter than the deployed proxy waits, well above the s
 });
 
 test('H1 fix 11: the out-of-date line names the amount the card was made for; Make card asks before replacing an uncopied or funded card', () => {
-  assert.equal(staleCardText('0.05'), 'Out of date: this card is still for 0.05 ZEC. Its pay buttons are off; tap Make card for a card with what you changed.');
-  assert.equal(replaceCardQuestion({ copied: false, money: false }), 'Replace this card? Its link was not copied.');
-  assert.equal(replaceCardQuestion({ copied: true, money: true }), 'Replace this card? It has money on it: keep its link before you make another.');
-  assert.equal(replaceCardQuestion({ copied: false, money: true }), 'Replace this card? It has money on it: keep its link before you make another.');
+  assert.equal(staleCardText('0.05'), 'Out of date: this card is still for 0.05 testnet ZEC. Go back and tap Make card for a new one.');
+  assert.equal(staleCardText('0.05', 'm'), 'Out of date: this card is still for 0.05 ZEC. Go back and tap Make card for a new one.');
+  assert.equal(replaceCardQuestion({ copied: false, money: false }), "Replace this card? You haven't copied its link.");
+  assert.equal(replaceCardQuestion({ copied: true, money: true }), 'Replace this card? It has money on it. Save its link first.');
+  assert.equal(replaceCardQuestion({ copied: false, money: true }), 'Replace this card? It has money on it. Save its link first.');
   assert.equal(replaceCardQuestion({ copied: true, money: false }), null);
 });
 
@@ -1603,28 +1615,28 @@ test('review B: the sender-check line says the site may have answered busy, not 
 });
 
 test('H1 fix 9: wait times on the test network say 10 minutes or more (mainnet keeps its figures), with the time waited so far', () => {
-  const T10 = /on the test network it can take 10 minutes or more/;
+  const T10 = /[Oo]n the test network this can take 10 minutes or more|Test-network payments can take 10 minutes or more/;
   // Send page, funding watch: testnet, with the minutes since the watch started; mainnet unchanged.
   let st = fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 3 * 60_000 - 5_000 });
   assert.equal(st.state, 'waiting');
-  assert.equal(st.text, 'Waiting for the payment. Usually a few minutes; on the test network it can take 10 minutes or more. ' +
-    'This page updates by itself. If you already paid, do not pay again. Checking for 3 minutes so far.');
+  assert.equal(st.text, "On the test network this can take 10 minutes or more. Don't pay twice. 3 minutes so far.");
+  assert.match(st.text, T10);
   assert.doesNotMatch(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 20_000 }).text, /so far/);
-  assert.match(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 61_000 }).text, /Checking for 1 minute so far\.$/);
-  assert.match(fundingState(scanOf({ network: 'mainnet' }), FUND_WANT, FUND_NOW).text, /about a minute after you send it/);
+  assert.match(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 61_000 }).text, / 1 minute so far\.$/);
+  assert.match(fundingState(scanOf({ network: 'mainnet' }), FUND_WANT, FUND_NOW).text, /about a minute after your wallet sends it/);
   // Claim page, nothing arrived yet: testnet says 10 minutes or more and to tap Check again (this line does not update itself).
   const NOW = 1_765_000_000_000;
   const args = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 30, minConfirmations: 10 };
   const t = cardChainState({ ...args, network: 'testnet' }, NOW).warn;
   assert.match(t, T10);
   assert.doesNotMatch(t, /about a minute/);
-  assert.match(t, /keep this page open and tap Check again/);
-  assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).warn, /within a block or two \(about a minute\)/);
-  // Claim page, a sent sweep before its first block.
-  assert.equal(watchLineText({ kind: 'send', network: 't' }), 'Waiting for the first block. On the test network this can take 10 minutes or more; this page updates by itself.');
+  assert.match(t, /Tap Check again then\.$/);
+  assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).warn, /about a minute after it's sent/);
+  // Claim page, a sent sweep before its first block (title «Waiting for the first block», watchTitleText).
+  assert.equal(watchLineText({ kind: 'send', network: 't' }), 'On the test network this can take 10 minutes or more.');
   assert.equal(watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 4 * 60_000 }),
-    'Waiting for the first block. On the test network this can take 10 minutes or more; this page updates by itself. Sent 4 minutes ago.');
-  assert.equal(watchLineText({ kind: 'send', network: 'm' }), 'Waiting for the first block (about 25 seconds)…');
+    'On the test network this can take 10 minutes or more. Sent 4 minutes ago.');
+  assert.equal(watchLineText({ kind: 'send', network: 'm' }), 'About 25 seconds.');
 });
 
 test('H1 fix 21: engine errors with no written line get a sentence with a next step; their words go under Technical details', () => {
@@ -1646,7 +1658,7 @@ test('H1 fix 21: engine errors with no written line get a sentence with a next s
   assert.equal(engineErrorDetail('recipient: This is a transparent address.'), '');
   // Lines with their own sentence fold nothing.
   for (const m of ['server: GetLatestBlock: unavailable', 'chain: server is on mainnet']) assert.equal(engineErrorDetail(m), '', m);
-  assert.equal(BAD_LINK_TEXT, 'This link is cut off or was changed. Ask the sender to send it again, and copy the whole link.');
+  assert.equal(BAD_LINK_TEXT, "It's cut off or was changed. Ask the sender to send it again, and copy all of it.");
   // Relayer lines say "your sign-in", never the one-time proof or key.
   for (const c of ['attestation_expired', 'bad_attestation', 'bad_identity', 'bad_expiry', 'bad_app_public_key', 'bad_app_pk', 'invalid_json']) {
     assert.doesNotMatch(relayerErrorText(c), /one-time|malformed|proof/, c);
@@ -1711,14 +1723,8 @@ test('H1-F3: a server that is behind tells a testnet card to Check again, not to
   const NOW = Date.UTC(2026, 11, 13);
   const behind = (network) => cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990,
     tipTime: NOW / 1000 - 40 * 60, network }, NOW).warn;
-  for (const network of TEST_NETS) {
-    assert.equal(behind(network), 'The Zcash network server this page uses is behind (its newest block is about 40 minutes old), ' +
-      "so it cannot see this card's money yet. Nothing has moved. Tap Check again in a few minutes: it reads the network again.");
-  }
-  for (const network of MAIN_NETS) {
-    assert.equal(behind(network), 'The Zcash network server this page uses is behind (its newest block is about 40 minutes old), ' +
-      "so it cannot see this card's money yet. Nothing has moved. Use Copy link for Zodl, or tap Check again in a few minutes: it reads the network again.");
-  }
+  for (const network of TEST_NETS) assert.equal(behind(network), 'Tap Check again in a few minutes.');
+  for (const network of MAIN_NETS) assert.equal(behind(network), 'Use Copy link for Zodl, or tap Check again in a few minutes.');
 });
 
 test('H1-F3: Orchard money on a testnet card says it stays there, never "use Zodl"; mainnet text unchanged', () => {
@@ -1732,18 +1738,18 @@ test('H1-F3: Orchard money on a testnet card says it stays there, never "use Zod
   }
   // The send page's funding watch: the scan's network decides.
   const sum = (network) => ({ network, balanceZats: 0, spendableZats: 0, unsupportedOrchardZats: 5_010_000, tip: 100, birthday: 90, tipTime: Date.now() / 1000 });
-  assert.equal(fundingState(sum('testnet'), 5_010_000n).warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim ' +
-    'page cannot move (and no wallet opens testnet cards yet), and is not counted here. Pay from a wallet that sends to the Ironwood pool.');
-  assert.equal(fundingState(sum('mainnet'), 5_010_000n).warn, '0.0501 ZEC reached the card in the old Orchard pool, which the claim ' +
-    'page cannot move (Zodl can), and is not counted here. Pay from a wallet that sends to the Ironwood pool.');
+  assert.equal(fundingState(sum('testnet'), 5_010_000n).warn, "0.0501 testnet ZEC came in the old Orchard pool and can't be claimed here. " +
+    'Pay from a wallet that sends to Ironwood.');
+  assert.doesNotMatch(fundingState(sum('testnet'), 5_010_000n).warn, /Zodl/);
+  assert.equal(fundingState(sum('mainnet'), 5_010_000n).warn, "0.0501 ZEC came in the old Orchard pool and can't be claimed here (Zodl can). " +
+    'Pay from a wallet that sends to Ironwood.');
 });
 
 test('H1-F3: a funding watch stopped by a server on another network names no Zodl step for a testnet card; mainnet text unchanged', () => {
   const m = F3_ERRORS.chain[0];
   for (const network of ['t', 'r']) {
-    assert.equal(fundingCheckErrorText(m, { network }), 'Could not check the Zcash network: the server this site uses is on a ' +
-      'different Zcash network, so this page stopped checking for the payment. A payment already sent is not affected: your ' +
-      'wallet shows when it is confirmed. The claim page uses the same server, so keep the card link and open it there later.');
+    assert.equal(fundingCheckErrorText(m, { network }), 'Our Zcash server is on another network, so this page stopped checking. ' +
+      'A payment you sent is not affected; keep the card link and open it later.');
   }
   for (const network of [undefined, 'm']) assert.equal(fundingCheckErrorText(m, { network }), fundingCheckErrorText(m));
   assert.match(fundingCheckErrorText(m, { network: 'm' }), /redeemed in Zodl/);
@@ -1754,12 +1760,11 @@ test('H1-F3: a funding watch stopped by a server on another network names no Zod
 test('H1-F3: the share sheet text for a testnet card says how to claim it on this site; mainnet text unchanged', () => {
   for (const network of ['t', 'r']) {
     const t = bearerShareText({ network, host: 'zecdrop.example' });
-    assert.equal(t, 'I sent you some testnet ZEC (TAZ, no value). This link is the money, but no wallet opens testnet cards yet: ' +
-      'in the link, change gift.zodl.com/ to zecdrop.example/c, open it in your browser and tap Send to my Zcash address.');
+    assert.equal(t, 'I sent you testnet ZEC (no value). To claim it, change gift.zodl.com/ in the link to zecdrop.example/c and open it in your browser.');
     assert.ok(!t.includes('http')); // the link travels as the share's url, once
     assert.doesNotMatch(t, /Redeem Gift Card|wallet's/);
   }
-  const main = "I sent you some ZEC (private Zcash). This link is the money: copy it, then paste it in your Zcash wallet's Redeem Gift Card.";
+  const main = "I sent you ZEC. Copy this link, then paste it in your Zcash wallet's Redeem Gift Card.";
   assert.equal(bearerShareText(), main);
   assert.equal(bearerShareText({ network: 'm', host: 'zecdrop.example' }), main);
 });

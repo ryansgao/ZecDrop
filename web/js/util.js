@@ -152,7 +152,7 @@ export function unitOf(network) {
 }
 
 /** Send page: the recipient is the reclaim account too (a card to yourself; signing in fills the reclaim field). */
-export const RECLAIM_IS_RECIPIENT_TEXT = "The take-back account is the person you're sending to. Sending to yourself? Clear the take-back field.";
+export const RECLAIM_IS_RECIPIENT_TEXT = 'The take-back account is the person you\'re sending to. Sending to yourself? Empty "Take-back account".';
 
 /** Send page, sender not signed in: what the claim page's From row will show (fromClaimText of the link's from=). */
 export function unsignedSenderLine(from) {
@@ -192,9 +192,10 @@ export function senderCheckedNote(who, version, hasReclaim = false) {
   const edited = version === 2 ? " A link changed after it was made won't open." : ' An older link: if it was changed, its sender no longer shows as checked.';
   // A link with a take-back copy (s=) is also sealed to the account the sender chose for it. The proof binds that copy's
   // bytes, not whose it is, so the page does not say it is @h's (G2 review).
-  const also = hasReclaim ? " The sender's take-back account can open it too." : '';
+  const also = hasReclaim ? ", and the sender's take-back account" : '';
   return `@${h} was signed in with X as account #${who.xId} when making this link (checked ${dayText(who.iat)}). ` +
-    `Handles can change; account numbers don't. The amount is read from the Zcash network once it opens.${edited}${also}`;
+    "Handles can change; account numbers don't. A checked sender doesn't mean the card was meant for you: only the " +
+    `account it was sent to can open it${also}.${edited}`;
 }
 
 /**
@@ -941,7 +942,7 @@ export function bearerShareText({ network = null, host = null } = {}) {
   if (!zodlOpens(network) && host) {
     return `I sent you testnet ZEC (no value). To claim it, change gift.zodl.com/ in the link to ${host}/c and open it in your browser.`;
   }
-  return 'I sent you ZEC. Copy this link, then paste it in Zodl → Redeem Gift Card.';
+  return "I sent you ZEC. Copy this link, then paste it in your Zcash wallet's Redeem Gift Card.";
 }
 
 /** ZEC decimal string -> zats (BigInt). Throws on a bad amount. */
@@ -1021,7 +1022,7 @@ export function fundingState(sum, wantZats, nowMs = Date.now(), { sinceMs = null
     }
     const behind = serverBehind(sum ?? {}, nowMs);
     if (behind) {
-      return out('behind', `Our Zcash server is a few minutes behind${behind.minutes ? ` (its newest block is ${behind.minutes} minutes old)` : ''}. ` +
+      return out('behind', `Our Zcash server is behind${behind.minutes ? ` (its newest block is ${behind.minutes} minutes old)` : ''}. ` +
         'This page keeps checking.', want);
     }
     if (isTestNetwork(sum?.network)) {
@@ -1033,7 +1034,16 @@ export function fundingState(sum, wantZats, nowMs = Date.now(), { sinceMs = null
   const blocksLeft = Math.max(0, Number(sum?.blocksToWait) || 0);
   if (bal < want) {
     const missing = want - bal;
-    return out('short', `${zatsToZec(bal)} arrived. Send the missing ${zatsToZec(missing)} ${unit} to the same address; the code now asks for it.`, missing);
+    // The ask keeps the full 10,000-zat fee reserve, but the claim pays the ZIP 2009 fee (2,000 zats for one note), so a
+    // card paid its face value or a little more already gives the recipient about that. Say what the card holds, and what
+    // a claim now would give (the engine's sweep after its actual fee; confirmed money only, so only once all of it is).
+    const face = want > FEE_RESERVE_ZATS ? want - FEE_RESERVE_ZATS : 0n;
+    const holds = bal < face ? 'Until then the card holds less than you entered.'
+      : `The card already holds the ${zatsToZec(face)} ${unit} you entered; the rest is the claim's fee reserve.`;
+    const sweep = BigInt(sum?.sweepZats ?? 0);
+    const gets = spendable >= bal && sweep > 0n ? ` Claimed now, the recipient gets ${zatsToZec(sweep)} ${unit}.` : '';
+    return out('short', `${zatsToZec(bal)} ${unit} arrived. Send the missing ${zatsToZec(missing)} ${unit} to the same address; ` +
+      `the code now asks for it. ${holds}${gets}`, missing);
   }
   const more = bal > want ? ' (more than asked)' : '';
   if (spendable >= want) {
@@ -1051,7 +1061,7 @@ export function fundStepText(state, requestZats = null, network = null) {
     case 'short':
       return `Send the missing ${zatsToZec(BigInt(requestZats))} ${unitOf(network)}.`;
     case 'seen':
-      return 'Paid. Waiting for confirmations.';
+      return 'Paid. Nothing more to send; waiting for confirmations.';
     case 'funded':
       return 'Paid. Nothing more to send.';
     case 'claimed':
@@ -1078,7 +1088,9 @@ export function fundingCheckErrorText(message, { network = null } = {}) {
     return "Our Zcash server is on another network, so this page stopped checking. A payment you sent is not affected" +
       (zodlOpens(network) ? '; the card can still be redeemed in Zodl.' : '; keep the card link and open it later.');
   }
-  return "Can't reach the Zcash network right now. Retrying. A payment you sent is not affected.";
+  return engineErrorKind(message) === 'busy'
+    ? "This site's connection to the Zcash network is busy right now. Retrying. A payment you sent is not affected."
+    : "Can't reach the Zcash network right now. Retrying. A payment you sent is not affected.";
 }
 
 /**
@@ -1168,11 +1180,11 @@ export function progressLine(p) {
     case 'connecting':
       return 'Connecting…';
     case 'scanning':
-      return `Checking blocks ${p.start}–${p.tip}`;
+      return `Checking blocks ${p.start}–${p.tip}: at ${p.height}`;
     case 'scanned':
       return 'Checked.';
     case 'proving':
-      return 'Building the transaction…';
+      return 'Building the private transaction (up to a minute)…';
     case 'proved':
       return 'Built.';
     case 'broadcasting':
@@ -1490,7 +1502,7 @@ export async function fetchJSON(url, init, ms, fetchFn = globalThis.fetch) {
 
 /** The send page's line when "Make card" could not learn whether this browser is signed in with X (no answer, or an
  *  error answer): making the card anyway would silently leave out the sender proof of someone who is signed in. */
-export const SENDER_CHECK_FAILED_TEXT = "Couldn't check your X sign-in, so no card was made. Try again in a minute.";
+export const SENDER_CHECK_FAILED_TEXT = "Couldn't check your X sign-in (the site did not answer or is busy), so no card was made. Try again in a minute.";
 
 /**
  * The send page's line over a made card once a form field changed (H1 fix 11): the card still asks for what it was made
@@ -1511,7 +1523,7 @@ export function replaceCardQuestion({ copied, money }) {
 export const CARD_GOT_MONEY_QUESTION = 'This card just got money. Replace it anyway? Save its link first.';
 
 /** The send page's line when the card module did not load within CARD_MODULE_WAIT_MS. */
-export const CARD_MODULE_SLOW_TEXT = 'Making the card took too long. No card was made. Tap Make card to try again.';
+export const CARD_MODULE_SLOW_TEXT = 'Making the card took too long. No card was made and no money moved. Tap Make card to try again.';
 
 /** The send page's line when "Make card" ran past its time limit (send.js MAKE_WAIT_MS) or a step in it did. */
-export const MAKE_SLOW_TEXT = 'Making the card took too long. No card was made. Tap Make card to try again.';
+export const MAKE_SLOW_TEXT = 'Making the card took too long. No card was made and no money moved. Tap Make card to try again.';
