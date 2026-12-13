@@ -773,20 +773,23 @@ const STOPPED = Symbol('make stopped');
 
 /**
  * With a card on the page: everything that can stop the make before it starts, typed accounts looked up first, then the
- * question. A make that cannot go ahead never asks (review 3, round 4); the card stays either way.
+ * question. A make that cannot go ahead never asks (review 3, round 4); the card stays either way. A mode switch during
+ * the lookups (it moves makeSeq) stops this tap: the card it would ask about may be gone, or be a newer tap's.
  */
 async function mayMakeOverCard() {
   if (!formChecks({})) return false;
+  const tap = makeSeq;
   const toPending = () => mode() === 'x' && !state.recipient && !!$('to').value.trim();
   const fromPending = () => mode() === 'x' && !state.reclaim && !!$('from').value.trim();
   if (toPending() || fromPending()) {
     $('make').disabled = true;
     try {
       if (toPending()) await lookup();
-      if (fromPending()) await lookupFrom();
+      if (tap === makeSeq && fromPending()) await lookupFrom();
     } finally {
-      $('make').disabled = false;
+      if (tap === makeSeq) $('make').disabled = false; // stopped: the button is the mode switch's, or a newer make's
     }
+    if (tap !== makeSeq) return STOPPED;
     if (!formChecks({ toLooked: true, fromLooked: true })) return false;
   }
   return mayReplaceCard();
@@ -818,7 +821,11 @@ $('make').addEventListener('click', async () => {
   // The "done" marks go while this make runs, lookups before the question included, and come back on the card still
   // shown if it does not go ahead or fails.
   for (const id of ['result', 'bearer-result']) delete $(id).dataset.ready;
-  if (onPage.shown && !(await mayMakeOverCard())) return markReady();
+  if (onPage.shown) {
+    const go = await mayMakeOverCard();
+    if (go === STOPPED) return; // the card it was about went with the mode switch; any card shown now is a newer tap's
+    if (!go) return markReady();
+  }
   show('form-error', false);
   const btn = $('make');
   btn.disabled = true;

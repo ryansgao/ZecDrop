@@ -415,6 +415,94 @@ test('switching mode while a card is being made stops that make: nothing drawn u
   expect(asked).toEqual([]);
 });
 
+test('Send by message: money that lands on the card on the page while a replace runs is asked about again, and No keeps it', async ({ page }) => {
+  await chainConfig(page, { devTip: false });
+  await stubScan(page);
+  // The latest-block lookup never answers: every make waits its full tip wait, after the question.
+  await page.route('**/api/lightwalletd/**/GetLatestBlock', () => new Promise(() => {}));
+  await page.goto('/s');
+  await page.locator('#amount').fill('0.05');
+  await page.locator('#make').click();
+  await waitMade(page, '#bearer-result');
+  const first = await page.locator('#bearer-link').inputValue();
+  const asked = [];
+  page.on('dialog', async (d) => {
+    asked.push(d.message());
+    if (asked.length === 1) {
+      await d.accept(); // "Replace this card?" while it has no money; the money lands during the tip wait
+      await page.evaluate(() => (window.__sum = { balanceZats: 5_010_000, spendableZats: 5_010_000 }));
+    } else await d.dismiss();
+  });
+  await page.locator('#make').click();
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(2);
+  expect(asked[1]).toBe('The card on the page just got money. Replace it anyway? Keep its link first.');
+  await expect(page.locator('#make')).toBeEnabled();
+  await expect(page.locator('#make')).toHaveText('Make card');
+  await expect(page.locator('#bearer-result')).toHaveAttribute('data-ready', '1');
+  expect(await page.locator('#bearer-link').inputValue()).toBe(first);
+  await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'funded');
+});
+
+test('switching mode while typed accounts are looked up before "Replace this card?" stops that tap: no question later, and a card made in the new mode stays', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.accept();
+  });
+  let release;
+  const held = new Promise((r) => (release = r));
+  await page.route('**/api/dev/x-user*', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.locator('#to').fill('4321');
+  await page.locator('#make').click();
+  await page.locator('#mode-bearer').check(); // "Replace this card?": yes
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(page.locator('#make')).toBeEnabled();
+  await page.locator('#make').click();
+  await waitMade(page, '#bearer-result');
+  const second = await page.locator('#bearer-link').inputValue();
+  const looked = page.waitForResponse('**/api/dev/x-user*');
+  release();
+  await looked;
+  await page.waitForTimeout(500);
+  expect(asked).toEqual(['Replace this card? Its link was not copied.']);
+  expect(await page.locator('#bearer-link').inputValue()).toBe(second);
+  await expect(page.locator('#make')).toBeEnabled();
+  await expect(page.locator('#make')).toHaveText('Make card');
+  await expect(page.locator('#bearer-result')).toHaveAttribute('data-ready', '1');
+});
+
+test('switching mode while typed accounts are looked up before "Replace this card?", with no new tap: the stopped tap draws nothing', async ({ page }) => {
+  const asked = await postCardNotCopied(page);
+  page.removeAllListeners('dialog');
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    d.accept();
+  });
+  let release;
+  const held = new Promise((r) => (release = r));
+  await page.route('**/api/dev/x-user*', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.locator('#to').fill('4321');
+  await page.locator('#make').click();
+  await page.locator('#mode-bearer').check();
+  await expect.poll(() => asked.length).toBe(1);
+  const looked = page.waitForResponse('**/api/dev/x-user*');
+  release();
+  await looked;
+  await page.waitForTimeout(1000);
+  await expect(page.locator('#bearer-result')).toBeHidden();
+  await expect(page.locator('#result')).toBeHidden();
+  await expect(page.locator('#make')).toBeEnabled();
+  await expect(page.locator('#make')).toHaveText('Make card');
+  expect(asked).toEqual(['Replace this card? Its link was not copied.']);
+});
+
 test('the done mark leaves the card on the page while typed accounts are looked up before "Replace this card?", and comes back on No', async ({ page }) => {
   const asked = await postCardNotCopied(page);
   let release;
