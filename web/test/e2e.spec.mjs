@@ -725,6 +725,57 @@ test('send link handle hint with the production lookup (no dev resolver): the ha
   await page.locator('#make').click();
   await waitMade(page);
   await expect(page.locator('#post')).toHaveText('Post to @alice');
+  // Sealed to the id the site lookup returned: #1234 opens it, another account does not.
+  const sealed = await page.locator('#sealed').inputValue();
+  const claim = await page.context().newPage();
+  const claimProblems = guard(claim, baseURL);
+  await claim.goto(sealed);
+  await signIn(claim, '1234');
+  await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234. Choose where it goes.');
+  await claim.close();
+  expect(problems).toEqual([]);
+  expect(claimProblems).toEqual([]);
+});
+
+test('send link handle hint while the @handle lookup is rate limited: the line and Make card say the lookup is down, no tick row, nothing made', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const api = apiCalls(page);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devResolver: false, lookup: true } });
+  });
+  await page.route('**/api/attestor/lookup*', (route) => route.fulfill({ status: 429, json: { error: 'rate_limited' } }));
+  const DOWN = "Couldn't look up @handles just now. Try again in a minute.";
+  await page.goto('/s#h=Alice&a=0.5');
+  await expect(page.locator('#to')).toHaveValue('@Alice');
+  await expect(page.locator('#to-info')).toHaveText(DOWN);
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toHaveText(DOWN);
+  await expect(page.locator('#result')).toBeHidden();
+  expect(api.filter((p) => p.startsWith('/api/attestor/drops'))).toEqual([]);
+  expect(problems).toEqual([]);
+});
+
+test('send link handle hint survives a switch to "Send by message" and back: the field, the amount and the tick it needs', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.goto('/s#h=Alice&a=0.5');
+  await expect(page.locator('#to-info')).toContainText('✓ @alice');
+  await page.locator('#mode-bearer').check();
+  await expect(page.locator('#x-fields')).toBeHidden();
+  await page.locator('#mode-x').check();
+  await expect(page.locator('#to')).toHaveValue('@Alice');
+  await expect(page.locator('#amount')).toHaveValue('0.5');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toContainText('The link you opened chose who gets it: @alice (X account #1234)');
+  await expect(page.locator('#to-confirm-row')).toBeVisible();
+  await expect(page.locator('#result')).toBeHidden();
+  await page.locator('#to-confirm').check();
+  await page.locator('#make').click();
+  await waitMade(page);
+  await expect(page.locator('#post')).toHaveText('Post to @alice');
   expect(problems).toEqual([]);
 });
 
