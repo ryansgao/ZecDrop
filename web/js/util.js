@@ -531,8 +531,8 @@ export function orchardPartText(zats, network = null) {
   const z = zatsToZec(BigInt(zats));
   return zodlOpens(network)
     ? `This card also holds ${z} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`
-    : `This card also holds ${z} ZEC in the old Orchard pool, which this page cannot move and no wallet opens on a testnet ` +
-      'card yet, so that part stays on the card. This page moves the rest.';
+    : `This card also holds ${z} ZEC in the old Orchard pool. This page cannot move that part and no wallet opens testnet ` +
+      'cards yet, so it stays on the card. This page moves the rest.';
 }
 
 /**

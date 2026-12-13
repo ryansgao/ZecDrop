@@ -1713,8 +1713,8 @@ test('H1-F3: a server that is behind tells a testnet card to Check again, not to
 
 test('H1-F3: Orchard money on a testnet card says it stays there, never "use Zodl"; mainnet text unchanged', () => {
   for (const network of TEST_NETS) {
-    assert.equal(orchardPartText(5_010_000n, network), 'This card also holds 0.0501 ZEC in the old Orchard pool, which this page ' +
-      'cannot move and no wallet opens on a testnet card yet, so that part stays on the card. This page moves the rest.');
+    assert.equal(orchardPartText(5_010_000n, network), 'This card also holds 0.0501 ZEC in the old Orchard pool. This page ' +
+      'cannot move that part and no wallet opens testnet cards yet, so it stays on the card. This page moves the rest.');
   }
   for (const network of MAIN_NETS) {
     assert.equal(orchardPartText(5_010_000n, network), 'This card also holds 0.0501 ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.');

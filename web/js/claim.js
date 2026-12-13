@@ -678,9 +678,6 @@ async function claimHere(kind, to) {
     here.progress = onEngineProgress;
     const sum = await scanOnce(onEngineProgress, clickedAt);
     step('scan', 'done');
-    if (sum.unsupportedOrchardZats > 0) {
-      setText('here-balance', orchardPartText(sum.unsupportedOrchardZats, state.net));
-    }
     // An earlier try of this page that is in a block by now: that is the result, there is nothing left to move.
     const ours = minedSweep(sum);
     if (ours) {
@@ -700,7 +697,9 @@ async function claimHere(kind, to) {
     const holds = `The card holds ${zatsToZec(BigInt(sum.balanceZats))} ZEC.`;
     const moving = `${zatsToZec(BigInt(sum.sweepZats))} ZEC`;
     const fee = `${zatsToZec(BigInt(sum.feeZats))} ZEC network fee`;
-    setText('here-balance', `${holds} Moving ${moving} after the ${fee}.`);
+    // Money in the old Orchard pool is not swept: said on the same line, so it is seen while the rest moves.
+    const orchard = sum.unsupportedOrchardZats > 0 ? ` ${orchardPartText(sum.unsupportedOrchardZats, state.net)}` : '';
+    setText('here-balance', `${holds} Moving ${moving} after the ${fee}.${orchard}`);
     show('here-balance', true);
     if (kind === 'pass') {
       // Two taps. The first makes the new card and shows its link; the money moves into it only once the link is saved

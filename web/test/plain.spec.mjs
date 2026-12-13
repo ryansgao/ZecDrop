@@ -833,6 +833,29 @@ test('after this page sends the money: no more Zodl steps, copy button or claim 
   for (const id of ['#zodl-head', '#zodl-steps', '#copy-gift', '#redeem-note', '#here-actions', '#here-balance']) await expect(page.locator(id)).toBeHidden();
 });
 
+test('money in the old Orchard pool beside the rest: the line shown while the rest moves says that part stays (testnet) and names Zodl only on mainnet', async ({ page }) => {
+  await claimConfig(page);
+  // The engine answers the scans; the sweep never answers, so the line shown while it runs can be read.
+  await page.addInitScript((sum) => {
+    window.Worker = class {
+      constructor() { setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0); }
+      postMessage(m) {
+        if (m.op === 'sweep') return;
+        setTimeout(() => this.onmessage?.({ data: { id: m.id, result: m.op === 'scan' ? sum : true } }), 5);
+      }
+      terminate() {}
+    };
+  }, summary({ unsupportedOrchardZats: 5_010_000 }));
+  await openBearerCard(page, 44);
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  await expect(page.locator('#here-balance')).toBeVisible();
+  await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 ZEC. Moving 0.25 ZEC after the 0.0001 ZEC network fee. ' +
+    'This card also holds 0.0501 ZEC in the old Orchard pool. This page cannot move that part and no wallet opens testnet cards yet, ' +
+    'so it stays on the card. This page moves the rest.');
+});
+
 test('Pass it on and Send to my address are never open together; the move button sits under the save tick; the new link wraps at 16 px (items 7, 8, 24)', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await claimConfig(page);
