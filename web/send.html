@@ -49,7 +49,7 @@
 
       <div class="x-only">
         <div class="ticket-split"></div>
-        <p class="label">From you</p>
+        <p class="label" id="from-you">From you</p>
         <div id="sender-signin" class="row" hidden>
           <span class="v line ink">Sign in so they see it's from you.</span>
           <button id="sender-signin-btn" class="pill" type="button">Sign in with X</button>
@@ -130,12 +130,12 @@
       <h1 tabindex="-1">Send the link privately</h1>
       <p class="sub" id="bearer-warning">Whoever has it can take the money. Use a DM, not a public post.</p>
       <div class="ticket">
-        <div class="row" id="bearer-link-row"><span class="v">Card link · <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span><span class="l2">Hidden here because it's the money.</span></span><button id="copy-link" class="pill" type="button">Copy link</button></div>
+        <div class="row" id="bearer-link-row"><span class="v"><span id="bearer-link-name">Card link · <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span></span><span id="bearer-zodl-name" hidden>Zodl form of the link</span><span class="l2" id="bearer-link-line">Hidden here because it's the money.</span></span><button id="copy-link" class="pill" type="button">Copy link</button></div>
         <textarea id="bearer-link" class="key-holder" readonly rows="3" spellcheck="false" tabindex="-1" aria-hidden="true"></textarea>
-        <div class="row" id="bearer-here-row"><span class="v">Link for this site<span class="l2" id="bearer-zodl-testnet" hidden>Zodl can't open test cards yet. Send them this one.</span></span><button id="copy-bearer-here-2" class="pill" type="button">Copy</button></div>
+        <div class="row" id="bearer-here-row"><span class="v">Card link · <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span><span class="l2" id="bearer-zodl-testnet" hidden>Opens on this site, in their browser. Hidden here because it's the money.</span></span><button id="copy-bearer-here-2" class="pill" type="button">Copy</button></div>
         <code id="bearer-here-link" class="key-holder"></code>
         <div class="ticket-split"></div>
-        <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b></div></div>
+        <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b><span class="wl" data-s="">Looking for your payment.</span><span class="wl" data-s="waiting">They can claim it once your payment arrives.</span><span class="wl" data-s="seen">Arrived. It can be claimed after a few more blocks.</span><span class="wl" data-s="funded">It can be claimed now.</span><span class="wl" data-s="short">Not all of it arrived. Step 2 says what is missing.</span><span class="wl" data-s="claimed">The money has left this card.</span><span class="wl" data-s="off">This page can't watch this network.</span><span class="wl" data-s="stopped">Can't reach the Zcash network. Retrying.</span></div></div>
       </div>
       <div class="actions" id="bearer-actions">
         <button id="share-link" class="primary" type="button" hidden>Share…</button>
@@ -182,11 +182,11 @@
         <textarea id="post-link" readonly rows="2" spellcheck="false"></textarea>
         <div class="row end"><span></span><button id="copy-post-link" class="pill" type="button">Copy link</button></div>
         <div class="ticket-split"></div>
-        <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b></div></div>
+        <div class="wait fundwait mirror"><span class="dot" aria-hidden="true"></span><div class="wbody"><b class="wt" data-s="">Checking for payment</b><b class="wt" data-s="waiting">Waiting for payment</b><b class="wt" data-s="seen">Payment seen</b><b class="wt" data-s="funded">Paid</b><b class="wt" data-s="short">Part paid</b><b class="wt" data-s="claimed">Already claimed</b><b class="wt" data-s="off">Not watching</b><b class="wt" data-s="stopped">Can't check</b><span class="wl" data-s="">Looking for your payment.</span><span class="wl" data-s="waiting">They can claim it once your payment arrives.</span><span class="wl" data-s="seen">Arrived. It can be claimed after a few more blocks.</span><span class="wl" data-s="funded">It can be claimed now.</span><span class="wl" data-s="short">Not all of it arrived. Step 2 says what is missing.</span><span class="wl" data-s="claimed">The money has left this card.</span><span class="wl" data-s="off">This page can't watch this network.</span><span class="wl" data-s="stopped">Can't reach the Zcash network. Retrying.</span></div></div>
       </div>
       <div class="actions">
         <a id="post" class="button primary" target="_blank" rel="noopener noreferrer">Post on X</a>
-        <p class="line center">Opens X with the post written. Nothing is posted until you tap Post.</p>
+        <p class="line">Opens X with the post written. Nothing is posted until you tap Post.</p>
         <p id="short-note" class="alert note" hidden></p>
       </div>
       <details class="fold">
@@ -201,9 +201,11 @@
             </div>
           </details>
           <p id="sender-line" hidden></p>
-          <p id="backup-head" class="ink-bold"></p>
-          <p><button id="copy-backup" class="pill" type="button">Copy take-back link</button></p>
-          <p id="backup-line"></p>
+          <div id="backup-block">
+            <p id="backup-head" class="ink-bold"></p>
+            <p><button id="copy-backup" class="pill" type="button">Copy take-back link</button></p>
+            <p id="backup-line"></p>
+          </div>
           <p id="sealed-to"></p>
           <p id="post-first" hidden></p>
         </div>

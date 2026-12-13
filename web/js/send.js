@@ -427,10 +427,13 @@ function drawFrom(u) {
   } else {
     const h = normHandle(u.handle);
     const frag = document.createDocumentFragment();
-    frag.append(`Take-back copy for ${h ? `@${h}` : `X account #${u.id}`}${u.id === signedInId() ? ", the account you're signed in with" : ''}`);
+    const own = u.id === signedInId();
+    const who = h ? `@${h}` : `X account #${u.id}`;
+    frag.append(own ? `You (${who}) can take it back until it's claimed.` : `${who} can take it back until it's claimed.`);
     const rest = document.createElement('span');
     rest.className = 'muted';
-    rest.textContent = `${h ? ` · X account #${u.id}` : ''}${u.created_at ? ` · joined ${u.created_at.slice(0, 4)}` : ''}${u.mocked ? ' (mock lookup)' : ''}`;
+    const facts = own ? [] : [h ? `X account #${u.id}` : '', u.created_at ? `joined ${u.created_at.slice(0, 4)}` : ''].filter(Boolean);
+    rest.textContent = `${facts.length ? ` ${facts.join(' · ')}` : ''}${u.mocked ? ' (mock lookup)' : ''}`;
     frag.append(rest);
     if (isNewAccount(u.created_at)) {
       const warn = document.createElement('span');
@@ -579,7 +582,10 @@ $('sender-signout').addEventListener('click', async () => {
 
 // ---- make the card ----
 
-function fail(msg) {
+/** Shows a form error under the part of the form it is about: the take-back field (`near` 'from'), else Make card. */
+function fail(msg, near = null) {
+  if (near === 'from') $('from-confirm-row').after($('form-error'));
+  else $('make').after($('form-error'));
   setText('form-error', msg);
   show('form-error', true);
 }
@@ -608,13 +614,13 @@ function formChecks({ toLooked = false, fromLooked = false, senderRead = false }
   if (!f || !post) return f;
   const fromRaw = $('from').value.trim();
   const senderId = fromRaw ? state.reclaim?.id ?? null : null;
-  if (fromRaw && !senderId && fromLooked) return fail(`Take-back account: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your @handle or X account number, or leave it empty.'}`);
+  if (fromRaw && !senderId && fromLooked) return fail(`Take-back account: ${state.reclaimLookupDown ? LOOKUP_DOWN : 'enter your @handle or X account number, or leave it empty.'}`, 'from');
   const typedSame = !!normXId(fromRaw) && normXId(fromRaw) === normXId($('to').value); // two numbers: no lookup needed
-  if (typedSame || (senderId && rec && senderId === rec.id)) return fail(RECLAIM_IS_RECIPIENT_TEXT);
+  if (typedSame || (senderId && rec && senderId === rec.id)) return fail(RECLAIM_IS_RECIPIENT_TEXT, 'from');
   if (senderId && (senderRead || senderAnswered) && reclaimNeedsConfirm({ reclaimId: senderId, linkFrom: frag.from, signedIn: signedInId() }) && !$('from-confirm').checked) {
     show('from-confirm-row', true);
     return fail(`The link you opened chose ${accountName(state.reclaim)} to take the money back. ` +
-      'Tick "This is my own X account" only if it\'s yours. Otherwise change it or clear it.');
+      'Tick "This is my own X account" only if it\'s yours. Otherwise change it or clear it.', 'from');
   }
   return f;
 }
@@ -678,13 +684,36 @@ async function makeBearer(live) {
   showAmounts(f);
   const canShare = typeof navigator.share === 'function';
   show('share-link', canShare);
-  // No share sheet: Copy link is the share step's one amber button, under the ticket (presentation only).
-  if (canShare) {
+  const testnet = f.network !== 'm';
+  show('bearer-link-name', !testnet);
+  show('bearer-zodl-name', testnet);
+  setText('bearer-link-line', testnet ? 'For Zodl on mainnet. Nothing opens it on testnet yet.' : "Hidden here because it's the money.");
+  if (testnet) {
+    // Testnet (H1-F4): no Zodl build opens the card, so the link for this site is the card link and the step's one amber
+    // button. The gift.zodl.com form that Copy link and Share hand out (D4) stays, second and plain.
+    $('bearer-link-row').before($('bearer-here-row'));
+    $('copy-bearer-here-2').className = 'primary';
+    $('copy-bearer-here-2').textContent = 'Copy link';
+    $('bearer-actions').prepend($('copy-bearer-here-2'));
     $('copy-link').className = 'pill';
+    $('copy-link').textContent = 'Copy';
     $('bearer-link-row').append($('copy-link'));
+    $('share-link').className = 'secondary';
   } else {
-    $('copy-link').className = 'primary';
-    $('bearer-actions').prepend($('copy-link'));
+    $('bearer-link-row').after($('bearer-here-row'));
+    $('copy-bearer-here-2').className = 'pill';
+    $('copy-bearer-here-2').textContent = 'Copy';
+    $('bearer-here-row').append($('copy-bearer-here-2'));
+    $('copy-link').textContent = 'Copy link';
+    $('share-link').className = 'primary';
+    // No share sheet: Copy link is the share step's one amber button, under the ticket (presentation only).
+    if (canShare) {
+      $('copy-link').className = 'pill';
+      $('bearer-link-row').append($('copy-link'));
+    } else {
+      $('copy-link').className = 'primary';
+      $('bearer-actions').prepend($('copy-link'));
+    }
   }
   madeBy();
   shown(card, f);
@@ -841,11 +870,11 @@ async function makeSealed(live) {
   // unsealed card (Copy take-back link for Zodl) is in step 3's Details: on testnet nothing opens it (design Z2).
   const testnet = network !== 'm';
   setText('wayback-copy-line', s ? `It opens for ${state.reclaim.handle ? `@${normHandle(state.reclaim.handle)}` : `X account #${senderId}`} too, to take the money back.` : '');
+  // On testnet nothing opens the gift.zodl.com form, so the block is not shown at all (H1-F4); the way back is step 2's.
   setText('backup-head', s ? 'Extra backup: the take-back link' : 'Take-back link for Zodl');
-  setText('copy-backup', testnet ? 'Copy Zodl form (mainnet only)' : s ? 'Copy take-back link' : 'Copy take-back link for Zodl');
-  setText('backup-line', testnet
-    ? (s ? 'No Zodl build opens test cards yet. Your card link from step 2 is your way back.' : 'No Zodl build opens test cards yet. Use the take-back link from step 2.')
-    : 'Anyone holding it can take the money. Keep it in a password manager.');
+  setText('copy-backup', s ? 'Copy take-back link' : 'Copy take-back link for Zodl');
+  setText('backup-line', 'Anyone holding it can take the money. Keep it in a password manager.');
+  show('backup-block', !testnet);
   // The unsealed card is copied, never shown (G2: an unsealed link does not stay on screen; a sender screenshots this
   // result to post it). Without a reclaim copy, how to take the money back, and its claim-page link to copy (review 1).
   show('backup-how', !s);
