@@ -262,7 +262,7 @@ function warmUp() {
  *  whereas signing in or opening again costs a new attestation and one more of the card's opens. */
 function showRetry(on) {
   show('retry-key', on);
-  for (const id of ['signin-btn', 'mock-go', 'session-open']) $(id).classList.toggle('primary', !on);
+  for (const id of ['signin-btn', 'session-open']) $(id).classList.toggle('primary', !on);
 }
 
 function showClaimError(e) {
@@ -540,6 +540,7 @@ function showAmount(sum) {
   if (st.state === 'claimed' && minedSweep(sum)) Object.assign(st, { text: 'Moved out by your claim on this page.', warn: '' });
   show('claimed-kept', st.state === 'claimed' && !!st.warn && !!here.keepable); // the warning's "Your kept cards", as a link
   setText(row, st.text);
+  if (st.waitLine) setText('empty-line', st.waitLine);
   $(row).dataset.zats = String(sum.balanceZats);
   $(row).dataset.state = st.state;
   setDisplay(st.state === 'claimed' ? '0' : st.state === 'behind' ? '—' : zatsToZec(BigInt(sum.balanceZats)));
@@ -609,8 +610,15 @@ function setupHere() {
   // The store Zodl opens main-network cards only (it answered "Wrong Network" to a testnet card in the owner's final
   // round, BACKLOG G7): no store links for any other network (H1 fix 17).
   show('get-zodl', state.net === 'm');
-  show('zodl-testnet', state.net !== 'm');
+  show('zodl-testnet', state.net !== 'm'); // in Details: on testnet the page shows no Zodl step at all (H1-F4)
+  show('copy-gift', state.net === 'm');
   show('new-zodl-testnet', state.net !== 'm'); // the new card in Pass it on is on the same network
+  if (state.net !== 'm') {
+    // Testnet: the link for this site is the new card's link; the gift.zodl.com form (D4) stays, second and plain.
+    setText('new-link-name', 'Zodl form of the link');
+    setText('new-link-line', 'For Zodl on mainnet. Nothing opens it on testnet yet.');
+    $('copy-new').textContent = 'Copy';
+  }
   showViewerWays(state.net);
   // Address hints follow the card's network (a testnet card needs a testnet address).
   const ua = UA_PREFIX[state.net] || 'u1';
@@ -718,9 +726,10 @@ async function claimHere(kind, to) {
       cardGone = cardChainState(sum).state === 'claimed';
       throw new Error(refusal);
     }
-    const holds = `The card holds ${zatsToZec(BigInt(sum.balanceZats))} ZEC.`;
-    const moving = `${zatsToZec(BigInt(sum.sweepZats))} ZEC`;
-    const fee = `${zatsToZec(BigInt(sum.feeZats))} ZEC network fee`;
+    const unit = unitOf(state.net);
+    const holds = `The card holds ${zatsToZec(BigInt(sum.balanceZats))} ${unit}.`;
+    const moving = `${zatsToZec(BigInt(sum.sweepZats))} ${unit}`;
+    const fee = `${zatsToZec(BigInt(sum.feeZats))} ${unit} network fee`;
     // Money in the old Orchard pool is not swept: said on the same line, so it is seen while the rest moves.
     const orchard = sum.unsupportedOrchardZats > 0 ? ` ${orchardPartText(sum.unsupportedOrchardZats, state.net)}` : '';
     setText('here-balance', `${holds} Moving ${moving} after the ${fee}.${orchard}`);
@@ -821,6 +830,7 @@ async function claimHere(kind, to) {
     if (here.newCard && !$('new-card').hidden) passOnGate();
   } finally {
     here.busy = false;
+    paintBack();
   }
 }
 
@@ -961,7 +971,8 @@ function minedSweep(sum) {
  * note. Hidden once the card's money is gone or on its way out from this page (H1 fix 23).
  */
 function showZodl(on) {
-  for (const id of ['zodl-head', 'zodl-steps', 'copy-gift', 'redeem-note']) show(id, on);
+  for (const id of ['zodl-head', 'zodl-steps', 'redeem-note']) show(id, on);
+  show('copy-gift', on && state.net === 'm'); // no Zodl step on testnet (H1-F4)
   show('get-zodl', on && state.net === 'm');
 }
 
@@ -1776,7 +1787,9 @@ $('copy-keep').addEventListener('click', async (ev) => {
  */
 function openedFrame(net) {
   for (const el of document.querySelectorAll('.unit-name')) el.textContent = unitOf(net);
-  $('opened-as').after($('inapp'));
+  // A plain card's strip is part of its ticket (one block, not a fourth); a sealed card's stays under the sub-line.
+  if (document.querySelector('main').dataset.kind === 'plain') $('opened-ticket').append($('inapp'));
+  else $('opened-as').after($('inapp'));
   $('opened-fold').before($('session'));
 }
 
@@ -1789,6 +1802,43 @@ function setDisplay(text) {
 function keptTitle() {
   return $('kept-line').textContent.split('. ')[0] || 'Kept';
 }
+
+/**
+ * "‹ Back" in the step row: shown while the send form is open, or while Pass it on's new card is on screen with nothing
+ * moving into it, so those screens carry only their own task. It closes the form, or sets the new card aside the way
+ * opening the send form always has (passOnStartOver: the card stays kept in this browser and comes back on Pass it on).
+ */
+function backOffered() {
+  if (here.busy || here.done || $('here').hidden) return null;
+  if (!$('send-form').hidden) return 'send';
+  if (here.newCard && !$('new-card').hidden && !here.moveStarted && !here.sent.length) return 'pass';
+  return null;
+}
+function paintBack() {
+  $('here-back').classList.toggle('on', !!backOffered());
+}
+
+/**
+ * The balance line (what moves, the fee, an Orchard part that stays) sits in the ticket on screen: the new card's while
+ * Pass it on shows it (its own screen, without the old card's ticket), else the opened card's under its progress list.
+ */
+function placeBalance() {
+  const inNew = !$('new-card').hidden;
+  if (inNew && $('here-balance').parentElement.id !== 'new-card') $('new-holds').after($('here-balance'));
+  if (!inNew && $('here-balance').parentElement.id !== 'opened-ticket') $('here-progress').after($('here-balance'));
+}
+$('here-back').addEventListener('click', () => {
+  const what = backOffered();
+  if (what === 'send') show('send-form', false);
+  if (what === 'pass') {
+    passOnStartOver();
+    show('here-balance', false);
+    show('steps', false);
+  }
+  if (what) show('here-error', false);
+  paintBack();
+  scrollTo(0, 0);
+});
 
 /** The page's heading for what is on screen now; called whenever the page changes (MutationObserver below). */
 function paintTitle() {
@@ -1813,7 +1863,7 @@ function paintTitle() {
   else return;
   if ($('title').textContent !== t) $('title').textContent = t;
 }
-new MutationObserver(paintTitle).observe(document.querySelector('main'), {
+new MutationObserver(() => { paintTitle(); paintBack(); placeBalance(); }).observe(document.querySelector('main'), {
   subtree: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'data-zats', 'class'],
 });
 paintTitle();

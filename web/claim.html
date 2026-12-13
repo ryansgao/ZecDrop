@@ -13,14 +13,14 @@
 <main class="claim">
   <header class="top"><a class="brand" href="/">ZecDrop</a><span class="pill-net">Testnet</span></header>
   <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network are mocked.</p>
-  <nav class="steps-row" aria-label="Steps"><span class="prog"><span class="dashes" aria-hidden="true"><i></i><i></i></span><span class="sl" data-s="1">Step 1 of 2</span><span class="sl" data-s="2">Step 2 of 2</span><span class="sl" data-s="done">Done</span></span></nav>
+  <nav class="steps-row" aria-label="Steps"><button type="button" class="back" id="here-back">‹ Back</button><span class="prog"><span class="dashes" aria-hidden="true"><i></i><i></i></span><span class="sl" data-s="1">Step 1 of 2</span><span class="sl" data-s="2">Step 2 of 2</span><span class="sl" data-s="done">Done</span></span></nav>
   <h1 id="title" tabindex="-1">You've been sent ZEC</h1>
 
   <section id="bad-link" class="sub bad-link" role="alert" hidden></section>
-  <div id="bad-link-home" class="links"><a href="/">Go to ZecDrop</a></div>
+  <div id="bad-link-home" class="actions"><a class="button secondary" href="/">Go to ZecDrop</a></div>
 
   <section id="card" hidden>
-    <p id="who" class="sub">Only the X account it was sent to can open it. Sign in with X to check it's you.</p>
+    <p id="who" class="sub">Only the X account it was sent to can open it.<span class="who-signin"> Sign in with X to check it's you.</span></p>
     <section id="inapp" class="inapp" hidden>
       <p><span class="inapp-sealed">In X's viewer, X may ask you to log in again.</span><span class="inapp-plain">You can claim right here. This page's link is the money: paste it only in your own browser.</span><span id="inapp-zodl" hidden></span><span id="inapp-here" hidden></span><span id="inapp-keep" hidden></span></p>
       <a id="open-safari" class="button" hidden>Open in Safari</a>
@@ -28,6 +28,7 @@
       <span id="copy-page-note" hidden>Copied. Paste it in Safari or Chrome.</span>
     </section>
     <div id="claim-error" class="error" role="alert" hidden></div>
+    <p id="wrong-v2" class="sub" hidden>Or ask the sender for the original link.</p>
     <div class="ticket" id="card-ticket">
       <div class="row kv"><span class="k label">From</span><span class="v r"><span id="from">Not shown</span><span class="l2" id="from-l2"></span></span></div>
       <div class="row kv"><span class="k label">Amount</span><span class="v r"><span id="amount-note">Shown when it opens</span><span class="l2" id="amount-l2"></span></span></div>
@@ -53,7 +54,6 @@
       <button id="session-open" class="primary" type="button" hidden>Open the card</button>
       <button id="wrong-signout" class="primary" type="button" hidden>Sign out</button>
       <button id="retry-key" class="primary" type="button" hidden>Try again</button>
-      <p id="wrong-v2" class="line" hidden>Or ask the sender for the original link.</p>
     </div>
     <details class="fold">
       <summary>Details</summary>
@@ -74,12 +74,11 @@
     <p class="sub" id="opened-as"></p>
     <p id="here-off" class="alert note" hidden></p>
     <div class="ticket" id="opened-ticket">
-      <p class="label amount-label">Amount</p>
-      <p class="display" id="opened-big"><span id="opened-display"></span><span class="unit unit-name">testnet ZEC</span></p>
+      <div class="row kv" id="amount-row"><span class="k label amount-label">Amount</span><span class="v r"><span id="opened-big"><span id="opened-display"></span> <span class="unit-name">testnet ZEC</span></span></span></div>
       <p id="opened-amount" class="line" hidden></p>
       <p id="amount-warn" class="alert note" role="alert" hidden></p>
       <div class="ticket-split"></div>
-      <div class="wait" id="empty-wait"><span class="dot pulse" aria-hidden="true"></span><div class="wbody"><b class="wt-static">Waiting for the money</b><span class="wline">If it stays empty, ask the sender.</span></div></div>
+      <div class="wait" id="empty-wait"><span class="dot pulse" aria-hidden="true"></span><div class="wbody"><b class="wt-static">Waiting for the money</b><span class="wline" id="empty-line">If it stays empty, ask the sender.</span></div></div>
       <p class="line" id="race-note" hidden></p>
       <p class="line" id="moves-all">Moves all of it in one private transaction. The key never leaves this browser.</p>
       <div class="row end" id="recheck-row"><span></span><button id="amount-recheck" class="pill" type="button" hidden>Check again</button></div>
@@ -109,8 +108,8 @@
             <label for="send-to">Your Zcash address</label>
             <input id="send-to" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="u1…">
           </div>
-          <p class="line">A shielded address. <span class="testnet-only" hidden>On testnet, from a testnet wallet.</span></p>
-          <details id="wallets">
+          <p class="line">A shielded address<span class="testnet-only" hidden> from a testnet wallet (<span class="ua-prefix">u1</span>…)</span>.</p>
+          <details id="wallets" class="mainnet-only">
             <summary>Which wallets can take it?</summary>
             <ul>
               <li class="mainnet-only">Shielded addresses work: Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge, Gemini.</li>
@@ -124,15 +123,15 @@
       </div>
       <div class="links" id="gift-links">
         <button id="copy-gift" class="textlink" type="button">Copy link for Zodl</button>
-        <p id="zodl-testnet" class="line" hidden>No Zodl build opens test cards yet. Claim it here instead.</p>
       </div>
       <div id="here-error" class="error" role="alert" hidden></div>
 
+      <p class="sub" id="pass-sub">A new card link for someone else. Whoever has it can take the money.</p>
       <div id="new-card" class="ticket" hidden>
-        <div class="row"><span class="v">New card link<span class="l2">Hidden here because it's the money.</span></span><button id="copy-new" class="pill" type="button">Copy link</button></div>
-        <textarea id="new-link" class="key-holder" readonly rows="3" spellcheck="false" tabindex="-1" aria-hidden="true"></textarea>
-        <div class="row" id="new-here-row"><span class="v">Link for this site<span class="l2" id="new-zodl-testnet" hidden>Zodl can't open test cards yet. Send them this one.</span></span><button id="copy-new-here" class="pill" type="button">Copy</button></div>
+        <div class="row" id="new-here-row"><span class="v">New card link<span class="l2" id="new-zodl-testnet" hidden>Opens on this site, in their browser. Hidden here because it's the money.</span></span><button id="copy-new-here" class="pill" type="button">Copy link</button></div>
         <code id="new-here-link" class="key-holder"></code>
+        <div class="row" id="new-link-row"><span class="v"><span id="new-link-name">New card link</span><span class="l2" id="new-link-line">Hidden here because it's the money.</span></span><button id="copy-new" class="pill" type="button">Copy link</button></div>
+        <textarea id="new-link" class="key-holder" readonly rows="3" spellcheck="false" tabindex="-1" aria-hidden="true"></textarea>
         <div class="ticket-split"></div>
         <p class="line" id="new-holds">It holds <b id="new-total"></b> <span class="unit-name">testnet ZEC</span> once the move confirms, about 4 minutes after the first block.<span id="new-amount" hidden></span></p>
         <p id="new-card-restored" class="line" hidden>This browser made this card earlier. If the money moved, it's in this card.</p>
@@ -162,6 +161,7 @@
       <summary>Details</summary>
       <div class="fold-body">
         <p class="keep-fact">Keep moves it into a new card only your X account can open. The sender can't take it back then.</p>
+        <p id="zodl-testnet" hidden>No Zodl build opens test cards yet, so claim it on this page.</p>
         <p class="testnet-only" hidden>Money in the old Orchard pool stays on the card on testnet; this page can't move it.</p>
         <p>Card address: <code id="card-address" class="wrap"></code></p>
         <p id="redeem-note">Until you claim it, anyone with a copied link can take it.</p>
