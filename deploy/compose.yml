@@ -1,6 +1,10 @@
 # ZecDrop API host: an Envoy front (127.0.0.1:8820 on the server; a tunnel publishes it) + attestor + relayer.
 # Run from the repo root: docker compose -f deploy/compose.yml -p zecdrop up -d --build
+# `name: zecdrop` below makes a plain `docker compose up` in deploy/ use the live project too (without it, the folder
+# name "deploy" starts a second project that fails on the network pool).
 # Secrets live in deploy/.env and deploy/secrets/ on the server (never committed). See deploy/README.md.
+name: zecdrop
+
 x-locked: &locked
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
