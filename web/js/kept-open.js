@@ -102,9 +102,18 @@ const failure = (text, code = null) => Object.assign(new Error(text), { text, co
  * module (common.js loadCardModule). Returns { gift, address, height }: `gift` is the card's unsealed link (the money:
  * held by the page, never stored). `onStage('signin' | 'key' | 'open')` follows the steps.
  */
-export async function openKept(row, xId, config, cards, onStage = () => {}) {
-  const link = row.link;
-  const env = link.recipient;
+export function openKept(row, xId, config, cards, onStage = () => {}) {
+  return openSealed(row.link, row.link.recipient, xId, config, cards, { onStage });
+}
+
+/**
+ * Opens envelope `env` of sealed link `link` (parseSealedLink) for account `xId`: one key release, the same steps as a
+ * kept card. The confirm page uses it with a request card's sender envelope (the take-back copy) to check, from any tab
+ * or device, whether the money reached a card that another page marked sent. `amount` goes into the card's link (as the
+ * card was made). Returns { gift, address, height }.
+ */
+export async function openSealed(link, env, xId, config, cards, { amount = null, onStage = () => {} } = {}) {
+  const kept = env === link.recipient && !link.sender;
   const n = link.network;
   onStage('signin');
   const kn = await cardKeyNetwork(n, config);
@@ -151,9 +160,10 @@ export async function openKept(row, xId, config, cards, onStage = () => {}) {
   try {
     secret = openEnvelope(env, d, xId, n, { mpkG2Hex: kn.mpk, ...(kn.hashToG1 ? { hashToG1: kn.hashToG1 } : {}), ...(link.meta ? { meta: link.meta } : {}) });
   } catch (e) {
-    throw failure(e.code === 'decrypt-failed' ? "This kept card doesn't open with your X account." : `Couldn't open your kept card (${e.message}).`);
+    const what = kept ? 'kept card' : 'card';
+    throw failure(e.code === 'decrypt-failed' ? `This ${what} doesn't open with your X account.` : `Couldn't open your ${what} (${e.message}).`);
   }
-  const card = await cards.makeCard(toHex(secret), n, link.height, null);
+  const card = await cards.makeCard(toHex(secret), n, link.height, amount);
   secret.fill(0);
   if (!card?.link?.startsWith('https://gift.zodl.com/#')) throw failure('The card module gave no card link.');
   return { gift: card.link, address: card.address, height: link.height };

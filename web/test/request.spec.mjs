@@ -34,8 +34,8 @@ const funded = (zats) => scan({ balanceZats: zats, spendableZats: zats, notes: 1
  * answers the fee by withChange; `pay` sends progress (proving, broadcasting with `txid`) and answers. Calls go to
  * window.__engineCalls.
  */
-async function stubEngine(page, { kept = [scan()], card = [scan()], fees = { change: 3000, noChange: 2000 }, txid = 'ab'.repeat(32), payError = null } = {}) {
-  await page.addInitScript(({ kept, card, fees, txid, payError }) => {
+async function stubEngine(page, { kept = [scan()], card = [scan()], fees = { change: 3000, noChange: 2000 }, txid = 'ab'.repeat(32), payError = null, broadcastError = null } = {}) {
+  await page.addInitScript(({ kept, card, fees, txid, payError, broadcastError }) => {
     window.__engineCalls = [];
     window.__card = card;
     const n = { kept: 0, card: 0 };
@@ -58,6 +58,8 @@ async function stubEngine(page, { kept = [scan()], card = [scan()], fees = { cha
           // The first pay in this tab fails (remembered across a reload).
           if (payError && !sessionStorage.getItem('test-pay-failed')) return sessionStorage.setItem('test-pay-failed', '1'), send({ error: payError });
           send({ progress: { stage: 'broadcasting', txid, targetHeight: 4_700_011, expiryHeight: 4_700_051, feeZats: m.change ? fees.change : fees.noChange } });
+          // The first broadcast in this tab answers with this error (refused, busy, or its answer lost).
+          if (broadcastError && !sessionStorage.getItem('test-broadcast-failed')) return sessionStorage.setItem('test-broadcast-failed', '1'), send({ error: broadcastError });
           send({ progress: { stage: 'broadcast', txid } });
           return send({ result: { txid, feeZats: m.change ? fees.change : fees.noChange } });
         }
@@ -67,7 +69,7 @@ async function stubEngine(page, { kept = [scan()], card = [scan()], fees = { cha
       }
       terminate() {}
     };
-  }, { kept, card, fees, txid, payError });
+  }, { kept, card, fees, txid, payError, broadcastError });
 }
 
 /** /api/config with a light-wallet server, fast polls and a short quote hold. */
@@ -295,7 +297,7 @@ test('sender, kept balance covers it: $10 at $725 from the balance with change s
   expect(problems).toEqual([]);
 });
 
-test('the balance opens on load once per tab (prefetch guard); a reload offers "Open my balance" instead', async ({ context, page, baseURL, request }) => {
+test('the balance opens on load once per request in this browser (prefetch guard); a reload offers "Open my balance" instead', async ({ context, page, baseURL, request }) => {
   await topUp(context, baseURL);
   const r = await signed(request);
   await chainConfig(page);
@@ -471,5 +473,194 @@ test('proving fails after the request is marked: said so, and the next tap pays 
   expect(posts).toEqual(['/api/attestor/drops', '/api/attestor/keeps', '/api/attestor/requests/P']); // no second card, change card or mark
   const st = await (await request.get(`/api/attestor/requests/${r.p}?e=${r.fragment.match(/&e=(\d+)/)[1]}`)).json();
   expect(st.status).toBe('sent');
+  expect(problems).toEqual([]);
+});
+
+// ---- fixes after the independent check (2026-12-13) ----
+
+const postsOf = (page) => {
+  const posts = [];
+  page.on('request', (q) => q.method() === 'POST' && /\/api\/attestor\/(drops|requests\/\d+|keeps)$/.test(q.url()) && posts.push(new URL(q.url()).pathname.replace(/\d+$/, 'P')));
+  return posts;
+};
+const status = async (request, r) => (await request.get(`/api/attestor/requests/${r.p}?e=${r.fragment.match(/&e=(\d+)/)[1]}`)).json();
+
+test('marked, then the tab is lost before any money moved: a new tab never says Sent; Check the card finds it empty and pays into the same card', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL);
+  const r = await signed(request);
+  await chainConfig(page);
+  await stubEngine(page, { kept: [funded(5_000_000)], payError: 'prove: out of memory' });
+  await page.goto(r.path);
+  await page.locator('#send').click();
+  await expect(page.locator('#error')).toContainText('no money moved');
+  const first = (await page.evaluate(() => window.__engineCalls)).find((c) => c.op === 'pay');
+  expect((await status(request, r)).status).toBe('sent');
+  await page.close(); // X's viewer closed: its sessionStorage record is gone
+
+  // The sender taps the bot's link again: a fresh viewer, no record of its own.
+  const again = await context.newPage();
+  const problems = guard(again, baseURL);
+  const posts = postsOf(again);
+  await chainConfig(again);
+  await stubEngine(again, { kept: [funded(5_000_000)], card: [scan()] });
+  await again.goto(r.path);
+  await expect(again.locator('main')).toHaveAttribute('data-face', 'check');
+  await expect(again.locator('#title')).not.toContainText('Sent');
+  await expect(again.locator('#tell')).toBeHidden();
+  await again.locator('#check-btn').click();
+  // Opened with the sender's own copy, scanned: nothing in it. The sender face, locked to the card's amount.
+  await expect(again.locator('main')).toHaveAttribute('data-face', 'sender', { timeout: 30_000 });
+  await expect(again.locator('#error')).toContainText("No money has reached this card yet");
+  if (await again.locator('#open-balance').isVisible()) await again.locator('#open-balance').click();
+  await expect(again.locator('#send')).toBeEnabled({ timeout: 30_000 });
+  await again.locator('#send').click();
+  await expect(again.locator('main')).toHaveAttribute('data-face', 'sent', { timeout: 30_000 });
+  const pays = (await again.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'pay');
+  expect(pays).toHaveLength(1);
+  expect(pays[0].outputs).toEqual(first.outputs); // the same card, the same amount
+  expect(posts.filter((p) => p !== '/api/attestor/keeps')).toEqual([]); // no second card, no second mark
+  expect(problems).toEqual([]);
+});
+
+test('Check the card on a card that holds the money: Sent, and nothing is paid', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL);
+  const r = await signed(request, { a: '0.05', u: 'zec' });
+  await chainConfig(page);
+  await stubEngine(page, { card: [scan()] });
+  await page.goto(r.path);
+  await page.locator('#wallet-instead').click();
+  await page.locator('#send').click();
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'pay', { timeout: 30_000 });
+  await page.close();
+  const again = await context.newPage();
+  await chainConfig(again);
+  await stubEngine(again, { card: [funded(5_010_000)] });
+  await again.goto(r.path);
+  await expect(again.locator('main')).toHaveAttribute('data-face', 'check');
+  await again.locator('#check-btn').click();
+  await expect(again.locator('main')).toHaveAttribute('data-face', 'sent', { timeout: 30_000 });
+  expect((await again.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'pay')).toHaveLength(0);
+});
+
+test('a broadcast the network refuses or rate-limits: nothing moved, the balance stays, and Send tries again into the same card', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL);
+  for (const broadcastError of ['server: transaction rejected: tx-expiring-soon', 'server: SendTransaction: local_rate_limited']) {
+    const r = await signed(request);
+    const p = await context.newPage();
+    const problems = guard(p, baseURL);
+    await chainConfig(p);
+    await stubEngine(p, { kept: [funded(5_000_000)], broadcastError });
+    await p.goto(r.path);
+    if (await p.locator('#open-balance').isVisible()) await p.locator('#open-balance').click();
+    await expect(p.locator('#send')).toBeEnabled({ timeout: 30_000 });
+    const emptied = () => p.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('zecdrop-kept-emptied') || '{}')).length);
+    const emptiedBefore = await emptied();
+    await p.locator('#send').click();
+    await expect(p.locator('#error')).toContainText('Nothing moved', { timeout: 30_000 });
+    await expect(p.locator('#error')).not.toContainText("Don't pay again");
+    await expect(p.locator('main')).toHaveAttribute('data-face', 'sender');
+    expect(await emptied(), broadcastError).toBe(emptiedBefore); // the kept card still counts as balance here
+    await expect(p.locator('#send')).toBeEnabled();
+    await p.locator('#send').click();
+    await expect(p.locator('main')).toHaveAttribute('data-face', 'sent', { timeout: 30_000 });
+    const pays = (await p.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'pay');
+    expect(pays).toHaveLength(2);
+    expect(pays[1].outputs).toEqual(pays[0].outputs);
+    // The change card's spending link is held by the page only, never written to storage.
+    const rec = await p.evaluate((k) => JSON.parse(sessionStorage.getItem(k)), `zecdrop-r:${r.p}`);
+    expect(rec.change.address).toMatch(/^utest1/);
+    expect(rec.change.link).toBeUndefined();
+    expect(problems).toEqual([]);
+    await p.close();
+  }
+});
+
+test('short balance, the broadcast answer lost: the QR for the rest is shown, and again after a reload', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL);
+  const r = await signed(request, { a: '0.05', u: 'zec' });
+  await chainConfig(page);
+  await stubEngine(page, { kept: [funded(2_000_000)], card: [scan()], broadcastError: `server: SendTransaction: connection reset` });
+  await page.goto(r.path);
+  await page.locator('#send').click();
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'pay', { timeout: 30_000 });
+  await expect(page.locator('#fund-qr-box')).toBeVisible();
+  await expect(page.locator('#fund-request-amount')).toHaveText('0.03012');
+  await page.reload();
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'pay');
+  await expect(page.locator('#fund-request-amount')).toHaveText('0.03012');
+  expect((await page.evaluate(() => window.__engineCalls)).filter((c) => c.op === 'pay')).toHaveLength(0);
+});
+
+test('a second tab of the same sender does not open the balance by itself (each open is a key release): it offers Open my balance', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL);
+  const r = await signed(request);
+  await chainConfig(page);
+  await stubEngine(page, { kept: [funded(5_000_000)] });
+  await page.goto(r.path);
+  await expect(page.locator('#from-l2')).toContainText('0.05 testnet ZEC');
+  const other = await context.newPage();
+  await chainConfig(other);
+  await stubEngine(other, { kept: [funded(5_000_000)] });
+  const attests = [];
+  other.on('request', (q) => q.url().endsWith('/api/attestor/session/attest') && attests.push(q.url()));
+  await other.goto(r.path);
+  await expect(other.locator('main')).toHaveAttribute('data-face', 'sender');
+  await expect(other.locator('#open-balance')).toBeVisible();
+  await expect(other.locator('#from-l2')).toHaveText('Not opened yet.');
+  expect(attests).toHaveLength(0);
+});
+
+test('a USD request whose price is slow: the balance waits for it, and an older kept card that covers it is used', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL);
+  await topUp(context, baseURL);
+  const r = await signed(request);
+  await page.route('**/api/attestor/price/zec-usd', async (route) => {
+    await new Promise((f) => setTimeout(f, 1500));
+    await route.fulfill({ json: { usd_per_zec: '725.0000', testnet: true, label: 'Testnet coins, priced as if they were ZEC.' } });
+  });
+  await chainConfig(page);
+  // Newest kept card: 0.001; the older one: 0.05.
+  await stubEngine(page, { kept: [funded(100_000), funded(5_000_000)] });
+  await page.goto(r.path);
+  await expect(page.locator('#from-main')).toHaveText('Your balance', { timeout: 30_000 });
+  await expect(page.locator('#from-l2')).toContainText('0.05 testnet ZEC');
+});
+
+test('spending a kept card that also holds newer, unsettled money does not hide it from the balance', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL);
+  const r = await signed(request);
+  await chainConfig(page);
+  await stubEngine(page, { kept: [scan({ balanceZats: 6_000_000, spendableZats: 5_000_000, pendingZats: 1_000_000, notes: 2, spendableNotes: 1, blocksToWait: 4 })] });
+  await page.goto(r.path);
+  await expect(page.locator('#send')).toBeEnabled({ timeout: 30_000 });
+  await page.locator('#send').click();
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'sent', { timeout: 30_000 });
+  const emptied = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('zecdrop-kept-emptied') || '{}')).length);
+  expect(emptied).toBe(0);
+});
+
+test('back from X sign-in without this tab\'s stash: says to tap the bot\'s link again, not "unconfirmed"', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.goto('/r/1800000000000000001#signed_in=1');
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'lost');
+  await expect(page.locator('#title')).toHaveText('Open the request again');
+  await expect(page.locator('#sub')).toContainText("@zecdrop's reply");
+  await expect(page.locator('#go-link')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+test('/k: after the mock sign-in by its own button, one tap on Add to my ZecDrop balance makes one kept card', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await chainConfig(page);
+  await stubEngine(page, { kept: [scan()] });
+  const keeps = postsOf(page);
+  await page.goto('/k');
+  await page.locator('#signin-btn').click();
+  await page.locator('#mock-id').fill('7777');
+  await page.locator('#mock-go').click();
+  await page.locator('#topup-btn').click();
+  await expect(page.locator('#topup')).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(500);
+  expect(keeps.filter((k) => k === '/api/attestor/keeps')).toHaveLength(1);
   expect(problems).toEqual([]);
 });
