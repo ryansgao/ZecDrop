@@ -88,22 +88,26 @@ async function main() {
       hereOff: hereOn ? null : (await page.locator('#here-off').textContent()).trim(),
     });
     if (!hereOn) throw new Error('claiming in the browser is off on this page');
-    // The amount comes from the chain, not from the link (FORMAT rev 3): the page scans right after opening.
+    // The amount comes from the chain, not from the link (FORMAT rev 3): the page scans right after opening. The row's
+    // data-state (util.js cardChainState: 'checking' while it reads, then ready / pending / partial / unfunded / behind /
+    // claimed) is what this waits on, not its wording, which changes with design rounds.
     const amountRow = page.locator('#opened-amount');
-    await page.waitForFunction(() => /on the Zcash network|already claimed|could not read/.test(document.getElementById('opened-amount')?.textContent || ''),
-      null, { timeout: 180_000 }).catch(() => {});
+    await page.locator('#opened-amount[data-state]:not([data-state="checking"])').waitFor({ timeout: 180_000 }).catch(() => {});
     const amountText = (await amountRow.textContent()).trim();
-    // (an already-claimed card reads "already claimed: nothing is left on this card": still read from the chain)
+    const amountState = await amountRow.getAttribute('data-state');
+    // (an already-claimed card is 'claimed': still read from the chain)
     report('claim page shows the card\'s on-chain balance as its amount right after opening',
-      /on the Zcash network|already claimed/.test(amountText) && (await amountRow.getAttribute('data-zats')) !== null,
-      { amountText, zats: await amountRow.getAttribute('data-zats'), warn: (await page.locator('#amount-warn').textContent()).trim() || null,
+      ['ready', 'claimed'].includes(amountState) && (await amountRow.getAttribute('data-zats')) !== null,
+      { amountState, amountText, zats: await amountRow.getAttribute('data-zats'), warn: (await page.locator('#amount-warn').textContent()).trim() || null,
         scanMs: Date.now() - t0 });
 
     let newLink = null;
     if (expectError && !(await page.locator('#here-actions').isVisible())) {
-      // An already-claimed card offers no claim buttons: the warning under the amount is the refusal.
-      const text = (await page.locator('#amount-warn').textContent()).trim();
-      report(`claim page refuses: "${expectError}" (no claim buttons)`, text.includes(expectError) && !(await page.locator('#copy-gift').isVisible()), { pageError: text });
+      // An already-claimed card offers no claim buttons: the amount row's state 'claimed' (and the warning under it) is
+      // the refusal. --expect-error only names the case here; the page's wording is reported, not matched.
+      const text = `${(await amountRow.textContent()).trim()} ${(await page.locator('#amount-warn').textContent()).trim()}`;
+      report(`claim page refuses: "${expectError}" (amount row 'claimed', no claim buttons)`,
+        amountState === 'claimed' && !(await page.locator('#copy-gift').isVisible()), { amountState, pageText: text });
       report('no CSP violation, page error or off-origin request during the flow', problems.length === 0, { problems });
       console.log(JSON.stringify({ result: { oldLink, newLink: null, txid: null } }));
       return;
@@ -135,13 +139,17 @@ async function main() {
         !proving && newLink === shown && (live ? /^https:\/\/gift\.zodl\.com\/#v=1&key=zgifttest1[a-z0-9]+&height=[0-9]+&amount=[0-9.]+$/ : /^https:\/\/gift\.zodl\.com\/#v=1&key=zgiftregtest1[a-z0-9]+&height=[0-9]+&amount=[0-9.]+$/).test(newLink) &&
           hereLink === `${origin}/c#${newLink.split('#')[1]}` && newLink !== oldLink,
         { newLinkAmount: new URL(newLink.replace('#', '?')).searchParams.get('amount'), balance: (await page.locator('#here-balance').textContent()).trim() });
-      // The money moves only after the new link is saved: nothing is proved or sent until Copy succeeds.
+      // The money moves only after the new link is saved: nothing is proved or sent until Copy succeeds. On testnet and
+      // regtest the new card's Copy is #copy-new-here (this site's /c# link: no Zodl build opens a testnet card, design
+      // D4); the gift.zodl.com form's #copy-new is folded away in Details.
       await page.waitForTimeout(2_000);
       const gated = (await page.locator('#pass-start').isDisabled()) && !(await page.locator('#tx').isVisible()) && sends === 0;
-      await page.locator('#copy-new').click();
+      const zodlCopyHidden = !(await page.locator('#copy-new').isVisible());
+      await page.locator('#copy-new-here').click();
       const copied = await page.evaluate(() => navigator.clipboard.readText());
-      report('no money moves until the new card link is copied; Copy then enables the move', gated && copied === newLink &&
-        (await page.locator('#pass-start').isEnabled()), { sendTransactionBeforeCopy: sends });
+      report('no money moves until the new card link is copied; Copy (this site\'s link, the Zodl form hidden) then enables the move',
+        gated && zodlCopyHidden && copied === hereLink && (await page.locator('#new-saved').isChecked()) &&
+        (await page.locator('#pass-start').isEnabled()), { sendTransactionBeforeCopy: sends, zodlCopyHidden, copiedIsHereLink: copied === hereLink });
       await page.locator('#pass-start').click();
     } else if (action === 'send') {
       if (!to) throw new Error('--to is required for --action send');
@@ -168,9 +176,11 @@ async function main() {
       tip: tip1, text: (await page.locator('#confirmations').textContent()).trim(),
     });
     const tip10 = live ? null : mine(9);
-    await page.locator('#step-confirm[data-state="done"]').waitFor({ timeout: confirmTimeout });
-    report('page shows 10 confirmations and says it is done', /Done/.test(await page.locator('#confirmations').textContent()), {
-      tip: tip10, text: (await page.locator('#confirmations').textContent()).trim(),
+    // The steps list is hidden in the current design (its states still drive the page): wait on the attribute only.
+    await page.locator('#step-confirm[data-state="done"]').waitFor({ state: 'attached', timeout: confirmTimeout });
+    const n10 = Number(await page.locator('#tx').getAttribute('data-n'));
+    report('page shows 10 confirmations and says it is done', n10 >= 10, {
+      tip: tip10, n: n10, title: (await page.locator('#tx-title').textContent()).trim(), text: (await page.locator('#confirmations').textContent()).trim(),
     });
 
     report('no CSP violation, page error or off-origin request during the flow', problems.length === 0, { problems });

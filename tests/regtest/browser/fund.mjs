@@ -100,27 +100,27 @@ async function main() {
     // Pay exactly what the QR code says; one block, no more.
     harness(['fund', '--uri', uri, '--then-mine', '0']);
     s = await waitState('seen');
-    report('send page: seen in a block, 1 of 10 confirmations, request hidden', s.state === 'seen' &&
-      s.text.startsWith(`Seen in a block: ${fund} ZEC on the card, 1 of 10 confirmations`) && !(await page.locator('#fund-request').isVisible()), s);
+    // States from util.js fundingState (the page's data-state); of the wording only the amount is checked.
+    report('send page: seen in a block, fewer than 10 confirmations, request hidden', s.state === 'seen' &&
+      s.text.startsWith(`${fund} `) && !(await page.locator('#fund-request').isVisible()), s);
 
     harness(['mine', '--blocks', '9']);
     s = await waitState('funded');
-    report('send page: funded once the payment has 10 confirmations', s.state === 'funded' &&
-      s.text === `Funded: ${fund} ZEC on the card, with the 10 confirmations a claim needs. The recipient can claim it now.`, s);
+    report('send page: funded once the payment has 10 confirmations', s.state === 'funded' && s.text.startsWith(`${fund} `), s);
 
     // The card opens with what the request asked for, read from the chain by the claim page.
     const claim = await context.newPage();
     claim.on('console', (m) => /Content Security Policy|Refused to/i.test(m.text()) && problems.push(`console: ${m.text()}`));
     claim.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
     await claim.goto(`${base}/c#${link.split('#')[1]}`);
-    await claim.waitForFunction(() => /on the Zcash network|could not read/.test(document.getElementById('opened-amount')?.textContent || ''),
-      null, { timeout: 120_000 }).catch(() => {});
+    await claim.locator('#opened-amount[data-state]:not([data-state="checking"])').waitFor({ timeout: 120_000 }).catch(() => {});
     const row = claim.locator('#opened-amount');
     const text = (await row.textContent()).trim();
     const zats = await row.getAttribute('data-zats');
+    const state = await row.getAttribute('data-state');
     const want = String(Math.round(Number(fund) * 1e8));
     report('claim page opens the card funded from the QR code with face value + fee reserve on the chain, all confirmed',
-      zats === want && text === `${fund} ZEC on the Zcash network` && (await claim.locator('#amount-warn').isHidden()), { text, zats, want });
+      zats === want && state === 'ready' && (await claim.locator('#amount-warn').isHidden()), { state, text, zats, want });
 
     report('no CSP violation, page error or off-origin request during the flow', problems.length === 0, { problems });
     console.log(JSON.stringify({ result: { link, uri } }));

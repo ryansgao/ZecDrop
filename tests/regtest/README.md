@@ -22,10 +22,18 @@ PAY_ONLY=1 tests/regtest/run.sh      # steps 1-6, then only step 9 (partial spen
 failed. Payments: `c53b2ffb…` (E → 15,010,000 + change 24,998,000, fee 2,000), `3a7c37c0…` (F + G, 2 spends → 25,010,000
 + change 5,008,000, fee 2,000), `38100d07…` (browser, H → 10,010,000 + change 19,998,000, fee 2,000); proving 19.7-20.2 s
 (Node peak RSS 240-247 MB). `NU8=1 PAY_ONLY=1`: `out/run-20261213T084552Z.jsonl` (Zebra 8.0.0-rc.1), 63 checks, 0 failed,
-all three payments v6 on branch `42e13092` at heights 148 / 180 / 201, 2 actions, fee 2,000. **The full run (`run.sh`) fails at step 7 on main 08c0dcc, before step 9:** `browser/claim.mjs`
+all three payments v6 on branch `42e13092` at heights 148 / 180 / 201, 2 actions, fee 2,000. ~~**The full run (`run.sh`) fails at step 7 on main 08c0dcc, before step 9:** `browser/claim.mjs`
 expects the claim page's old text (`on the Zcash network`, now `On the Zcash network`) and the old `#copy-new` button (hidden
-on testnet/regtest since D4; the page shows `#copy-new-here`), so it waits 180 s and then cannot click. The pages were
-not changed on this branch; the script needs updating to the current claim page.
+on testnet/regtest since D4; the page shows `#copy-new-here`), so it waits 180 s and then cannot click.~~
+
+**Full run green again (2026-12-13, branch `fix-regtest-claim`):** `out/run-20261213T101420Z.jsonl` (Zebra 7.2.0), 119
+checks + the unit test, 0 failed; `NU8=1`: `out/run-20261213T101807Z.jsonl` (Zebra 8.0.0-rc.1), 119 + the unit test, 0 failed. The browser scripts had drifted from the claim and send pages redesigned
+on 12 Dec (pages unchanged; only the scripts were fixed). They now wait on the pages' own state attributes, not their
+wording: `#opened-amount[data-state]` (util.js `cardChainState`: `ready`, `claimed`, …) for the amount and for the
+already-claimed refusal, `#fund-status[data-state]` (`fundingState`) with only the amount checked in its text,
+`#tx[data-n]` for 10 confirmations, and `#step-confirm[data-state="done"]` as attached (the steps list is hidden now).
+Pass it on copies with `#copy-new-here` (this site's `/c#` link, design D4) and checks that `#copy-new` is hidden.
+**Rule for the scripts: match ids and `data-*` attributes, never visible wording**, which changes every design round.
 
 **NU8 (2026-12-12, BACKLOG G4).** `NU8=1` runs the same steps on `zfnd/zebra:8.0.0-rc.1` with `zebrad-nu8.toml` (NU8 at
 height 8; Zebra 7.2.0 refuses that key, so the default run stays on 7.2.0 with `zebrad.toml`, which stops at NU7). The
@@ -53,7 +61,7 @@ appends a JSON line with its evidence (txids, pool values, balances) to `out/run
 | 9 | Partial spend (bot design 3.1, engine `buildPayment`) | Node (`bin/zcard-engine.mjs pay`): card E (0.4 ZEC) pays a new 0.15 ZEC card (face + 10,000) and the rest minus the fee to a fresh change card; cards F (0.2) + G (0.1) pay a 0.25 ZEC card + change **in one transaction** (two spends, each card's own key); headless Chromium (`browser/pay.mjs`, the engine and card modules loaded into the claim page under its CSP, gRPC-web through the same-origin route): card H (0.3) pays a 0.1 ZEC card + change. Both new card links exist before any proof. Harness `paid` (`zcash_client_sqlite` wallets restored from the links): tx v6, Ironwood only, node's branch, fee = upstream ZIP 317 marginal fee × actions (2,000 for 2 actions); paying cards empty; recipient card holds exactly face + 10,000, spendable; change card holds input − output − fee, spendable, link without amount; paying cards' keys recover no output (OVK discarded). Then the engine opens both new cards and finds the same values | **pass** |
 | – | Offline guard | `cargo test`: the wallet's activation heights equal `zebrad.toml` (mutation-checked: changing NU7 to 8 fails it) | **pass** |
 
-Last full runs: see NU8 above (2026-12-12). Before: `out/run-20261211T094005Z.jsonl` (2026-12-11), 63 checks, 0 failed. Earlier: `out/run-20261204T030128Z.jsonl`, 58 checks + the unit test (steps 1-6 also all pass at
+Last full runs: see "Full run green again" above (2026-12-13). Before: `out/run-20261211T094005Z.jsonl` (2026-12-11), 63 checks, 0 failed. Earlier: `out/run-20261204T030128Z.jsonl`, 58 checks + the unit test (steps 1-6 also all pass at
 0.00005001 ZEC; see finding 1 for 0.00005 and below). In-browser claim: 21-22 s from opening the page to broadcast,
 WASM memory 100 MB; Node: 19.6 s to build and prove, peak RSS 234 MB.
 
