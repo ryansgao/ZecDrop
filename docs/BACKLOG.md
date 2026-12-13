@@ -125,7 +125,7 @@ The no-app claim path in the browser is the main path; Zodl is a nice-to-have fo
 
 ## Deferred by rule
 
-- Mainnet: near/mpc maintainers' sign-off on CKD-as-IBE, then lock the gate (no full-access key, no upgrade), per-card
+- Mainnet: near/mpc maintainers' sign-off on CKD-as-IBE (asked 2026-12-13: https://github.com/near/mpc/issues/5630), then lock the gate (no full-access key, no upgrade), per-card
   caps. Project rule; ask the owner before any real-money step.
 - Before mainnet, from the G2 review (each confirmed, none exploitable on testnet today; all wait on the mainnet work above):
   - **Bind an attestation to its gate account.** The signed message carries the network letter but no gate, so one
