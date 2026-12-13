@@ -23,10 +23,24 @@ import { BAD_LINK_TEXT, engineErrorDetail, replaceCardQuestion, SENDER_CHECK_FAI
 import { keptRowLines, noBreakName, redeemNoteText } from '../js/util.js'; // design Z2 gaps
 
 test('bot send link fragment: valid values kept, invalid dropped', () => {
-  assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678' });
-  assert.deepEqual(parseSendFragment('#to=@alice&a=1e3&from=0123'), { to: null, amount: null, from: null });
-  assert.deepEqual(parseSendFragment('#to=1&to=2'), { to: null, amount: null, from: null });
-  assert.deepEqual(parseSendFragment(''), { to: null, amount: null, from: null });
+  assert.deepEqual(parseSendFragment('#to=1234&a=0.05&from=5678'), { to: '1234', amount: '0.05', from: '5678', handle: null });
+  assert.deepEqual(parseSendFragment('#to=@alice&a=1e3&from=0123'), { to: null, amount: null, from: null, handle: null });
+  assert.deepEqual(parseSendFragment('#to=1&to=2'), { to: null, amount: null, from: null, handle: null });
+  assert.deepEqual(parseSendFragment(''), { to: null, amount: null, from: null, handle: null });
+});
+
+test('send link handle hint h= (FORMAT-v1 §6): X handle rules, case kept, no @; ignored when to= is there; invalid dropped', () => {
+  assert.deepEqual(parseSendFragment('#h=Alice_1&a=0.5'), { to: null, amount: '0.5', from: null, handle: 'Alice_1' });
+  assert.equal(parseSendFragment('#h=abcdefghijklmno').handle, 'abcdefghijklmno'); // 15 characters, the most X allows
+  assert.equal(parseSendFragment('#h=_').handle, '_');
+  // to= wins: the hint is ignored whenever the link carries a to=, even one that is dropped as invalid.
+  assert.deepEqual(parseSendFragment('#to=1234&h=alice&a=0.5'), { to: '1234', amount: '0.5', from: null, handle: null });
+  assert.equal(parseSendFragment('#to=@alice&h=alice').handle, null);
+  // Invalid hints are dropped silently, never "repaired".
+  for (const bad of ['', '@alice', '%40alice', 'abcdefghijklmnop', 'a-b', 'a.b', 'al ice', 'alice%20', '%20alice', 'ali%C3%A7e', '1234%26to%3D5']) {
+    assert.equal(parseSendFragment(`#h=${bad}`).handle, null, bad);
+  }
+  assert.equal(parseSendFragment('#h=alice&h=bob').handle, null); // duplicate keys: the whole fragment is refused
 });
 
 test('X ids are canonical decimal below 2^64; handles are not ids', () => {
@@ -202,6 +216,12 @@ test('send mode: bot links open in Post mode, everything else in Send by message
   assert.equal(sendModeFor('#garbage'), 'bearer');
   assert.equal(sendModeFor('#mode=x'), 'x'); // the landing page's Send ZEC
   assert.equal(sendModeFor('#mode=bearer'), 'bearer');
+  // The extension's handle hint (FORMAT-v1 §6) is the X flow too; an invalid one is ignored, so it opens nothing.
+  assert.equal(sendModeFor('#h=alice&a=0.5'), 'x');
+  assert.equal(sendModeFor('#h=Alice_1'), 'x');
+  assert.equal(sendModeFor('#h=@alice'), 'bearer');
+  assert.equal(sendModeFor('#h=abcdefghijklmnop'), 'bearer');
+  assert.equal(sendModeFor('#h='), 'bearer');
 });
 
 // Send by message: the link the page hands out, built by the same card WASM the page loads (packages/card/pkg).
@@ -1430,6 +1450,16 @@ test('G2: a send link\'s recipient needs the "this is the person I mean" tick wh
   assert.equal(recipientNeedsConfirm({ toValue: '@bob', linkTo: '1234' }), false); // a handle the sender typed
   assert.equal(recipientNeedsConfirm({ toValue: '1234', linkTo: null }), false); // no send link
   assert.equal(recipientNeedsConfirm({ toValue: '', linkTo: '1234' }), false);
+  // A handle hint (h=) came from the link too: the tick is needed while the field still names that handle (X handles
+  // ignore case, so a change of case is the same account); another handle or an id the sender typed is their own choice.
+  assert.equal(recipientNeedsConfirm({ toValue: '@Alice_1', linkHandle: 'Alice_1' }), true);
+  assert.equal(recipientNeedsConfirm({ toValue: ' Alice_1 ', linkHandle: 'Alice_1' }), true);
+  assert.equal(recipientNeedsConfirm({ toValue: '@alice_1', linkHandle: 'Alice_1' }), true);
+  assert.equal(recipientNeedsConfirm({ toValue: '@bob', linkHandle: 'Alice_1' }), false);
+  assert.equal(recipientNeedsConfirm({ toValue: '1234', linkHandle: 'Alice_1' }), false);
+  assert.equal(recipientNeedsConfirm({ toValue: '', linkHandle: 'Alice_1' }), false);
+  assert.equal(recipientNeedsConfirm({ toValue: '@alice', linkHandle: null }), false);
+  assert.equal(recipientNeedsConfirm({ toValue: '@alice', linkTo: null }), false);
   assert.equal(xProfileLink('1234'), 'https://x.com/i/user/1234');
   assert.equal(xProfileLink('12a'), null);
   // The post names the recipient when the handle is known, and nobody otherwise.

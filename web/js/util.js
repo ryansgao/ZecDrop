@@ -53,8 +53,15 @@ export function normHandle(v) {
   return HANDLE_RE.test(s) ? s : null;
 }
 
+/** A send link's handle hint h= (FORMAT-v1 §6): exactly an X handle as X writes it (case kept, no @, no spaces), or
+ *  null. Stricter than normHandle, which tidies what a person typed: a link value is taken as written or not at all. */
+function hintHandle(v) {
+  return typeof v === 'string' && HANDLE_RE.test(v) ? v : null;
+}
+
 /**
- * Reads the bot's send link fragment (FORMAT-v1 §6): #to=<recipient id>&a=<amount>&from=<sender id>.
+ * Reads the send link fragment (FORMAT-v1 §6): #to=<recipient id>&a=<amount>&from=<sender id>, or h=<handle> in place
+ * of to= (the extension's hint when x.com shows no numeric id). A link with to= never uses h=, even when to= is invalid.
  * Invalid values are dropped (the page asks for them instead), never "repaired".
  */
 export function parseSendFragment(hash) {
@@ -62,20 +69,25 @@ export function parseSendFragment(hash) {
   try {
     m = parseFragment(hash);
   } catch {
-    return { to: null, amount: null, from: null };
+    return { to: null, amount: null, from: null, handle: null };
   }
-  return { to: normXId(m.get('to')), amount: normAmount(m.get('a')), from: normXId(m.get('from')) };
+  return {
+    to: normXId(m.get('to')),
+    amount: normAmount(m.get('a')),
+    from: normXId(m.get('from')),
+    handle: m.has('to') ? null : hintHandle(m.get('h')),
+  };
 }
 
 /**
- * Which send mode the page opens in. A bot link (#to= / #from=, FORMAT-v1 §6) is the X flow ("x"), and so is #mode=x
- * (the landing page's Send ZEC, which offers sending to an X account); anything else opens in "Send by message"
- * ("bearer"), the default for private channels.
+ * Which send mode the page opens in. A send link (#to= / #from= / a valid #h=, FORMAT-v1 §6) is the X flow ("x"), and
+ * so is #mode=x (the landing page's Send ZEC, which offers sending to an X account); anything else opens in "Send by
+ * message" ("bearer"), the default for private channels.
  */
 export function sendModeFor(hash) {
   try {
     const m = parseFragment(hash);
-    return m.has('to') || m.has('from') || m.get('mode') === 'x' ? 'x' : 'bearer';
+    return m.has('to') || m.has('from') || hintHandle(m.get('h')) || m.get('mode') === 'x' ? 'x' : 'bearer';
   } catch {
     return 'bearer';
   }
@@ -110,9 +122,13 @@ export function reclaimNeedsConfirm({ reclaimId, linkFrom, signedIn }) {
  * link's to= (FORMAT-v1 §6) can be written by anyone, and in production a numeric id is shown with no handle, so the
  * sender must look at the account first. Needed while the field still holds the link's id; a @handle the sender typed
  * (resolved to an account) or another id the sender typed is their own choice. `toValue` is the field as it stands.
+ * The link's handle hint h= (`linkHandle`) is the same: needed while the field still names that handle (any case, as X
+ * handles ignore case), since the link, not the sender, chose it.
  */
-export function recipientNeedsConfirm({ toValue, linkTo }) {
-  return !!linkTo && normXId(toValue) === linkTo;
+export function recipientNeedsConfirm({ toValue, linkTo = null, linkHandle = null }) {
+  if (linkTo && normXId(toValue) === linkTo) return true;
+  const h = normHandle(toValue);
+  return !!linkHandle && !!h && h.toLowerCase() === linkHandle.toLowerCase();
 }
 
 /** The account's X profile by its number (no handle needed, and it follows renames): opened only by a user tap. */
