@@ -1826,6 +1826,10 @@ function placeBalance() {
   const inNew = !$('new-card').hidden;
   if (inNew && $('here-balance').parentElement.id !== 'new-card') $('new-holds').after($('here-balance'));
   if (!inNew && $('here-balance').parentElement.id !== 'opened-ticket') $('here-progress').after($('here-balance'));
+  // Passed on: the confirmations row closes the new card's ticket (one ticket, not a second one holding a line).
+  const waitInNew = inNew && !$('tx').hidden;
+  if (waitInNew && $('tx-wait').parentElement.id !== 'new-card') $('new-card').append($('tx-wait'));
+  if (!waitInNew && $('tx-wait').parentElement.id !== 'tx-ticket') $('tx-ticket').append($('tx-wait'));
 }
 $('here-back').addEventListener('click', () => {
   const what = backOffered();

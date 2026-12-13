@@ -445,8 +445,9 @@ main.claim:has(#tx:not([hidden])) #tx > .ticket { order: 3; margin-top: 24px; }
 main.claim:has(#tx:not([hidden])) #here > #kept { order: 4; }
 main.claim:has(#tx:not([hidden])) #kept-line { display: none; }
 main.claim:has(#tx:not([hidden])) #tx > .fold { order: 6; }
-#tx .dot { border-color: var(--accent-strong); animation: pulse 1.6s ease-in-out infinite; }
-#tx[data-n="10"] .dot, #tx[data-n="11"] .dot { animation: none; background: var(--ok); border-color: var(--ok); }
+#tx-dot { border-color: var(--accent-strong); animation: pulse 1.6s ease-in-out infinite; }
+main.claim:has(#step-confirm[data-state="done"]) #tx-dot { animation: none; background: var(--ok); border-color: var(--ok); }
+#tx-ticket:not(:has(#tx-wait)) { display: none; }
 main:has(#keep-start[hidden]) .keep-fact { display: none; }
 #here-error { margin-top: 16px; }
 #opened-fold { order: 10; }
@@ -458,3 +459,5 @@ main.kept:has(#signin:not([hidden])) #local-fold { display: none; }
 main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #mock-signin { display: none; }
 /* The pay step's copy pills share one width, so the column's right edge is straight. */
 .ticket.pay .row > .pill { min-width: 128px; }
+#new-card:has(> #here-balance:not([hidden])) #new-holds { display: none; } /* one line on what the new card gets, not two */
+main.claim:has(#tx:not([hidden])) #kept > .actions { margin-top: 0; } /* ticket → primary: 24 px, as everywhere */
