@@ -18,7 +18,7 @@ import {
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
   amountBeforeOpenText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, cardChainState, claimHereLink, engineErrorKind, engineErrorText, errorLine, fromCheckedText, fromClaimText, inXViewer, normXId,
-  oauthErrorText, oauthReturn, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, sessionErrorText, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
+  oauthErrorText, oauthReturn, orchardPartText, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, sessionErrorText, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
   sweepRefusalText, toHex, watchLineText, zatsToZec,
 } from './util.js';
 import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
@@ -162,6 +162,7 @@ if (state.link) {
   setText('amount-note', amountBeforeOpenText(l.amount));
   setText('network', NETWORK_NAME[l.network]);
   show('card', true);
+  showViewerWays(l.network);
   // The one exception (BACKLOG A2): a sender proof that verifies against the gate's attestor key upgrades the From row
   // to "@handle — checked with X", before anyone signs in. Missing, forged or edited: the row stays "the link says".
   checkedSender(l, config).then((who) => {
@@ -587,6 +588,7 @@ function setupHere() {
   show('get-zodl', state.net === 'm');
   show('zodl-testnet', state.net !== 'm');
   show('new-zodl-testnet', state.net !== 'm'); // the new card in Pass it on is on the same network
+  showViewerWays(state.net);
   // Address hints follow the card's network (a testnet card needs a testnet address).
   const ua = UA_PREFIX[state.net] || 'u1';
   for (const el of document.querySelectorAll('.ua-prefix')) el.textContent = ua;
@@ -594,7 +596,7 @@ function setupHere() {
   $('send-to').placeholder = `${ua}…`;
   let off = null;
   if (state.net === 'm') off = 'Claiming in the browser is testnet-only for now. Use Zodl above.';
-  else if (config.lightwalletd === false) off = 'This site has no Zcash network connection set up, so claiming here is off. Use Zodl above.';
+  else if (config.lightwalletd === false) off = 'This site has no Zcash network connection set up, so claiming here is off. Nothing has moved: keep the link and open it on this site again later.';
   if (off) {
     setText('here-off', off);
     show('here-off', true);
@@ -613,6 +615,15 @@ function setupHere() {
   if (keepable) restoreKept();
 }
 
+/**
+ * The X viewer banner's way to carry on, once the card's network is known: Zodl's paste for a main-network card, this
+ * page's claim buttons for another (no Zodl build opens it; H1-F3), nothing where those buttons are off.
+ */
+function showViewerWays(net) {
+  show('inapp-zodl', net === 'm');
+  show('inapp-here', net !== 'm' && config.lightwalletd !== false);
+}
+
 function step(name, st) {
   const li = $(`step-${name}`);
   if (li) li.dataset.state = st;
@@ -622,9 +633,9 @@ function hereButtons(on) {
   for (const id of ['send-start', 'pass-start', 'keep-start', 'send-go', 'amount-recheck']) $(id).disabled = !on;
 }
 
-/** Engine errors arrive as "<kind>: <message>"; the page shows them in words with a next step (util.js). */
+/** Engine errors arrive as "<kind>: <message>"; the page shows them in words with a next step for the card's network (util.js). */
 function engineMessage(e, opts) {
-  return engineErrorText(errorLine(e), opts);
+  return engineErrorText(errorLine(e), { ...opts, network: state.net });
 }
 
 function onEngineProgress(p) {
@@ -668,7 +679,7 @@ async function claimHere(kind, to) {
     const sum = await scanOnce(onEngineProgress, clickedAt);
     step('scan', 'done');
     if (sum.unsupportedOrchardZats > 0) {
-      setText('here-balance', `This card also holds ${zatsToZec(BigInt(sum.unsupportedOrchardZats))} ZEC in the old Orchard pool, which this page cannot move. Use Zodl for that part.`);
+      setText('here-balance', orchardPartText(sum.unsupportedOrchardZats, state.net));
     }
     // An earlier try of this page that is in a block by now: that is the result, there is nothing left to move.
     const ours = minedSweep(sum);
@@ -776,7 +787,7 @@ async function claimHere(kind, to) {
     here.passing = here.sent.some((c) => c.kind === 'pass');
     const { text, hideNewCard } = sweepFailureText({
       message, kind, refusal, rescan, newCard: !!here.newCard && !$('new-card').hidden, mayHaveSent: here.sent.length > 0,
-      sentKinds: here.sent.map((c) => c.kind), movedEarlier: here.movedEarlier, cardGone, kept: !!here.keepCard,
+      sentKinds: here.sent.map((c) => c.kind), movedEarlier: here.movedEarlier, cardGone, kept: !!here.keepCard, network: state.net,
     });
     if (hideNewCard) passOnStartOver();
     setTextWithDetails('here-error', text, refusal ? '' : engineErrorDetail(message));
@@ -1563,7 +1574,7 @@ $('copy-new').addEventListener('click', async (ev) => {
 
 $('share-new').addEventListener('click', async () => {
   try {
-    await navigator.share({ title: 'ZEC gift card', text: bearerShareText(), url: $('new-card').dataset.link });
+    await navigator.share({ title: 'ZEC gift card', text: bearerShareText({ network: state.net, host: location.host }), url: $('new-card').dataset.link });
     newCardSaved();
   } catch {
     // cancelled, or the share sheet is unavailable: the Copy link button still works
@@ -1579,7 +1590,8 @@ addEventListener('beforeunload', (e) => {
 });
 
 $('copy-gift').addEventListener('click', async (ev) => {
-  if (state.gift && (await copyText(state.gift, 'clip-fallback'))) flash(ev.target, 'Copied: now paste it in Zodl');
+  // No Zodl build opens a testnet card, so only a main-network card is told to paste it there (H1-F3).
+  if (state.gift && (await copyText(state.gift, 'clip-fallback'))) flash(ev.target, state.net === 'm' ? 'Copied: now paste it in Zodl' : 'Copied');
 });
 
 // ---- "Keep it with my X account" (BACKLOG D4; services/attestor src/keeps.js) ----

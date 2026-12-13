@@ -982,13 +982,13 @@ function startFunding(section, card, { amount, network }) {
       const line = errorLine(e);
       // A server on another Zcash network stays there: the watch ends, and the status line says so with a next step.
       if (fundingCheckStops(line)) {
-        setFundStatus('stopped', fundingCheckErrorText(line));
+        setFundStatus('stopped', fundingCheckErrorText(line, { network }));
         show('fund-check-error', false);
         funding.engine?.terminate();
         funding.engine = null;
         return;
       }
-      setText('fund-check-error', fundingCheckErrorText(line));
+      setText('fund-check-error', fundingCheckErrorText(line, { network }));
       show('fund-check-error', true);
     }
     if (st?.done) {
@@ -1020,7 +1020,7 @@ $('copy-link').addEventListener('click', async (ev) => {
 $('share-link').addEventListener('click', async () => {
   if (!state.card?.link) return;
   try {
-    await navigator.share({ title: 'ZEC gift card', text: bearerShareText(), url: state.card.link });
+    await navigator.share({ title: 'ZEC gift card', text: bearerShareText({ network: state.card.n, host: location.host }), url: state.card.link });
     linkWentOut();
   } catch {
     // cancelled, or the share sheet is unavailable: the Copy link button still works

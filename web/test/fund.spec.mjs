@@ -305,6 +305,8 @@ test('a server on another Zcash network: the watch stops at once and says what t
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', 'stopped');
   await expect(status).toHaveText(/^Could not check the Zcash network: the server this site uses is on a different Zcash network, so this page stopped checking for the payment\./);
+  // A testnet card: no Zodl build opens it, so no "redeem it in Zodl" (H1-F3).
+  await expect(status).toContainText('A payment already sent is not affected: your wallet shows when it is confirmed. The claim page uses the same server, so keep the card link and open it there later.');
   await expect(status).not.toContainText('tries again');
   await expect(page.locator('#fund-check-error')).toBeHidden();
   await expect(page.locator('#fund-request')).toBeVisible(); // the card still needs paying

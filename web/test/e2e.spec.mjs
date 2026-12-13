@@ -662,7 +662,7 @@ test('copy fallback (no async clipboard): the field that held the unsealed link 
   await page.goto(`/c#${frag}`);
   await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
   await page.locator('#copy-gift').click();
-  await expect(page.locator('#copy-gift')).toHaveText('Copied: now paste it in Zodl');
+  await expect(page.locator('#copy-gift')).toHaveText('Copied'); // a testnet card: no Zodl to paste it in (H1-F3)
   await expect(page.locator('#clip-fallback')).toBeHidden();
   await expect(page.locator('#clip-fallback')).toHaveValue('');
   // The copy itself failing too: the field stays to be copied by hand, then goes once it loses focus.
@@ -1637,7 +1637,7 @@ test('Send by message: native share sheet gets the link; switching modes hides t
   const shared = await page.evaluate(() => window.__shared);
   expect(shared).toHaveLength(1);
   expect(shared[0].url).toBe(await page.locator('#bearer-link').inputValue());
-  expect(shared[0].text).toContain('Redeem Gift Card');
+  expect(shared[0].text).toContain(`change gift.zodl.com/ to ${new URL(baseURL).host}/c`); // a testnet card (H1-F3)
   expect(shared[0].text).not.toContain('http');
 
   await page.locator('#mode-x').check();
@@ -1778,7 +1778,7 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   // The amount check right after opening reads the chain (this run's claimed server answers 502); wait for it first.
   await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network');
   // F3: in words, with a next step; no raw gRPC text.
-  await expect(page.locator('#opened-amount')).toContainText('Use Copy link for Zodl below, or tap Check again in a minute.');
+  await expect(page.locator('#opened-amount')).toContainText('Tap Check again in a minute.');
   await expect(page.locator('#opened-amount')).not.toContainText('code:');
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill('tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd');
@@ -1787,7 +1787,8 @@ test('plain card links: a mainnet card is not claimable here (testnet only); a d
   await page.locator('#send-go').click();
   // D2: the refusal says what the address is and the way out.
   await expect(page.locator('#here-error')).toContainText('This is a transparent address (it starts with t), which would make the money public');
-  await expect(page.locator('#here-error')).toContainText('put the money in Zodl first');
+  await expect(page.locator('#here-error')).toContainText('Or use Pass it on: it moves the money into a new card link that you can send on.'); // a testnet card (H1-F3)
+  await expect(page.locator('#here-error')).not.toContainText('Zodl');
   await page.locator('#send-to').fill('hello');
   await page.locator('#send-go').click();
   await expect(page.locator('#here-error')).toContainText('This is not a testnet Zcash address. A shielded address starts with utest1.');
@@ -2333,7 +2334,7 @@ test('a broadcast refused by the site\'s rate limit is not "may still go through
   await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
   await page.locator('#send-go').click();
   const err = page.locator('#here-error');
-  await expect(err).toHaveText("This site's connection to the Zcash network is busy. Nothing moved. Try again in a minute, or use Copy link for Zodl above.");
+  await expect(err).toHaveText("This site's connection to the Zcash network is busy. Nothing moved. Try again in a minute.");
   await expect(page.locator('#send-go')).toBeEnabled();
   await expect(page.locator('#tx')).toBeHidden();
   await page.waitForTimeout(300); // the confirmation poll runs every 30 ms here: none may start
@@ -2550,11 +2551,11 @@ test('Check again re-reads the chain from the Amount row: a failed read, then a 
   await page.goto(`/c#${bearerFragment('t', 51)}`);
   const row = page.locator('#opened-amount');
   const again = page.locator('#amount-recheck');
-  await expect(row).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Use Copy link for Zodl below, or tap Check again in a minute.');
+  await expect(row).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Tap Check again in a minute.');
   await expect(again).toBeVisible();
   await again.click();
   await expect(row).toHaveText('not visible yet: the Zcash network server this page uses is behind');
-  await expect(page.locator('#amount-warn')).toContainText('Use Copy link for Zodl, or tap Check again in a few minutes: it reads the network again.');
+  await expect(page.locator('#amount-warn')).toContainText('Nothing has moved. Tap Check again in a few minutes: it reads the network again.'); // a testnet card (H1-F3)
   await expect(page.locator('#amount-warn')).not.toContainText('Pass it on');
   await expect(again).toBeVisible();
   await again.click();
@@ -2646,9 +2647,9 @@ test('a light-wallet server that never answers: the amount check and a claim fai
   await claimConfig(page, { engineDeadlines: { scanStallMs: 400, statusMs: 400, sendStallMs: 400 } });
   await stubEngine(page, { scan: [{ hang: true }] });
   await page.goto(`/c#${bearerFragment('t', 17)}`);
-  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Use Copy link for Zodl below, or tap Check again in a minute.');
+  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Tap Check again in a minute.');
   await page.locator('#pass-start').click();
-  await expect(page.locator('#here-error')).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  await expect(page.locator('#here-error')).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute.');
   await expect(page.locator('#step-scan')).toHaveAttribute('data-state', 'failed');
   await expect(page.locator('#pass-start')).toBeEnabled();
   await expect(page.locator('#send-start')).toBeEnabled();
@@ -2693,20 +2694,20 @@ test('the real engine against a server that is down (502, gRPC unavailable) or s
     await route.fulfill({ status: 200, headers: { 'content-type': 'application/grpc-web+proto', 'grpc-status': '14', 'grpc-message': 'unavailable' }, body: '' });
   });
   await page.goto(`/c#${bearerFragment('t', 20)}`);
-  await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network just now. Use Copy link for Zodl below');
+  await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network just now. Tap Check again in a minute.');
   const address = (await page.locator('#card-address').textContent()).trim();
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill(address);
   await page.locator('#send-go').click();
   const err = page.locator('#here-error');
-  await expect(err).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  await expect(err).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute.');
   await expect(page.locator('#send-go')).toBeEnabled();
   const before = latest.length;
   mode = 'silent';
   await page.locator('#send-go').click();
   await expect(page.locator('#send-go')).toBeDisabled();
   await expect(page.locator('#send-go')).toBeEnabled({ timeout: 15_000 });
-  await expect(err).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute, or use Copy link for Zodl above.');
+  await expect(err).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute.');
   expect(latest.length).toBeGreaterThan(before);
   expect(problems).toEqual([]);
 });
@@ -3267,7 +3268,7 @@ test("keep (D4) in X's in-app viewer: the banner names Keep only where Keep is o
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#keep-start')).toBeVisible();
   await expect(claim.locator('#inapp-keep')).toBeVisible();
-  await expect(claim.locator('#inapp')).toContainText('You can carry on here: Zodl\'s paste works from this viewer. So does "Keep it with my X account". To use Safari or Chrome instead:');
+  await expect(claim.locator('#inapp')).toContainText('You can carry on here: Send to my Zcash address and Pass it on are on this page. So is "Keep it with my X account". To use Safari or Chrome instead:', { useInnerText: true });
   // The sender's reclaim copy: no Keep, so the banner does not name it.
   await signOutOn(ctx, card.sealed);
   const sender = await ctx.newPage();
@@ -3282,7 +3283,7 @@ test("keep (D4) in X's in-app viewer: the banner names Keep only where Keep is o
   await plain.goto(`/c#${bearerFragment('t', 58)}`);
   await expect(plain.locator('#opened')).toHaveAttribute('data-ready', '1');
   await expect(plain.locator('#inapp')).toBeVisible();
-  await expect(plain.locator('#inapp')).toHaveText(/^You're in X's built-in viewer\. You can carry on here: Zodl's paste works from this viewer\. To use Safari or Chrome instead:/, { useInnerText: true });
+  await expect(plain.locator('#inapp')).toHaveText(/^You're in X's built-in viewer\. You can carry on here: Send to my Zcash address and Pass it on are on this page\. To use Safari or Chrome instead:/, { useInnerText: true });
   await expect(plain.locator('#inapp')).not.toContainText('Keep it with my X account', { useInnerText: true });
   await expect(plain.locator('#keep-start')).toBeHidden();
   await expect(plain.locator('#inapp-keep')).toBeHidden();

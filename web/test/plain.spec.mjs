@@ -743,7 +743,7 @@ test('a testnet card: Put it in Zodl offers no store app (it opens main-network 
   await openBearerCard(page, 31);
   await expect(page.locator('#get-zodl')).toBeHidden();
   await expect(page.locator('#zodl-testnet')).toBeVisible();
-  await expect(page.locator('#zodl-testnet')).toHaveText('Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser with the buttons below.');
+  await expect(page.locator('#zodl-testnet')).toHaveText('Not for testnet cards today: no Zodl build opens them yet (the App Store and Play Store app opens main-network cards only). Claim it in the browser instead, with Send to my Zcash address or Pass it on below.');
   // The wallet list says the same for this card: no Zodl paste, no detour through Zodl.
   await page.locator('#wallets summary').click();
   await expect(page.locator('#wallets')).toContainText('Not this testnet card: no Zodl build opens testnet cards yet.');
@@ -869,4 +869,86 @@ test("X's in-app viewer on iPhone: no Open in Safari button until it is proven t
   await page.locator('#copy-page').click();
   await expect(page.locator('#copy-page-note')).toBeVisible();
   await ctx.close();
+});
+
+// ---- H1-F3: no build of Zodl opens a testnet card, so no testnet text names Zodl as the next step ----
+
+test('H1-F3: a testnet card whose server does not answer: the Amount row says Check again and the claim says try again, neither names Zodl', async ({ page }) => {
+  await claimConfig(page);
+  await stubEngine(page, { scan: [{ error: 'server: GetLatestBlock: the Zcash network server is not answering' }] });
+  await page.goto(`/c#${bearerFragment('t', 36)}`);
+  await expect(page.locator('#opened-amount')).toHaveText('the link says 0.25 ZEC; could not read the Zcash network just now. Tap Check again in a minute.');
+  await expect(page.locator('#amount-recheck')).toBeVisible();
+  await page.locator('#send-start').click();
+  await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
+  await page.locator('#send-go').click();
+  await expect(page.locator('#here-error')).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute.');
+});
+
+test('H1-F3: claiming here switched off: a testnet card is told to come back, never "Use Zodl"; a mainnet card keeps its Zodl line', async ({ page }) => {
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: false } });
+  });
+  await page.goto(`/c#${bearerFragment('t', 37)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#here-off')).toHaveText('This site has no Zcash network connection set up, so claiming here is off. Nothing has moved: keep the link and open it on this site again later.');
+  await page.goto('/');
+  await page.goto(`/c#${bearerFragment('m', 38)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#here-off')).toHaveText('Claiming in the browser is testnet-only for now. Use Zodl above.');
+});
+
+test('H1-F3: Copy link for Zodl on a testnet card does not say "now paste it in Zodl"; on a mainnet card it still does', async ({ page }) => {
+  await page.goto(`/c#${bearerFragment('t', 39)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await page.locator('#copy-gift').click();
+  await expect(page.locator('#copy-gift')).toHaveText('Copied');
+  await page.goto('/');
+  await page.goto(`/c#${bearerFragment('m', 40)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await page.locator('#copy-gift').click();
+  await expect(page.locator('#copy-gift')).toHaveText('Copied: now paste it in Zodl');
+});
+
+test("H1-F3: X's in-app viewer banner names this page's buttons on a testnet card and Zodl's paste only on a mainnet card", async ({ browser }) => {
+  const ctx = await browser.newContext({ userAgent: IPHONE_X_APP_UA });
+  await ctx.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  const page = await ctx.newPage();
+  await page.goto(`/c#${bearerFragment('t', 41)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#inapp')).toHaveText(/^You're in X's built-in viewer\. You can carry on here: Send to my Zcash address and Pass it on are on this page\. To use Safari or Chrome instead:/, { useInnerText: true });
+  await page.goto('/');
+  await page.goto(`/c#${bearerFragment('m', 42)}`);
+  await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
+  await expect(page.locator('#inapp')).toHaveText(/^You're in X's built-in viewer\. You can carry on here: Zodl's paste works from this viewer\. To use Safari or Chrome instead:/, { useInnerText: true });
+  await ctx.close();
+});
+
+test('H1-F3: the share sheet for a testnet card (Send by message, and Pass it on) says how to open it on this site; the shared link is unchanged', async ({ page, baseURL }) => {
+  await page.addInitScript(() => {
+    window.__shared = [];
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async (d) => void window.__shared.push(d) });
+  });
+  const host = new URL(baseURL).host;
+  const want = 'I sent you some testnet ZEC (TAZ, no value). This link is the money, but no wallet opens testnet cards yet: ' +
+    `in the link, change gift.zodl.com/ to ${host}/c, open it in your browser and tap Send to my Zcash address.`;
+  await makeBearer(page);
+  await page.locator('#share-link').click();
+  let shared = await page.evaluate(() => window.__shared);
+  expect(shared).toEqual([{ title: 'ZEC gift card', text: want, url: await page.locator('#bearer-link').inputValue() }]);
+  // The claim page's Pass it on: the new card's link, with the same words.
+  await claimConfig(page);
+  const newLink = `https://gift.zodl.com/#${bearerFragment('t', 4, '0.2499')}`;
+  await stubEngine(page, { scan: [{ result: summary() }], passOnCard: [{ result: { link: newLink, address: cardWasm.parseLink(newLink).address, amount: '0.2499' } }] });
+  await page.goto('/');
+  await openBearerCard(page, 43);
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await page.locator('#share-new').click();
+  shared = await page.evaluate(() => window.__shared);
+  expect(shared).toEqual([{ title: 'ZEC gift card', text: want, url: newLink }]);
 });
