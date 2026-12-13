@@ -1,4 +1,4 @@
-# Status (2026-12-12; deployed: API `c8b44c7`, pages `c8b44c7`)
+# Status (2026-12-12; deployed: API `c8b44c7`, pages `5a4d1bc`)
 
 Dates before 13 Dec 2026 have no time zone and may be one day late; commit times are exact.
 
@@ -12,7 +12,9 @@ anyone to a testnet Zodl (none exists: testnet cards are claimed in the browser)
 replaced the attestor's `no-transform`; `deploy/envoy.yaml`, test through Envoy) and the testnet Zodl wording. Checked
 live after each: the release gate and the post-deploy open check (`ship-pages.py`) ok; the live JS and CSS equal the
 commit; `/d/<id>` as Twitterbot and as an iPhone browser answers `no-store, no-transform` with no script, the site
-stylesheet, the preview tags and the refresh to `/c#`. The design choices themselves (BACKLOG H1) wait for the owner.
+stylesheet, the preview tags and the refresh to `/c#`. The design choices themselves (BACKLOG H1) wait for the owner. Third pages release `5a4d1bc` at
+00:20Z (BACKLOG H1-F2): money landing on the card on the page during a replace asks again, and a mode switch stops a
+running make; release gate and post-deploy check ok, live JS equal to the commit.
 
 **Testnet only; nothing here can move real money.** Live at https://zecdrop.ships.sh: main `6627c0b` on the API host
 (rebuilt, Envoy front recreated 2026-12-12 12:47Z) and the pages (Worker `76d5803c`). It carries the G2 security review's
