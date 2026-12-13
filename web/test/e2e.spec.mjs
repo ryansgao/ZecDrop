@@ -74,8 +74,9 @@ async function makeCard(page, { to = '1234', amount = '0.05', from = '5678', net
   const posted = await page.locator('#post-link').inputValue();
   const address = (await page.locator('#address').textContent()).trim();
   await toStep(page, 3);
+  // On testnet the gift.zodl.com backup is not on screen (no Zodl build opens it, H1-F4); its button still copies it.
   await openFold(page, '#copy-backup');
-  await page.locator('#copy-backup').click();
+  await page.locator('#copy-backup').dispatchEvent('click');
   const backup = await clipboard(page);
   await toStep(page, 2);
   return { sealed, posted, address, backup, secret: giftSecret(backup, network || 't').hex };
@@ -173,7 +174,7 @@ test('testnet card for X id 1234: sealed on /s (NEAR mapping), opened on /c as m
   // No light-wallet server in this run, so the page says what the amount rests on: the v=2 binding, then the wallet.
   await expect(claim.locator('#opened-amount')).toHaveText('The link says (not edited since it was made). Your wallet shows the real amount.');
   await expect(claim.locator('#card-address')).toHaveText(card.address);
-  await claim.locator('#copy-gift').click();
+  await claim.locator('#copy-gift').dispatchEvent('click');
   const gift = await clipboard(claim);
   const got = giftSecret(gift);
   expect(got.hex).toBe(card.secret); // the same 32-byte card secret, decoded independently
@@ -241,7 +242,7 @@ test('regtest card: sealed with the key service MPK, opened through /api/keyserv
   await claim.goto(card.sealed);
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
-  await claim.locator('#copy-gift').click();
+  await claim.locator('#copy-gift').dispatchEvent('click');
   expect(giftSecret(await clipboard(claim), 'r').hex).toBe(giftSecret(card.backup, 'r').hex);
   expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/keyservice/mpk', '/api/attestor/attest', '/api/keyservice/release']);
   expect(problems).toEqual([]);
@@ -266,7 +267,7 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#opened-as')).toContainText('#5678, the sender');
   await expect(claim.locator('#race-note')).toContainText('If they claim it at the same moment, the first claim in a block gets the money.');
-  await claim.locator('#copy-gift').click();
+  await claim.locator('#copy-gift').dispatchEvent('click');
   expect(giftSecret(await clipboard(claim)).hex).toBe(card.secret);
   expect(problems).toEqual([]);
 });
@@ -308,7 +309,7 @@ test('returning visitor (B2): after one sign-in the next card opens with one tap
   await expect(again.locator('#open-steps')).toBeHidden();
   await expect(again.locator('#opened-as')).toHaveText('Opened as X account #1234. Choose where it goes.');
   await expect(again.locator('#session-open')).toBeHidden();
-  await again.locator('#copy-gift').click();
+  await again.locator('#copy-gift').dispatchEvent('click');
   expect(giftSecret(await clipboard(again)).hex).toBe(second.secret);
   expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/attestor/session/attest', '/api/near/claim']);
 
@@ -407,7 +408,7 @@ test('dev-only CLI fallback is used and labelled when the card WASM cannot load'
   await expect(claim.locator('#from')).toHaveText('Not shown');
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
-  await claim.locator('#copy-gift').click();
+  await claim.locator('#copy-gift').dispatchEvent('click');
   expect(giftSecret(await clipboard(claim)).hex).toBe(card.secret);
 });
 
@@ -486,7 +487,7 @@ test('crafted /s#to=1234&a=0.5&from=9999: reclaim account shown outside <details
   await expect(page.locator('#from')).toBeVisible();
   expect(await page.locator('details #from').count()).toBe(0);
   await expect(page.locator('#from')).toHaveValue('9999');
-  await expect(page.locator('#from-info')).toContainText('Take-back copy for @mallory · X account #9999');
+  await expect(page.locator('#from-info')).toContainText("@mallory can take it back until it's claimed. X account #9999");
   await expect(page.locator('#from-info')).toContainText('New account (under 30 days)');
   await expect(page.locator('#from-confirm-row')).toBeVisible();
   await expect(page.locator('#height')).not.toHaveValue('');
@@ -502,7 +503,7 @@ test('crafted /s#to=1234&a=0.5&from=9999: reclaim account shown outside <details
   await page.locator('#from').fill('5678');
   await page.locator('#from').blur();
   await expect(page.locator('#from-confirm')).not.toBeChecked();
-  await expect(page.locator('#from-info')).toContainText('Take-back copy for @bob');
+  await expect(page.locator('#from-info')).toContainText("@bob can take it back until it's claimed.");
   await expect(page.locator('#from-info')).toContainText('X account #5678');
   await expect(page.locator('#from-confirm-row')).toBeHidden();
   await page.locator('#make').click();
@@ -692,13 +693,13 @@ test('copy fallback (no async clipboard): the field that held the unsealed link 
   const frag = bearerFragment('t', 21);
   await page.goto(`/c#${frag}`);
   await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
-  await page.locator('#copy-gift').click();
+  await page.locator('#copy-gift').dispatchEvent('click');
   await expect(page.locator('#copy-gift')).toHaveText('Copied'); // a testnet card: no Zodl to paste it in (H1-F3)
   await expect(page.locator('#clip-fallback')).toBeHidden();
   await expect(page.locator('#clip-fallback')).toHaveValue('');
   // The copy itself failing too: the field stays to be copied by hand, then goes once it loses focus.
   await page.evaluate(() => { document.execCommand = () => false; });
-  await page.locator('#copy-gift').click();
+  await page.locator('#copy-gift').dispatchEvent('click');
   await expect(page.locator('#clip-fallback')).toBeVisible();
   await expect(page.locator('#clip-fallback')).toHaveValue(/^https:\/\/gift\.zodl\.com\/#v=1&key=/);
   await page.locator('h1').first().click();
@@ -791,7 +792,7 @@ test('signed-in sender: the reclaim account defaults to them, not to the link\'s
   await expect(page.locator('#from')).toHaveValue('9999');
   await senderSignIn(page);
   await expect(page.locator('#from')).toHaveValue('5678');
-  await expect(page.locator('#from-info')).toContainText('Take-back copy for @bob, the account you\'re signed in with · X account #5678');
+  await expect(page.locator('#from-info')).toContainText("You (@bob) can take it back until it's claimed.");
   await expect(page.locator('#from-note')).toContainText('asked for a take-back copy for @mallory');
   await expect(page.locator('#from-confirm-row')).toBeHidden();
   await page.locator('#to-confirm').check(); // the recipient came from the send link (G2)
@@ -1143,7 +1144,7 @@ for (const [network, opened] of [['t', ['/api/near/claim']], ['r', ['/api/keyser
     await expect(claim.locator('#opened-as')).toHaveText('Opened as X account #1234. Choose where it goes.');
     expect(new URL(claim.url()).hash).toBe(`#${frag}`); // the attestations are gone from the address bar
     expect(await claim.evaluate(() => sessionStorage.getItem('zcard-claim-pending'))).toBeNull(); // the app key is wiped
-    await claim.locator('#copy-gift').click();
+    await claim.locator('#copy-gift').dispatchEvent('click');
     expect(giftSecret(await clipboard(claim), network).hex).toBe(card.secret);
     expect(calls.filter((p) => p !== '/api/config' && p !== '/api/attestor/session')).toEqual(opened); // the recipient's i0 opened: one key request
     expect(calls).toContain('/api/attestor/session'); // asked who is signed in, to show the session line (B2)
@@ -1375,7 +1376,7 @@ test('returning visitor: a key network failure after "Open the card as …" says
   }
   await again.locator('#session-open').click();
   await expect(again.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
-  await again.locator('#copy-gift').click();
+  await again.locator('#copy-gift').dispatchEvent('click');
   expect(giftSecret(await clipboard(again)).hex).toBe(second.secret);
   expect(problems).toEqual([]);
   expect(againProblems).toEqual([]);
@@ -1639,10 +1640,12 @@ test('Send by message (default): card made in the browser, plain gift.zodl.com l
   expect(String(parsed.height)).toBe(scure.height);
   await expect(page.locator('#bearer-address')).toHaveText(parsed.address);
   await expect(page.locator('#bearer-result .fund-amount')).toHaveText('0.0501');
-  // The share button exists only where the browser has a share sheet; without one, Copy link is the step's primary.
+  // The share button exists only where the browser has a share sheet. On testnet the step's primary is the copy of the
+  // link for this site (no Zodl build opens the card, H1-F4); Copy link (the gift.zodl.com form, D4) is a pill beside it.
   const canShare = await page.evaluate(() => typeof navigator.share === 'function');
   expect(await page.locator('#share-link').isVisible()).toBe(canShare);
-  if (!canShare) await expect(page.locator('#bearer-actions #copy-link')).toHaveClass(/\bprimary\b/);
+  await expect(page.locator('#bearer-actions #copy-bearer-here-2')).toHaveClass(/\bprimary\b/);
+  await expect(page.locator('#bearer-link-row #copy-link')).toHaveClass(/\bpill\b/);
   await toStep(page, 2);
   await page.locator('#copy-bearer-address').click();
   expect(await clipboard(page)).toBe(parsed.address);
@@ -1718,13 +1721,13 @@ test('plain card link on /c opens with no sign-in; claiming here is off without 
   await expect(page.locator('#card')).toBeHidden(); // no sealed-card sign-in
   await expect(page.locator('#bearer-note')).toBeVisible();
   await expect(page.locator('#opened-as')).toContainText('The link says 0.25 testnet ZEC');
-  await page.locator('#copy-gift').click();
+  await page.locator('#copy-gift').dispatchEvent('click');
   const gift = await clipboard(page);
   expect(gift).toBe(`https://gift.zodl.com/#${frag.replace('&amount=0.25', '')}&amount=0.25`);
   expect(giftSecret(gift).hex).toBe('07'.repeat(32));
   await expect(page.locator('#card-address')).toHaveText(/^utest1/);
   // The e2e dev server has no LIGHTWALLETD_URL: the section says why and offers no buttons.
-  await expect(page.locator('#here')).toBeVisible();
+  await expect(page.locator('#here-off')).toBeVisible();
   await expect(page.locator('#here-off')).toContainText('no Zcash network connection');
   await expect(page.locator('#here-actions')).toBeHidden();
   // D1/D3: where to get Zodl, and which wallets take the money (research 2026-12-11). The store links are for main-network
@@ -1732,7 +1735,8 @@ test('plain card link on /c opens with no sign-in; claiming here is off without 
   await expect(page.locator('#get-zodl a').first()).toHaveAttribute('href', 'https://apps.apple.com/us/app/zodl-zcash-wallet/id1672392439');
   await expect(page.locator('#get-zodl a').nth(1)).toHaveAttribute('href', 'https://play.google.com/store/apps/details?id=co.electriccoin.zcash');
   await expect(page.locator('#get-zodl')).toBeHidden();
-  await expect(page.locator('#zodl-testnet')).toBeVisible();
+  await expect(page.locator('#zodl-testnet')).toBeAttached(); // in Details (design Z2): no Zodl step on testnet
+  await expect(page.locator('#zodl-testnet')).not.toHaveAttribute('hidden', '');
   // The wallet list sits in the send form, which claiming-off does not offer; its words are there for when it is.
   await expect(page.locator('#wallets')).toContainText('Zodl, Vizor, Zingo, Zkool, Cake Wallet, Edge');
   await expect(page.locator('#wallets')).toContainText('Move it to Zodl first.');
@@ -1765,10 +1769,12 @@ test('money not confirmed yet, or not there yet: the page says to keep it open a
   balance = 0;
   await page.goto('/');
   await page.goto(`/c#${bearerFragment('t', 9)}`);
-  await expect(page.locator('#here-actions')).toBeVisible();
-  await page.locator('#pass-start').click();
-  await expect(page.locator('#here-error')).toContainText('Nothing has arrived yet.');
-  await expect(page.locator('#here-error')).toContainText('Tap Check again then.');
+  // An empty card offers only Check again (design Z2 recheck); a tap that came before the scan answered still refuses.
+  await expect(page.locator('#opened-amount')).toHaveAttribute('data-state', 'unfunded');
+  await expect(page.locator('#pass-start')).toBeHidden();
+  await page.locator('#pass-start').dispatchEvent('click');
+  await expect(page.locator('#here-error')).toContainText('Nothing has arrived on this card yet, so nothing moved.');
+  await expect(page.locator('#here-error')).toContainText('Tap Check again in a few minutes.');
   expect(problems).toEqual([]);
 });
 
@@ -2026,7 +2032,7 @@ test('Pass it on: no money moves until the new link is copied, shared or ticked;
   await expect(page.locator('#pass-start')).toHaveText('Move the money into the new card');
   await expect(page.locator('#pass-start')).toBeDisabled();
   await expect(page.locator('#new-saved')).not.toBeChecked();
-  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.5 ZEC. Will move 0.4999 ZEC (after the 0.0001 ZEC network fee) once the new card's link is saved.");
+  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.5 testnet ZEC. Will move 0.4999 testnet ZEC (after the 0.0001 testnet ZEC network fee) once the new card's link is saved.");
   await page.waitForTimeout(300);
   expect(ops.map((o) => o.op)).not.toContain('sweep');
   await expect(page.locator('#tx')).toBeHidden();
@@ -2130,7 +2136,9 @@ test('Pass it on, then Send to my address: the unused new card is not shown as h
   // Tap 1 of Pass it on: the new card is made and kept, no money moves.
   await page.locator('#pass-start').click();
   await expect(page.locator('#new-card')).toHaveAttribute('data-link', NEW.link);
-  // The user switches to Send; the first send fails: the error does not send them to the unused new card.
+  // The user goes back to the choices and switches to Send; the first send fails: the error does not send them to the
+  // unused new card.
+  await page.locator('#here-back').click();
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill('utest1failaddress');
   await page.locator('#send-go').click();
@@ -2727,11 +2735,11 @@ test('money on the card but not (all) confirmed: the Amount row says when, and a
   await openStubbedCard(p2, 19);
   await expect(p2.locator('#opened-amount')).toHaveText('Not there yet');
   // An empty plain card: the warning is the screen's sub-line (design Z2).
-  await expect(p2.locator('#opened-as')).toContainText('nothing has arrived yet.');
-  await expect(p2.locator('#opened-as')).toContainText('Tap Check again then.');
+  await expect(p2.locator('#opened-as')).toHaveText('The link says 0.25 testnet ZEC. Test-network payments can take 10 minutes or more.');
+  await expect(p2.locator('#empty-line')).toContainText('Tap Check again then;'); // the next step, in the waiting row
   await expect(p2.locator('#opened-as')).not.toContainText('already claimed');
   await expect(p2.locator('#amount-warn')).toBeHidden();
-  await expect(p2.locator('#copy-gift')).toBeVisible();
+  await expect(p2.locator('#copy-gift')).toBeHidden(); // a testnet card: no Zodl step (H1-F4)
   await expect(p2.locator('#pass-start')).toBeEnabled();
   await p2.close();
 });
@@ -3231,7 +3239,9 @@ test('keep (D4): Keep after a first Pass it on tap replaces that empty new card,
   await expect(claim.locator('#new-card')).toBeVisible();
   const passOn = () => claim.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('zecdrop-pass-on:')));
   expect(await passOn()).toHaveLength(1);
-  // Then Keep: the money goes to the kept card, so the pass-on card stays empty and must not be shown or kept.
+  // Then back to the choices and Keep: the money goes to the kept card, so the pass-on card stays empty and must not be
+  // shown or kept.
+  await claim.locator('#here-back').click();
   await claim.locator('#keep-start').click();
   await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');
   await expect(claim.locator('#tx-line')).toContainText('is in the card kept with your X account');

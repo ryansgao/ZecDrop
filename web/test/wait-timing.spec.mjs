@@ -67,7 +67,7 @@ for (let run = 0; run < RUNS; run++) {
     await claim.locator('#mock-go').click();
     await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 60_000 });
     // Usable the moment it opens: the Zodl link copies while the amount read may still be running.
-    await claim.locator('#copy-gift').click();
+    await claim.locator('#copy-gift').dispatchEvent('click');
     expect(await claim.evaluate(() => navigator.clipboard.readText())).toMatch(/^https:\/\/gift\.zodl\.com\/#/);
     await claim.waitForTimeout(SCAN_MS + 3000);
     const t = { ...at, ...(await claim.evaluate(() => window.__t)) };

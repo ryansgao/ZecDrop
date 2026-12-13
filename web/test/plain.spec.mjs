@@ -188,11 +188,14 @@ test('a card with no reclaim copy: step 3 says the take-back link is the only wa
   await expect(page.locator('#wayback-none')).toBeVisible();
   await expect(page.locator('#wayback-none')).toContainText('Take-back link');
   await expect(page.locator('#backup-how')).toHaveText('Your only way back. Keep it private; open it on this site to take the money back.');
-  // Two take-back copies: the claim-page link (review round 2, finding 2), and the unsealed backup in step 3's Details.
-  // A testnet card: no Zodl build opens it, so the backup's button says the Zodl form works on mainnet only (H1-F3).
+  // Two take-back copies: the claim-page link (review round 2, finding 2), and the unsealed gift.zodl.com backup in step
+  // 3's Details. A testnet card: no Zodl build opens that form, so it is not shown at all (H1-F4); its button still works.
   await expect(page.locator('#backup-head')).toHaveText('Take-back link for Zodl');
-  await expect(page.locator('#copy-backup')).toHaveText('Copy Zodl form (mainnet only)');
-  await expect(page.locator('#backup-line')).toHaveText('No Zodl build opens test cards yet. Use the take-back link from step 2.');
+  await expect(page.locator('#copy-backup')).toHaveText('Copy take-back link for Zodl');
+  await toStep(page, 3);
+  await openFold(page, '#copy-backup');
+  await expect(page.locator('#backup-block')).toBeHidden();
+  await toStep(page, 2);
   await expect(page.locator('#copy-backup-here')).toHaveText('Copy');
   // The key is copied, never shown (G2: an unsealed link does not stay on screen; a screenshot of the result is safe).
   expect(await page.locator('#result').evaluate((el) => el.innerText)).not.toMatch(/key=zgift/);
@@ -202,7 +205,7 @@ test('a card with no reclaim copy: step 3 says the take-back link is the only wa
   expect(here).toMatch(new RegExp(`^${baseURL.replace(/[.]/g, '\\.')}/c#v=1&key=zgifttest`));
   await toStep(page, 3);
   await openFold(page, '#copy-backup');
-  await page.locator('#copy-backup').click();
+  await page.locator('#copy-backup').dispatchEvent('click');
   await expect(page.locator('#copy-backup')).toHaveText('Copied backup');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`https://gift.zodl.com/#${here.split('#')[1]}`);
   // With a reclaim copy, the backup stays optional, and the take-back line and button are not shown.
@@ -319,6 +322,8 @@ test('Post mode: a typed reclaim number equal to the recipient number fails with
   await page.locator('#from').fill('1234');
   await page.evaluate(() => document.getElementById('make').click()); // the click alone: no change event, no lookup
   await expect(page.locator('#form-error')).toContainText("The take-back account is the person you're sending to.");
+  // Shown under the take-back field it is about, not under Make card (design Z2 recheck).
+  expect(await page.locator('#form-error').evaluate((el) => el.previousElementSibling?.id)).toBe('from-confirm-row');
   expect(asked).toEqual([]);
   expect(calls).toEqual([]);
   await cardKept(page);
@@ -601,7 +606,7 @@ test('the "seen signed in" mark is kept by every page that reads the session: th
 test('Send by message on testnet: the recipient line and the payment request do not send anyone to the store Zodl (review 4)', async ({ page }) => {
   await makeBearer(page);
   await toStep(page, 3);
-  await expect(page.locator('#bearer-zodl-testnet')).toHaveText("Zodl can't open test cards yet. Send them this one.");
+  await expect(page.locator('#bearer-zodl-testnet')).toHaveText("Opens on this site, in their browser. Hidden here because it's the money.");
   await expect(page.locator('#bearer-zodl-testnet')).toBeVisible();
   await expect(page.locator('#fund-pay')).not.toContainText('Zodl');
 });
@@ -790,13 +795,17 @@ test('a testnet card: Put it in Zodl offers no store app (it opens main-network 
   await stubEngine(page, { scan: [{ result: summary() }] });
   await openBearerCard(page, 31);
   await expect(page.locator('#get-zodl')).toBeHidden();
+  await openFold(page, '#zodl-testnet'); // the testnet fact is a line in Details; no Zodl step on testnet (H1-F4)
   await expect(page.locator('#zodl-testnet')).toBeVisible();
-  await expect(page.locator('#zodl-testnet')).toHaveText('No Zodl build opens test cards yet. Claim it here instead.');
+  await expect(page.locator('#zodl-testnet')).toHaveText('No Zodl build opens test cards yet, so claim it on this page.');
+  await expect(page.locator('#copy-gift')).toBeHidden();
   // The wallet list says the same for this card: no Zodl paste, no detour through Zodl.
+  // On testnet the wallet list is one line under the field (its fold names mainnet wallets and is not shown).
   await page.locator('#send-start').click();
-  await page.locator('#wallets summary').click();
-  await expect(page.locator('#wallets')).toContainText("On testnet, use a testnet wallet's shielded address (utest1…).");
-  expect(await page.locator('#wallets').evaluate((el) => el.innerText)).not.toMatch(/Zodl/);
+  await expect(page.locator('#wallets')).toBeHidden();
+  const helper = page.locator('#send-form p.line');
+  await expect(helper).toHaveText('A shielded address from a testnet wallet (utest1…).');
+  expect(await page.locator('#send-form').evaluate((el) => el.innerText)).not.toMatch(/Zodl/);
   await expect(page.locator('#here-head')).toHaveText('Or send it to a wallet you already have');
   // A sealed card its recipient opened offers Keep: no app needed there.
   const link = await sealedCard(page);
@@ -879,7 +888,7 @@ test('after this page sends the money: no more Zodl steps, copy button or claim 
   await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
   await page.locator('#send-go').click();
   await expect(page.locator('#tx-line')).toHaveText('0.25 testnet ZEC is in your wallet. This card is now empty.');
-  await expect(page.locator('#tx-title')).toHaveText('Done');
+  await expect(page.locator('#tx-title')).toHaveText('Confirmed'); // "Done" is the step row's word (design Z2 recheck)
   await expect(page.locator('h1')).toHaveText('Sent');
   for (const id of ['#zodl-head', '#zodl-steps', '#copy-gift', '#redeem-note', '#here-actions', '#here-balance']) await expect(page.locator(id)).toBeHidden();
 });
@@ -906,14 +915,14 @@ test('money in the old Orchard pool beside the rest: the lines shown before and 
   await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
   await page.locator('#send-go').click();
   await expect(page.locator('#here-balance')).toBeVisible();
-  await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 ZEC. Moving 0.25 ZEC after the 0.0001 ZEC network fee. ' +
+  await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 testnet ZEC. Moving 0.25 testnet ZEC after the 0.0001 testnet ZEC network fee. ' +
     ORCHARD_STAYS);
   // Pass it on says it before the move is agreed to: on the screen that shows the new card's link.
   await page.goto('/');
   await openBearerCard(page, 45);
   await page.locator('#pass-start').click();
   await expect(page.locator('#new-card')).toBeVisible();
-  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.2501 ZEC. Will move 0.25 ZEC (after the 0.0001 ZEC network fee) once the new card's link is saved. " +
+  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.2501 testnet ZEC. Will move 0.25 testnet ZEC (after the 0.0001 testnet ZEC network fee) once the new card's link is saved. " +
     ORCHARD_STAYS);
   // A new card another tab of this browser made, with its link already saved: the line says the next tap moves the money,
   // and still that the Orchard part stays.
@@ -924,7 +933,7 @@ test('money in the old Orchard pool beside the rest: the lines shown before and 
     JSON.stringify({ ...card, saved: true, moveStarted: false })), [address, newCard]);
   await page.locator('#pass-start').click();
   await expect(page.locator('#new-card')).toBeVisible();
-  await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 ZEC. Will move 0.25 ZEC (after the 0.0001 ZEC network fee) into the new card ' +
+  await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 testnet ZEC. Will move 0.25 testnet ZEC (after the 0.0001 testnet ZEC network fee) into the new card ' +
     `when you tap Move the money into the new card. ${ORCHARD_STAYS}`);
 });
 
@@ -947,21 +956,30 @@ test('Pass it on and Send to my address are never open together; the move button
   await openBearerCard(page, 34);
   await page.locator('#send-start').click();
   await expect(page.locator('#send-form')).toBeVisible();
+  // The send form is its own screen (design Z2 recheck): Pass it on is not offered beside it; ‹ Back closes the form.
+  await expect(page.locator('#pass-start')).toBeHidden();
+  await page.locator('#here-back').click();
+  await expect(page.locator('#send-form')).toBeHidden();
   await page.locator('#pass-start').click();
   await expect(page.locator('#new-card')).toBeVisible();
   await expect(page.locator('#send-form')).toBeHidden();
-  // A testnet card's new card: "paste it into Zodl" carries the testnet note (review round 2, finding 3).
+  // A testnet card's new card: the link for this site is its card link, and says why (review round 2, finding 3; H1-F4).
   await expect(page.locator('#new-zodl-testnet')).toBeVisible();
-  await expect(page.locator('#new-zodl-testnet')).toHaveText("Zodl can't open test cards yet. Send them this one.");
+  await expect(page.locator('#new-zodl-testnet')).toHaveText("Opens on this site, in their browser. Hidden here because it's the money.");
   const field = page.locator('#new-link');
   expect(await field.evaluate((el) => el.tagName)).toBe('TEXTAREA');
   expect(parseFloat(await field.evaluate((el) => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
   expect(await page.locator('#pass-start').evaluate((b) => b.previousElementSibling?.id)).toBe('new-saved-row');
-  // Opening Send closes the new card's panel (nothing moved into it yet), and Pass it on starts over.
-  await page.locator('#send-start').click();
+  // Send is not offered beside the new card; ‹ Back sets the new card aside (nothing moved into it yet), and Pass it on
+  // starts over; then Send opens.
+  await expect(page.locator('#send-start')).toBeHidden();
+  await page.locator('#here-back').click();
   await expect(page.locator('#new-card')).toBeHidden();
   await expect(page.locator('#pass-start')).toHaveText('Pass it on');
   expect(await page.locator('#pass-start').evaluate((b) => b.parentElement.id)).toBe('here-actions');
+  await page.locator('#send-start').click();
+  await expect(page.locator('#send-form')).toBeVisible();
+  await expect(page.locator('#new-card')).toBeHidden();
 });
 
 test("X's in-app viewer on iPhone: no Open in Safari button until it is proven to keep the card; Copy this page's link stays (item 25)", async ({ browser, baseURL }) => {
@@ -1008,12 +1026,12 @@ test('H1-F3: claiming here switched off: a testnet card is told to come back, ne
 test('H1-F3: Copy link for Zodl on a testnet card does not say "now paste it in Zodl"; on a mainnet card it still does', async ({ page }) => {
   await page.goto(`/c#${bearerFragment('t', 39)}`);
   await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
-  await page.locator('#copy-gift').click();
+  await page.locator('#copy-gift').dispatchEvent('click');
   await expect(page.locator('#copy-gift')).toHaveText('Copied');
   await page.goto('/');
   await page.goto(`/c#${bearerFragment('m', 40)}`);
   await expect(page.locator('#opened')).toHaveAttribute('data-ready', '1');
-  await page.locator('#copy-gift').click();
+  await page.locator('#copy-gift').dispatchEvent('click');
   await expect(page.locator('#copy-gift')).toHaveText('Copied: now paste it in Zodl');
 });
 
@@ -1058,4 +1076,77 @@ test('H1-F3: the share sheet for a testnet card (Send by message, and Pass it on
   await page.locator('#share-new').click();
   shared = await page.evaluate(() => window.__shared);
   expect(shared).toEqual([{ title: 'ZEC gift card', text: want, url: newLink }]);
+});
+
+// ---- design Z2 recheck: one amber button per screen, own screens for the send form and Pass it on, no Zodl on testnet ----
+
+const AMBER = 'rgb(244, 183, 40)';
+/** The ids (or tag names) of the visible elements with the amber fill: a screen has one at most. */
+const ambers = (page) => page.evaluate((amber) => [...document.querySelectorAll('button, a')]
+  .filter((el) => el.checkVisibility() && getComputedStyle(el).backgroundColor === amber).map((el) => el.id || el.textContent.trim()), AMBER);
+
+test('design Z2 recheck: an opened testnet card has one amber button, no Zodl step, and its send form and Pass it on each get their own screen with Back', async ({ page }) => {
+  await claimConfig(page);
+  const newLink = `https://gift.zodl.com/#${bearerFragment('t', 5, '0.2499')}`;
+  await stubEngine(page, { scan: [{ result: summary() }], passOnCard: [{ result: { link: newLink, address: cardWasm.parseLink(newLink).address, amount: '0.2499' } }] });
+  await openBearerCard(page, 44);
+  await expect(page.locator('#title')).toHaveText('0.2501 testnet ZEC is yours');
+  expect(await ambers(page)).toEqual(['send-start']); // no Keep on a plain card: Send is the one amber button
+  await expect(page.locator('#pass-start')).toBeVisible();
+  await expect(page.locator('#copy-gift')).toBeHidden(); // no Zodl step on testnet (H1-F4)
+  await expect(page.locator('#here-back')).toBeHidden();
+  // The send form: the other choices step aside; Back brings them back.
+  await page.locator('#send-start').click();
+  await expect(page.locator('#send-form')).toBeVisible();
+  for (const id of ['#send-start', '#pass-start', '#gift-links']) await expect(page.locator(id)).toBeHidden();
+  await expect(page.locator('#here-back')).toBeVisible();
+  expect(await ambers(page)).toEqual(['send-go']);
+  await page.locator('#here-back').click();
+  await expect(page.locator('#send-form')).toBeHidden();
+  await expect(page.locator('#here-back')).toBeHidden();
+  await expect(page.locator('#send-start')).toBeVisible();
+  // Pass it on: its own screen, no progress list before anything moves, the link for this site first.
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await expect(page.locator('#pass-sub')).toBeVisible();
+  for (const id of ['#opened-ticket', '#steps', '#here-actions', '#send-start']) await expect(page.locator(id)).toBeHidden();
+  await expect(page.locator('#title')).toHaveText('Pass it on');
+  expect(await page.locator('#new-here-row').evaluate((r) => r.nextElementSibling?.nextElementSibling?.id)).toBe('new-link-row');
+  await expect(page.locator('#copy-new-here')).toHaveText('Copy link');
+  await expect(page.locator('#copy-new')).toHaveText('Copy');
+  await expect(page.locator('#new-link-name')).toHaveText('Zodl form of the link');
+  expect(await ambers(page)).toEqual(['pass-start']);
+  await expect(page.locator('#pass-start')).toBeDisabled();
+  await page.locator('#here-back').click();
+  await expect(page.locator('#new-card')).toBeHidden();
+  await expect(page.locator('#opened-ticket')).toBeVisible();
+  await expect(page.locator('#pass-start')).toHaveText('Pass it on');
+});
+
+test('design Z2 recheck: an empty card offers only Check again (no claim choices until money arrives), one sentence above it, the timing in the waiting row', async ({ page }) => {
+  await claimConfig(page);
+  await stubEngine(page, { scan: [{ result: summary({ balanceZats: 0, spendableZats: 0, notes: 0, spendableNotes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null }) }] });
+  await openBearerCard(page, 45);
+  await expect(page.locator('#title')).toHaveText('Nothing on this card yet');
+  await expect(page.locator('#opened-as')).toHaveText('The link says 0.25 testnet ZEC. Test-network payments can take 10 minutes or more.');
+  await expect(page.locator('#empty-line')).toHaveText('It can be claimed about 5 minutes after it shows up. Tap Check again then; if it stays empty, ask the sender.');
+  for (const id of ['#send-start', '#pass-start', '#keep-start', '#copy-gift', '#amount-row']) await expect(page.locator(id)).toBeHidden();
+  expect(await ambers(page)).toEqual(['amount-recheck']);
+});
+
+test('design Z2 recheck: Send by message on testnet, step 3: the link for this site is the card link and the one amber button; the Zodl form stays, second and plain', async ({ page, baseURL }) => {
+  await makeBearer(page);
+  const link = await page.locator('#bearer-link').inputValue();
+  await toStep(page, 3);
+  expect(await ambers(page)).toEqual(['copy-bearer-here-2']);
+  await expect(page.locator('#copy-bearer-here-2')).toHaveText('Copy link');
+  expect(await page.locator('#bearer-here-row').evaluate((r) => r.nextElementSibling?.id)).toBe('bearer-link-row');
+  await expect(page.locator('#bearer-zodl-name')).toBeVisible();
+  await expect(page.locator('#bearer-link-line')).toHaveText('For Zodl on mainnet. Nothing opens it on testnet yet.');
+  await expect(page.locator('#copy-link')).toHaveText('Copy');
+  await expect(page.locator('#bearer-result .step-3 .mirror .wl:visible')).toHaveCount(1); // the waiting row has its line
+  await page.locator('#copy-bearer-here-2').click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${baseURL}/c#${link.split('#')[1]}`);
+  await page.locator('#copy-link').click(); // D4: Copy link still hands out the gift.zodl.com form
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
 });

@@ -78,7 +78,7 @@ async function postModeSignedIn(page, to) {
   await page.locator('#sender-mock-handle').fill('bob');
   await page.locator('#sender-mock-go').click();
   await expect(page.locator('#sender-name')).toHaveText('@bob');
-  await expect(page.locator('#from-info')).toContainText("the account you're signed in with");
+  await expect(page.locator('#from-info')).toContainText("You (@bob) can take it back");
   await page.locator('#to').fill(to);
 }
 

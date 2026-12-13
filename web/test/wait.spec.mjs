@@ -132,7 +132,8 @@ test('the connection drops while waiting: said in plain words, the key step fail
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#retry-key')).toBeHidden();
   await expect(claim.locator('#claim-error')).toBeHidden();
-  for (const id of ['#mock-go', '#signin-btn', '#session-open']) await expect(claim.locator(id)).toHaveClass(/primary/);
+  for (const id of ['#signin-btn', '#session-open']) await expect(claim.locator(id)).toHaveClass(/primary/);
+  await expect(claim.locator('#mock-go')).not.toHaveClass(/primary/); // the dev box's button never takes the amber (one per screen)
   expect(bodies).toHaveLength(3);
   expect(new Set(bodies).size).toBe(1); // byte-identical: the same app key and attestation, so the relayer can re-read it
   expect(calls.filter((p) => p === '/api/attestor/attest')).toHaveLength(1); // no new sign-in
@@ -427,7 +428,7 @@ test('the amount read never holds up the card: with the chain read hanging, the 
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect.poll(() => chain.length).toBeGreaterThan(0); // the scan started, after the card key was known
   await expect(claim.locator('#opened-amount')).toHaveText(/^(Checking the Zcash network…|Connecting…)$/);
-  await claim.locator('#copy-gift').click();
+  await claim.locator('#copy-gift').dispatchEvent('click');
   expect(await claim.evaluate(() => navigator.clipboard.readText())).toMatch(/^https:\/\/gift\.zodl\.com\/#/);
   await expect(claim.locator('#ostep-open')).toHaveAttribute('data-state', 'done');
   for (const r of chain) await r.abort('failed').catch(() => {});
