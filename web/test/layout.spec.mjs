@@ -65,3 +65,21 @@ for (const [size, viewport] of [['phone', PHONE], ['mac', MAC]]) {
     expect(await layoutProblems(page)).toEqual([]);
   });
 }
+
+test('Mac: the short headlines the pages use sit on one line (design Z2 G2: "Nothing on / this card yet")', async ({ page }) => {
+  await page.setViewportSize(MAC);
+  await page.goto('/s');
+  const heads = [
+    'Nothing on this card yet', '0.05 testnet ZEC is yours', '0.0501 testnet ZEC is yours', 'Kept with X account #1234',
+    "You've been sent ZEC", 'Send the link privately', 'Pay 0.0501 testnet ZEC', 'Send ZEC to anyone on X', 'Someone sent you ZEC',
+    '@alice sent you ZEC', 'Wrong X account', 'Already claimed', 'Your card is open',
+  ];
+  const lines = await page.evaluate((heads) => {
+    const h = document.querySelector('#form h1');
+    return heads.map((t) => {
+      h.textContent = t;
+      return [t, Math.round(h.getBoundingClientRect().height / parseFloat(getComputedStyle(h).lineHeight))];
+    });
+  }, heads);
+  expect(lines).toEqual(heads.map((t) => [t, 1]));
+});

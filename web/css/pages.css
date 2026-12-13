@@ -34,7 +34,9 @@ header.top a.brand, header.top > a:first-child { font-size: 15px; font-weight: 7
 .banner.dev code { font-size: 12px; }
 
 /* ---- headline ---- */
-h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; text-wrap: balance; } /* balanced lines: no one-word last line ("… on / X") */
+h1 { font-size: 28px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; text-wrap: balance; } /* balanced lines: no one-word last line ("… on / X") */
+/* 28 px in the 376 px column: our headlines carry "testnet ZEC" or an X account, and at 32 px the short ones broke onto
+   two lines on a Mac ("Nothing on / this card yet", design Z2 G2). A phone keeps 30 px. */
 @media (max-width: 480px) { h1 { font-size: 30px; } }
 .sub { font-size: 17px; line-height: 1.45; color: var(--muted); margin-top: 8px; }
 h1 + .ticket, .sub + .ticket, .sub + .inapp, .sub + .alert, h1 + .alert { margin-top: 24px; }
