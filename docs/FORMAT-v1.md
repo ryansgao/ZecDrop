@@ -1,4 +1,4 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12) and the G2 review (rev 7, 2026-12-12)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12), the G2 review (rev 7, 2026-12-12) and the send link's handle hint (rev 8, 2026-12-12)
 
 The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
 never needed to open a card.
@@ -414,6 +414,17 @@ sets `exclude_reply_user_ids=[recipient id]`, never sees card secrets, rate-limi
 The send page (rev 7) makes a card for a `to=` id only after the sender ticks "This is the person I mean" beside a
 same-tab link to `https://x.com/i/user/<id>`; editing the field clears the tick, and a recipient the sender typed needs
 none, so a forged `to=` in someone else's link cannot silently pick the recipient.
+
+**Handle hint `h=` (rev 8).** A send link may carry `h=<handle>` in place of `to=`: the Chrome extension's Send ZEC
+writes `https://<host>/s#h=<handle>[&a=<amount>]` when x.com's page does not show the recipient's numeric id. The value
+follows X's handle rules, `[A-Za-z0-9_]{1,15}`, written as X shows it (case kept) with no `@`; any other value is ignored
+without a message. When the link has `to=` (even an invalid one), `to=` wins and `h=` is ignored. Otherwise a valid `h=`
+opens the send page in the X-account mode with the To field filled as `@<handle>`, and the page looks the handle up as it
+does a typed one (`/api/attestor/lookup`). The handle is a hint, never an identity: the card is sealed to the numeric id
+the lookup returns, never to the handle text. Since the link chose the handle, not the sender, the same tick rule as for
+`to=` applies: no card until the sender ticks "This is the person I mean" while the field still names that handle (in any
+case, as X handles ignore case); editing the field clears the tick, and a different handle or id the sender typed needs
+none.
 
 ## 7. Mode 1: send by message (bearer link)
 
