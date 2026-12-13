@@ -644,7 +644,7 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   assert.equal(unfunded.text, 'Not there yet');
   // Design Z2: one sentence above the card; one time, when it can be claimed, and the next step are the waiting row's line.
   assert.equal(unfunded.warn, 'The link says 0.05 ZEC. Nothing has arrived yet.');
-  assert.equal(unfunded.waitLine, "Ready about 6 minutes after it's sent. If not, ask the sender.");
+  assert.equal(unfunded.waitLine, 'About 6 min. If not, ask the sender.');
   assert.doesNotMatch(unfunded.warn, /already claimed|has left/);
   // A server whose newest block is old, or that is below the card's birthday, cannot see the money: not "empty".
   const stale = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 40 * 60 }, NOW);
@@ -1266,7 +1266,7 @@ test('funding states: waiting, server behind, seen in a block (n of 10), enough 
   assert.equal(st.state, 'waiting');
   assert.equal(st.done, false);
   assert.equal(st.requestZats, FUND_WANT);
-  assert.equal(st.text, 'It shows up about a minute after your wallet sends it.');
+  assert.equal(st.text, 'About a minute after your wallet sends it.');
 
   st = fundingState(scanOf({ tipTime: 1_765_000_000 - 40 * 60 }), FUND_WANT, FUND_NOW);
   assert.equal(st.state, 'behind');
@@ -1644,15 +1644,15 @@ test('review B: the sender-check line says the site may have answered busy, not 
 });
 
 test('H1 fix 9: wait times on the test network say 10 minutes or more (mainnet keeps its figures), with the time waited so far', () => {
-  const T10 = /^Testnet can take 10\+ minutes/; // design Z2 G6: one short line, as zec2url's
+  const T10 = /^Testnet: 10\+ min\b/; // design Z2 G6: one line in the waiting row, phone and Mac
   // Send page, funding watch: testnet, with the minutes since the watch started; mainnet unchanged.
   let st = fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 3 * 60_000 - 5_000 });
   assert.equal(st.state, 'waiting');
-  assert.equal(st.text, "Testnet can take 10+ minutes (3 minutes so far). Don't pay twice.");
+  assert.equal(st.text, "Testnet: 10+ min, 3 so far. Don't pay twice.");
   assert.match(st.text, T10);
   assert.doesNotMatch(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 20_000 }).text, /so far/);
-  assert.match(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 61_000 }).text, /\(1 minute so far\)/);
-  assert.match(fundingState(scanOf({ network: 'mainnet' }), FUND_WANT, FUND_NOW).text, /about a minute after your wallet sends it/);
+  assert.match(fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 61_000 }).text, /, 1 so far\./);
+  assert.match(fundingState(scanOf({ network: 'mainnet' }), FUND_WANT, FUND_NOW).text, /^About a minute after your wallet sends it\.$/);
   // Claim page, nothing arrived yet: testnet says 10 minutes or more and to tap Check again (this line does not update itself).
   const NOW = 1_765_000_000_000;
   const args = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 30, minConfirmations: 10 };
@@ -1661,19 +1661,19 @@ test('H1 fix 9: wait times on the test network say 10 minutes or more (mainnet k
   assert.match(t, T10);
   assert.doesNotMatch(t, /about \d+ minutes/);
   assert.doesNotMatch(tst.warn, /minute/); // one time on the screen (design Z2 recheck 2)
-  assert.match(tst.waitLine, /If it stays empty, ask the sender\.$/);
-  assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).waitLine, /about 6 minutes after it's sent/);
+  assert.equal(tst.waitLine, 'Testnet: 10+ min. If not, ask the sender.');
+  assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).waitLine, /^About 6 min\. /);
   // Claim page, a sent sweep before its first block (title «Waiting for the first block», watchTitleText).
-  assert.equal(watchLineText({ kind: 'send', network: 't' }), 'Testnet can take 10+ minutes.');
-  assert.equal(watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 4 * 60_000 }), 'Testnet can take 10+ minutes. Sent 4 minutes ago.');
-  // Design Z2 G6: every waiting line is one short line, as zec2url's (its own is 62 characters).
+  assert.equal(watchLineText({ kind: 'send', network: 't' }), 'Testnet: 10+ min.');
+  assert.equal(watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 4 * 60_000 }), 'Testnet: 10+ min. Sent 4 min ago.');
+  // Design Z2 G6: every waiting line is one short line (its width in the row is test/layout.spec.mjs's check).
   const waits = [
     st.text, fundingState(scanOf(), FUND_WANT, FUND_NOW, { sinceMs: FUND_NOW - 59 * 60_000 }).text,
     fundingState(scanOf({ network: 'mainnet' }), FUND_WANT, FUND_NOW).text, tst.waitLine,
     cardChainState({ ...args, network: 'mainnet' }, NOW).waitLine,
     watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 59 * 60_000 }),
   ];
-  for (const w of waits) assert.ok(w.length <= 70, `${w.length}: ${w}`);
+  for (const w of waits) assert.ok(w.length <= 50, `${w.length}: ${w}`);
   assert.equal(watchLineText({ kind: 'send', network: 'm' }), 'About 25 seconds.');
 });
 

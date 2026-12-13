@@ -2787,7 +2787,7 @@ test('money on the card but not (all) confirmed: the Amount row says when, and a
   await expect(p2.locator('#opened-amount')).toHaveText('Not there yet');
   // An empty plain card: the warning is the screen's sub-line (design Z2).
   await expect(p2.locator('#opened-as')).toHaveText('The link says 0.25 testnet ZEC. Nothing has arrived yet.');
-  await expect(p2.locator('#empty-line')).toContainText('If it stays empty, ask the sender.'); // the step after Check again, in the waiting row
+  await expect(p2.locator('#empty-line')).toContainText('If not, ask the sender.'); // the step after Check again, in the waiting row
   await expect(p2.locator('#opened-as')).not.toContainText('already claimed');
   await expect(p2.locator('#amount-warn')).toBeHidden();
   await expect(p2.locator('#copy-gift')).toBeHidden(); // a testnet card: no Zodl step (H1-F4)

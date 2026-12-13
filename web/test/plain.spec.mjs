@@ -1179,7 +1179,7 @@ test('design Z2 recheck: an empty card offers only Check again (no claim choices
   await openBearerCard(page, 45);
   await expect(page.locator('#title')).toHaveText('Nothing on this card yet');
   await expect(page.locator('#opened-as')).toHaveText('The link says 0.25 testnet ZEC. Nothing has arrived yet.');
-  await expect(page.locator('#empty-line')).toHaveText('Testnet can take 10+ minutes. If it stays empty, ask the sender.'); // one line (design Z2 G6)
+  await expect(page.locator('#empty-line')).toHaveText('Testnet: 10+ min. If not, ask the sender.'); // one line (design Z2 G6)
   for (const id of ['#send-start', '#pass-start', '#keep-start', '#copy-gift', '#amount-row']) await expect(page.locator(id)).toBeHidden();
   expect(await ambers(page)).toEqual(['amount-recheck']);
 });

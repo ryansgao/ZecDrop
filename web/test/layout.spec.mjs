@@ -103,3 +103,42 @@ for (const [label, size] of [['phone', PHONE], ['Mac', MAC]]) {
     expect(fit.name).toBeLessThanOrEqual(fit.column);
   });
 }
+
+// Every waiting line is one line in the waiting row, on a phone and a Mac (design Z2 G6, as zec2url's), the longest
+// forms included (59 minutes so far / ago). Measured in the real row of an X card's pay step; the claim page's rows are
+// the same .wait block in the same ticket.
+for (const [label, size] of [['phone', PHONE], ['Mac', MAC]]) {
+  test(`${label}: every waiting line fits one line of the waiting row (design Z2 G6)`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await page.goto('/s#to=1234&a=0.05');
+    await expect(page.locator('#height')).not.toHaveValue('');
+    await page.locator('#to-confirm').check();
+    await page.locator('#make').click();
+    await made(page, '#result');
+    await expect(page.locator('#fund-status')).toBeVisible();
+    const lines = await page.evaluate(async () => {
+      const u = await import('/js/util.js');
+      const now = 1_765_000_000_000;
+      const sum = (network) => ({ network, birthday: 4_700_000, tip: 4_700_010, balanceZats: 0, spendableZats: 0, pendingZats: 0,
+        unsupportedOrchardZats: 0, spentZats: 0, spentBy: [], tipTime: now / 1000 - 30, minConfirmations: 10, blocksToWait: 0 });
+      const card = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: now / 1000 - 30, minConfirmations: 10 };
+      const texts = [
+        u.fundingState(sum('testnet'), 5_010_000n, now).text,
+        u.fundingState(sum('testnet'), 5_010_000n, now, { sinceMs: now - 59 * 60_000 }).text,
+        u.fundingState(sum('mainnet'), 5_010_000n, now).text,
+        u.cardChainState({ ...card, network: 'testnet' }, now).waitLine,
+        u.cardChainState({ ...card, network: 'mainnet' }, now).waitLine,
+        u.watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 59 * 60_000 }),
+      ];
+      const p = document.querySelector('#fund-status');
+      p.textContent = 'x';
+      const lh = p.getBoundingClientRect().height; // one line
+      const out = texts.map((t) => {
+        p.textContent = t;
+        return [t, Math.round(p.getBoundingClientRect().height / lh)];
+      });
+      return out;
+    });
+    expect(lines).toEqual(lines.map(([t]) => [t, 1]));
+  });
+}

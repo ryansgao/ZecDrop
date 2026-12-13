@@ -331,11 +331,11 @@ function zodlOpens(network) {
   return network == null || network === 'm' || network === 'mainnet';
 }
 
-/** " Checking for 3 minutes so far." style tail from `sinceMs` to `nowMs`: whole minutes, '' under one minute or unknown. */
+/** Whole minutes from `sinceMs` to `nowMs` (the waiting row's "N so far" / "Sent N min ago"), null under one or unknown. */
 function minutesSince(sinceMs, nowMs) {
   if (!Number.isFinite(sinceMs) || !Number.isFinite(nowMs)) return null;
   const m = Math.floor((nowMs - sinceMs) / 60_000);
-  return m >= 1 ? `${m} minute${m === 1 ? '' : 's'}` : null;
+  return m >= 1 ? m : null;
 }
 
 /** Older than this, the light-wallet server's newest block means the server is behind (blocks come every ~25 s). */
@@ -400,14 +400,15 @@ export function cardChainState({
     // One time on the screen (design Z2 recheck 2: "10 minutes or more" above the card and "about 5 minutes after it
     // shows up" in it read as two answers): the sentence above the card says what is there, the waiting row inside it
     // how long a payment takes to arrive and be ready to claim (`waitLine`).
-    // One short line, as zec2url's waiting row (design Z2 G6); Check again is the button under it.
+    // One line in the waiting row on a phone and a Mac (design Z2 G6; test/layout.spec.mjs); Check again is the button
+    // under it, and the row's title says what it waits for.
     return {
       state: 'unfunded',
       text: 'Not there yet',
       warn: `${stated ? `The link says ${stated} ${unit}. ` : ''}Nothing has arrived yet.`,
       waitLine: isTestNetwork(network)
-        ? 'Testnet can take 10+ minutes. If it stays empty, ask the sender.'
-        : `Ready about ${confirmMin + 1} minutes after it's sent. If not, ask the sender.`,
+        ? 'Testnet: 10+ min. If not, ask the sender.'
+        : `About ${confirmMin + 1} min. If not, ask the sender.`,
     };
   }
   const wait = blocksToWait > 0 ? `in ${blocksWaitText(blocksToWait)}` : 'in a few minutes';
@@ -704,7 +705,7 @@ export function watchLineText({ confirmations = 0, height = null, kind, failures
   if (!confirmations) {
     if (!down && isTestNetwork(network)) {
       const ago = minutesSince(sinceMs, Date.now());
-      return `Testnet can take 10+ minutes.${ago ? ` Sent ${ago} ago.` : ''}`; // one short line (design Z2 G6)
+      return `Testnet: 10+ min.${ago ? ` Sent ${ago} min ago.` : ''}`; // one line in the waiting row (design Z2 G6)
     }
     if (!down) return 'About 25 seconds.';
     return "Can't reach the Zcash server; still trying. If it went out it shows " +
@@ -1041,9 +1042,9 @@ export function fundingState(sum, wantZats, nowMs = Date.now(), { sinceMs = null
     }
     if (isTestNetwork(sum?.network)) {
       const so = minutesSince(sinceMs, nowMs);
-      return out('waiting', `Testnet can take 10+ minutes${so ? ` (${so} so far)` : ''}. Don't pay twice.`, want); // one line (Z2 G6)
+      return out('waiting', `Testnet: 10+ min${so ? `, ${so} so far` : ''}. Don't pay twice.`, want); // one line in the row (Z2 G6)
     }
-    return out('waiting', 'It shows up about a minute after your wallet sends it.', want);
+    return out('waiting', 'About a minute after your wallet sends it.', want);
   }
   const blocksLeft = Math.max(0, Number(sum?.blocksToWait) || 0);
   if (bal < want) {

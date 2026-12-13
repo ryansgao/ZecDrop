@@ -174,7 +174,7 @@ test('funding watch states shown one by one: waiting text, then seen in a block 
   await makeBearer(page);
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', 'waiting');
-  await expect(status).toHaveText(/^Testnet can take 10\+ minutes.*\. Don't pay twice\.$/); // H1 fix 9; one line (design Z2 G6)
+  await expect(status).toHaveText(/^Testnet: 10\+ min.*\. Don't pay twice\.$/); // H1 fix 9; one line (design Z2 G6)
   await expect(page.locator('#fund-request')).toBeVisible();
   // Back from the wallet app: the page checks at once.
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
