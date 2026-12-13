@@ -28,7 +28,7 @@ use orchard::{
     tree::MerkleHashOrchard,
 };
 use rand_core::{CryptoRng, Rng};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use shardtree::{ShardTree, store::memory::MemoryShardStore};
 use zcash_client_backend::{
     data_api::{BlockMetadata, IRONWOOD_SHARD_HEIGHT, chain::ChainState},
@@ -391,9 +391,41 @@ pub async fn scan<C: LightClient>(
     link: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<CardScan> {
+    scan_to(client, link, None, progress).await
+}
+
+/// Scans several cards up to one tip (the server's tip when the first scan starts), so that a
+/// payment can spend notes of all of them in one transaction: the spends of one bundle share one
+/// anchor, and [`build_payment`] refuses cards scanned up to different blocks.
+pub async fn scan_cards<C: LightClient>(
+    client: &mut C,
+    links: &[String],
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Vec<CardScan>> {
+    if links.is_empty() {
+        return Err(Error::Link("no card to scan".into()));
+    }
+    let tip = client.latest_height().await?;
+    let mut scans = Vec::with_capacity(links.len());
+    for link in links {
+        scans.push(scan_to(client, link, Some(tip), progress).await?);
+    }
+    Ok(scans)
+}
+
+/// As [`scan`], up to `tip` when given (else the server's tip).
+async fn scan_to<C: LightClient>(
+    client: &mut C,
+    link: &str,
+    tip: Option<u32>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<CardScan> {
     let (payment, mut params, usk) = card_from_link(link)?;
     progress(Progress::Connecting);
-    let tip = client.latest_height().await?;
+    let tip = match tip {
+        Some(t) => t,
+        None => client.latest_height().await?,
+    };
     check_server(client, &mut params, tip).await?;
     let birthday = u32::from(payment.birthday_height()).max(1);
 
@@ -642,6 +674,28 @@ impl CardScan {
         self.usk.orchard().ok_or_else(|| Error::Link("the card key has no Orchard part".into()))
     }
 
+    /// The card's own address (ZIP 32 account 0, external, index 0): the address it is funded at.
+    fn own_address(&self) -> Result<orchard::Address> {
+        Ok(FullViewingKey::from(self.orchard_sk()?).address_at(0u32, zip32::Scope::External))
+    }
+
+    /// [`quote_payment`] from this card alone.
+    pub fn quote_payment(&self, outputs: &[PaymentOutput], with_change: bool, min_confirmations: u32) -> Result<PaymentQuote> {
+        quote_payment(&[self], outputs, with_change, min_confirmations)
+    }
+
+    /// [`build_payment`] from this card alone.
+    pub fn build_payment<R: Rng + CryptoRng>(
+        &self,
+        outputs: &[PaymentOutput],
+        change: Option<&str>,
+        min_confirmations: u32,
+        rng: R,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Payment> {
+        build_payment(&[self], outputs, change, min_confirmations, rng, progress)
+    }
+
     fn anchor_height(&self, min_confirmations: u32) -> Option<u32> {
         anchor_for(self.tip, self.birthday, min_confirmations)
     }
@@ -810,6 +864,344 @@ impl CardScan {
             raw_hex: hex::encode(raw),
         })
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Partial spend ("payment"): a card's notes to several outputs, the rest as change
+
+/// One output of a payment: a Unified Address with an Orchard receiver (after NU6.3 that receiver
+/// takes Ironwood outputs) and the zatoshis it receives. A card as recipient gets its face value
+/// plus the 10,000-zat claim reserve here: the engine adds nothing to an output.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PaymentOutput {
+    pub address: String,
+    pub zats: u64,
+}
+
+/// What a payment would do, before any proof. All values in zatoshis.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentQuote {
+    /// Cards whose notes the payment spends (cards with no spendable note are not counted).
+    pub cards: usize,
+    /// Spendable notes, all of which the payment spends.
+    pub spends: usize,
+    pub spendable_zats: u64,
+    /// Value still waiting for confirmations (not spent by this payment), and blocks until all of it can be.
+    pub pending_zats: u64,
+    pub blocks_to_wait: u32,
+    /// Sum of the requested outputs.
+    pub outputs_zats: u64,
+    /// ZIP 317 fee of this exact shape (spends, outputs, the change output when asked for), at `target_height`.
+    pub fee_zats: u64,
+    /// `outputs_zats + fee_zats`.
+    pub needed_zats: u64,
+    /// How much more spendable value the payment needs (0 = covered).
+    pub short_zats: u64,
+    /// `spendable_zats - needed_zats` when covered, else 0: the change output's value, or, with no change
+    /// output, the value that would be left over (the build refuses unless it is 0).
+    pub change_zats: u64,
+    pub with_change: bool,
+    /// The build would go ahead: covered, at least one note, and nothing left over without a change output.
+    pub ok: bool,
+    pub target_height: u32,
+}
+
+/// A built (not broadcast) payment.
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Payment {
+    /// Display (big-endian) hex, as [`Sweep::txid`].
+    pub txid: String,
+    pub fee_zats: u64,
+    /// Notes spent (every spendable note of every card).
+    pub spends: usize,
+    pub input_zats: u64,
+    /// The requested outputs, in the order given (the builder shuffles the actions on chain).
+    pub outputs: Vec<PaymentOutput>,
+    /// The change output (`input - outputs - fee`), when a change address was given; its value may be 0.
+    pub change: Option<PaymentOutput>,
+    pub target_height: u32,
+    pub expiry_height: u32,
+    /// Raw transaction, hex.
+    pub raw_hex: String,
+}
+
+/// A checked payment request: who pays, what each output gets, and the quote.
+struct Plan<'a> {
+    first: &'a CardScan,
+    /// Every spendable note, with the index (in `cards`) of the card that owns it.
+    notes: Vec<(usize, &'a OwnedNote)>,
+    anchor_height: Option<u32>,
+    outputs: Vec<(orchard::Address, Zatoshis)>,
+    quote: PaymentQuote,
+}
+
+/// The fee `zcash_primitives` charges (ZIP 317) for one Ironwood bundle of `spends` spends and
+/// `outputs` outputs at `target`: a probe builder with max(spends, outputs) zero-valued outputs,
+/// the same action count (ZIP 317 counts max(spends, outputs) actions per bundle, padded to 2).
+fn ironwood_fee(params: &Params, target: BlockHeight, spends: usize, outputs: usize, probe: orchard::Address) -> Result<Zatoshis> {
+    let mut b = Builder::new(params.clone(), target, build_config(orchard::Anchor::empty_tree()));
+    for _ in 0..spends.max(outputs).max(1) {
+        b.add_ironwood_output::<std::convert::Infallible>(None, probe, Zatoshis::ZERO, MemoBytes::empty())
+            .map_err(|e| Error::Build(format!("fee probe: {e}")))?;
+    }
+    b.get_fee(&FeeRule::standard()).map_err(|e| Error::Build(format!("fee: {e:?}")))
+}
+
+/// Same network, same scanned tip, no card twice.
+fn check_cards<'a>(cards: &[&'a CardScan]) -> Result<&'a CardScan> {
+    let first = *cards.first().ok_or_else(|| Error::Link("no card to pay from".into()))?;
+    let mut seen = vec![];
+    for c in cards {
+        if c.network() != first.network() {
+            return Err(Error::Link(format!(
+                "the cards are on different networks ({} and {})",
+                zcard::network_name(first.network()),
+                zcard::network_name(c.network())
+            )));
+        }
+        if c.tip != first.tip {
+            return Err(Error::Scan(format!(
+                "the cards were scanned up to different blocks ({} and {}); scan them together",
+                first.tip, c.tip
+            )));
+        }
+        let a = c.own_address()?;
+        if seen.contains(&a) {
+            return Err(Error::Link("the same card is listed twice".into()));
+        }
+        seen.push(a);
+    }
+    Ok(first)
+}
+
+fn plan<'a>(cards: &[&'a CardScan], outputs: &[PaymentOutput], with_change: bool, min_confirmations: u32) -> Result<Plan<'a>> {
+    let first = check_cards(cards)?;
+    if outputs.is_empty() && !with_change {
+        return Err(Error::Recipient("a payment needs at least one output or a change address".into()));
+    }
+    let mut parsed = Vec::with_capacity(outputs.len());
+    let mut outputs_zats = 0u64;
+    for (i, o) in outputs.iter().enumerate() {
+        let n = i + 1;
+        let to = ironwood_recipient(&first.params, &o.address).map_err(|e| match e {
+            Error::Recipient(m) => Error::Recipient(format!("output {n}: {m}")),
+            other => other,
+        })?;
+        if o.zats == 0 {
+            return Err(Error::Recipient(format!("output {n}: the amount must be more than 0")));
+        }
+        let z = Zatoshis::from_u64(o.zats).map_err(|_| Error::Recipient(format!("output {n}: more than 21 million ZEC")))?;
+        outputs_zats = outputs_zats
+            .checked_add(o.zats)
+            .filter(|t| Zatoshis::from_u64(*t).is_ok())
+            .ok_or_else(|| Error::Recipient("the outputs add up to more than 21 million ZEC".into()))?;
+        parsed.push((to, z));
+    }
+
+    let tip = first.tip;
+    let anchor_height = (tip + 1).checked_sub(min_confirmations.max(1));
+    let mut notes = vec![];
+    let (mut spendable_zats, mut pending_zats, mut blocks_to_wait, mut paying) = (0u64, 0u64, 0u32, 0usize);
+    for (i, c) in cards.iter().enumerate() {
+        let spendable = c.spendable(min_confirmations);
+        if !spendable.is_empty() {
+            paying += 1;
+        }
+        for n in c.ironwood.values() {
+            if spendable.iter().any(|s| s.position == n.position) {
+                spendable_zats += n.note.value().inner();
+            } else {
+                pending_zats += n.note.value().inner();
+                blocks_to_wait = blocks_to_wait.max(blocks_until_spendable(tip, n.height, min_confirmations));
+            }
+        }
+        notes.extend(spendable.into_iter().map(|n| (i, n)));
+    }
+
+    let target = BlockHeight::from_u32(tip + 1);
+    let fee = ironwood_fee(&first.params, target, notes.len(), parsed.len() + usize::from(with_change), first.own_address()?)?
+        .into_u64();
+    let needed_zats = outputs_zats + fee;
+    let short_zats = needed_zats.saturating_sub(spendable_zats);
+    let change_zats = spendable_zats.saturating_sub(needed_zats);
+    let quote = PaymentQuote {
+        cards: paying,
+        spends: notes.len(),
+        spendable_zats,
+        pending_zats,
+        blocks_to_wait,
+        outputs_zats,
+        fee_zats: fee,
+        needed_zats,
+        short_zats,
+        change_zats,
+        with_change,
+        ok: short_zats == 0 && !notes.is_empty() && (with_change || change_zats == 0),
+        target_height: tip + 1,
+    };
+    Ok(Plan { first, notes, anchor_height, outputs: parsed, quote })
+}
+
+/// What [`build_payment`] would do with these cards, outputs and (`with_change`) a change output.
+/// Errors only on a request that can never be built (bad address, zero amount, mismatched cards);
+/// a shortfall is reported in the quote (`short_zats`), not as an error.
+pub fn quote_payment(cards: &[&CardScan], outputs: &[PaymentOutput], with_change: bool, min_confirmations: u32) -> Result<PaymentQuote> {
+    Ok(plan(cards, outputs, with_change, min_confirmations)?.quote)
+}
+
+/// Builds and proves one fully shielded v6 transaction that spends every spendable Ironwood note
+/// of `cards` (one or more cards scanned up to the same tip) to `outputs` in order, plus, when
+/// `change` is given, one change output of `input - outputs - fee` (0 allowed) to that address.
+/// Fee: ZIP 317 from `zcash_primitives` for this exact shape at the next block. Without `change`
+/// the outputs and fee must use the input exactly. Every card's OVK is discarded (ZIP 324), memos
+/// are empty, and each card signs its own spends (one spend authorizing key per card). CPU heavy;
+/// nothing is broadcast.
+pub fn build_payment<R: Rng + CryptoRng>(
+    cards: &[&CardScan],
+    outputs: &[PaymentOutput],
+    change: Option<&str>,
+    min_confirmations: u32,
+    rng: R,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Payment> {
+    let p = plan(cards, outputs, change.is_some(), min_confirmations)?;
+    let change_to = change
+        .map(|a| {
+            ironwood_recipient(&p.first.params, a).map_err(|e| match e {
+                Error::Recipient(m) => Error::Recipient(format!("change: {m}")),
+                other => other,
+            })
+        })
+        .transpose()?;
+    let q = &p.quote;
+    let zec = |z: u64| format!("{} ZEC", zats_to_zec(z));
+    if p.notes.is_empty() {
+        return Err(Error::Funds(if q.pending_zats > 0 {
+            format!("the money is not confirmed yet ({} more blocks)", q.blocks_to_wait)
+        } else if cards.iter().any(|c| c.orchard_value > 0) {
+            "the card holds only Orchard-pool funds, which this page cannot move".into()
+        } else {
+            "nothing to pay from: the card is empty (already spent, or not funded yet)".into()
+        }));
+    }
+    if q.short_zats > 0 {
+        let waiting = if q.pending_zats > 0 {
+            format!(" ({} more is waiting for confirmations, {} blocks)", zec(q.pending_zats), q.blocks_to_wait)
+        } else {
+            String::new()
+        };
+        return Err(Error::Funds(format!(
+            "short by {} zats ({}): the payment needs {} ({} to the outputs + {} network fee), and {} is spendable{waiting}",
+            q.short_zats,
+            zec(q.short_zats),
+            zec(q.needed_zats),
+            zec(q.outputs_zats),
+            zec(q.fee_zats),
+            zec(q.spendable_zats)
+        )));
+    }
+    if change_to.is_none() && q.change_zats > 0 {
+        return Err(Error::Funds(format!(
+            "{} zats ({}) would be left over: give a change address, or add them to an output",
+            q.change_zats,
+            zec(q.change_zats)
+        )));
+    }
+
+    // One anchor for the whole bundle. Every card's tree holds the global note commitment tree from
+    // its birthday on, so their roots at the anchor must agree; a difference means the scans saw
+    // different chains.
+    let anchor_height = p.anchor_height.ok_or_else(|| Error::Funds("no confirmed funds yet".into()))?;
+    let anchor_id = BlockHeight::from_u32(anchor_height);
+    let paying: Vec<(&CardScan, Vec<&OwnedNote>)> = cards
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (*c, p.notes.iter().filter(|(o, _)| *o == i).map(|(_, n)| *n).collect::<Vec<_>>()))
+        .filter(|(_, mine)| !mine.is_empty())
+        .collect();
+    let mut anchor = None;
+    for (c, _) in &paying {
+        let root = c
+            .tree
+            .root_at_checkpoint_id(&anchor_id)
+            .map_err(|e| Error::Build(format!("anchor: {e:?}")))?
+            .ok_or_else(|| Error::Build(format!("no tree checkpoint at {anchor_height}")))?;
+        match anchor {
+            None => anchor = Some(root),
+            Some(r) if r == root => {}
+            Some(_) => return Err(Error::Scan(format!("the cards' scans disagree on the chain at block {anchor_height}; scan them again"))),
+        }
+    }
+    let anchor = orchard::Anchor::from(anchor.ok_or_else(|| Error::Build("no anchor".into()))?);
+
+    let target = BlockHeight::from_u32(p.first.tip + 1);
+    let mut b = Builder::new(p.first.params.clone(), target, build_config(anchor));
+    let mut saks = vec![];
+    for (c, mine) in &paying {
+        let sk = c.orchard_sk()?;
+        let fvk = FullViewingKey::from(sk);
+        for n in mine {
+            let path = c
+                .tree
+                .witness_at_checkpoint_id(n.position, &anchor_id)
+                .map_err(|e| Error::Build(format!("witness: {e:?}")))?
+                .ok_or_else(|| Error::Build("no witness for a card note".into()))?;
+            b.add_ironwood_spend::<std::convert::Infallible>(fvk.clone(), n.note, orchard::tree::MerklePath::from(path))
+                .map_err(|e| Error::Build(format!("spend: {e}")))?;
+        }
+        saks.push(SpendAuthorizingKey::from(sk));
+    }
+    // ZIP 324: OVK discarded (`None`) on every output, so no card key recovers anything about them.
+    let change_out = change_to.map(|to| (to, Zatoshis::from_u64(q.change_zats).expect("change <= input")));
+    for (to, z) in p.outputs.iter().chain(change_out.iter()) {
+        b.add_ironwood_output::<std::convert::Infallible>(None, *to, *z, MemoBytes::empty())
+            .map_err(|e| Error::Build(format!("output: {e}")))?;
+    }
+    let check = b.get_fee(&FeeRule::standard()).map_err(|e| Error::Build(format!("fee: {e:?}")))?;
+    if check.into_u64() != q.fee_zats {
+        return Err(Error::Build(format!("fee changed between probe ({}) and build ({check:?})", q.fee_zats)));
+    }
+    let expiry_height = u32::from(b.expiry_height());
+
+    progress(Progress::Proving { spends: p.notes.len() });
+    let built = b
+        .build(
+            &zcash_transparent::builder::TransparentSigningSet::new(),
+            &zcash_transparent::builder::NoPqKeys,
+            &[],
+            &saks,
+            rng,
+            &prover::NoSapling,
+            &prover::NoSapling,
+            &FeeRule::standard(),
+        )
+        .map_err(|e| Error::Build(e.to_string()))?;
+    let tx = built.transaction();
+    let mut raw = vec![];
+    tx.write(&mut raw).map_err(|e| Error::Build(format!("serialize: {e}")))?;
+    let txid = tx.txid().to_string();
+    progress(Progress::Proved { txid: txid.clone() });
+    Ok(Payment {
+        txid,
+        fee_zats: q.fee_zats,
+        spends: p.notes.len(),
+        input_zats: q.spendable_zats,
+        outputs: outputs.to_vec(),
+        change: change.map(|a| PaymentOutput { address: a.trim().to_owned(), zats: q.change_zats }),
+        target_height: p.first.tip + 1,
+        expiry_height,
+        raw_hex: hex::encode(raw),
+    })
+}
+
+/// Mints a fresh card for a payment's change: new secret, birthday = `tip` (its funding is mined
+/// after it), no amount in the link (a kept card's sealed link carries none). The page seals and
+/// saves it BEFORE building the payment, so the change never lands in a card nobody holds.
+pub fn new_change_card(network: NetworkType, tip: u32) -> Result<zcard::CardInfo> {
+    zcard::new_card(network, tip, None, None).map_err(|e| Error::Link(e.to_string()))
 }
 
 /// The anchor (tree checkpoint) height a sweep with `min_confirmations` uses at `tip`: the newest
@@ -1305,5 +1697,196 @@ mod tests {
         assert_eq!(c.height, 120);
         assert_eq!(c.amount.as_deref(), Some("1.4999"));
         assert!(c.link.unwrap().starts_with("https://gift.zodl.com/#v=1&key=zgiftregtest1"));
+    }
+
+    // ---- partial spend (payments) ----
+
+    type Action = zcash_client_backend::proto::compact_formats::CompactOrchardAction;
+
+    /// A regtest card of `secret` born at `birthday`, scanned against a server with tip `tip` whose
+    /// blocks carry `notes` (the same chain for every card scanned with the same notes).
+    fn scan_card_with(secret: u8, birthday: u32, tip: u32, notes: &[(u32, Action)]) -> CardScan {
+        use std::task::{Context, Poll, Waker};
+        let link = zcard::make_card(&[secret; 32], NetworkType::Regtest, birthday, None, None).unwrap().link.unwrap();
+        let mut server = SplitServer { tip, stale: 1..=0, tree_states: vec![], notes: notes.to_vec() };
+        let mut no_progress = |_| ();
+        let fut = std::pin::pin!(scan(&mut server, &link, &mut no_progress));
+        match fut.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(r) => r.unwrap(),
+            Poll::Pending => unreachable!("SplitServer never waits"),
+        }
+    }
+
+    fn card_address(secret: u8) -> String {
+        zcard::make_card(&[secret; 32], NetworkType::Regtest, 10_000, None, None).unwrap().address
+    }
+
+    fn card_orchard(secret: u8) -> orchard::Address {
+        ironwood_recipient(&Params::new(NetworkType::Regtest), &card_address(secret)).unwrap()
+    }
+
+    fn out(secret: u8, zats: u64) -> PaymentOutput {
+        PaymentOutput { address: card_address(secret), zats }
+    }
+
+    /// Card 7 with one 0.5 ZEC note at 10,002 (19 confirmations at tip 10,020).
+    fn half_zec_card() -> CardScan {
+        let (a, _) = ironwood_action(card_orchard(7), 50_000_000, 42);
+        scan_card_with(7, 10_000, 10_020, &[(10_002, a)])
+    }
+
+    #[test]
+    fn payment_fee_is_zip_317_for_the_exact_shape() {
+        let card = half_zec_card();
+        let marginal = FeeRule::standard().marginal_fee(&card.params, BlockHeight::from_u32(10_021)).into_u64();
+        // ZIP 317: marginal fee x max(2 grace actions, max(spends, outputs)) for one Ironwood bundle.
+        let want = |spends: u64, outputs: u64| marginal * 2u64.max(spends.max(outputs));
+        // Recipient card + change: 1 spend, 2 outputs -> 2 actions.
+        let q = card.quote_payment(&[out(9, 20_010_000)], true, 10).unwrap();
+        assert_eq!((q.spends, q.cards, q.spendable_zats, q.fee_zats), (1, 1, 50_000_000, want(1, 2)));
+        assert_eq!(q.change_zats, 50_000_000 - 20_010_000 - want(1, 2));
+        assert_eq!((q.needed_zats, q.short_zats, q.ok, q.target_height), (20_010_000 + want(1, 2), 0, true, 10_021));
+        // Recipient card + service fee + change: 3 outputs -> 3 actions; 4 outputs -> 4.
+        assert_eq!(card.quote_payment(&[out(9, 1_000_000), out(10, 2_000)], true, 10).unwrap().fee_zats, want(1, 3));
+        assert_eq!(card.quote_payment(&[out(9, 1), out(10, 1), out(11, 1)], true, 10).unwrap().fee_zats, want(1, 4));
+        // Only a change output (merging cards): 1 output, padded to 2 actions.
+        let q = card.quote_payment(&[], true, 10).unwrap();
+        assert_eq!((q.fee_zats, q.change_zats, q.ok), (want(1, 1), 50_000_000 - want(1, 1), true));
+        // No change output: exact use of the input is ok, anything left over is not.
+        let exact = 50_000_000 - want(1, 1);
+        let q = card.quote_payment(&[out(9, exact)], false, 10).unwrap();
+        assert_eq!((q.change_zats, q.short_zats, q.ok, q.with_change), (0, 0, true, false));
+        let q = card.quote_payment(&[out(9, exact - 1)], false, 10).unwrap();
+        assert_eq!((q.change_zats, q.ok), (1, false));
+        // Under ZIP 2009 the marginal fee here is 1,000 zats (regtest is past NU7): 2,000 for the common shape.
+        assert_eq!(want(1, 2), 2_000);
+    }
+
+    #[test]
+    fn payment_refusals_say_why_and_by_how_much() {
+        let card = half_zec_card();
+        let rng = || rand::rand_core::UnwrapErr(rand::rngs::SysRng);
+        let build = |outs: &[PaymentOutput], change: Option<&str>, conf: u32| {
+            card.build_payment(outs, change, conf, rng(), &mut |_| panic!("refusals never reach the prover"))
+        };
+        let change = card_address(8);
+        // Short: 0.5 ZEC spendable, 0.5 ZEC asked + 2,000 fee.
+        let q = card.quote_payment(&[out(9, 50_000_000)], true, 10).unwrap();
+        assert_eq!((q.short_zats, q.change_zats, q.ok), (2_000, 0, false));
+        let e = build(&[out(9, 50_000_000)], Some(&change), 10).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "funds: short by 2000 zats (0.00002 ZEC): the payment needs 0.50002 ZEC (0.5 ZEC to the outputs + 0.00002 ZEC network fee), and 0.5 ZEC is spendable"
+        );
+        // Left over with no change address.
+        let e = build(&[out(9, 40_000_000)], None, 10).unwrap_err();
+        assert_eq!(e.to_string(), "funds: 9998000 zats (0.09998 ZEC) would be left over: give a change address, or add them to an output");
+        // Bad requests, before anything is counted.
+        let e = build(&[out(9, 1_000), PaymentOutput { address: "tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd".into(), zats: 5 }], Some(&change), 10)
+            .unwrap_err();
+        assert!(matches!(&e, Error::Recipient(m) if m.starts_with("output 2: This is a transparent address")), "{e}");
+        let e = build(&[out(9, 0)], Some(&change), 10).unwrap_err();
+        assert_eq!(e.to_string(), "recipient: output 1: the amount must be more than 0");
+        let e = build(&[out(9, 21_000_000 * 100_000_000 + 1)], Some(&change), 10).unwrap_err();
+        assert_eq!(e.to_string(), "recipient: output 1: more than 21 million ZEC");
+        let e = build(&[out(9, 21_000_000 * 100_000_000), out(10, 1)], Some(&change), 10).unwrap_err();
+        assert_eq!(e.to_string(), "recipient: the outputs add up to more than 21 million ZEC");
+        let e = build(&[out(9, 1_000)], Some("hello"), 10).unwrap_err();
+        assert!(matches!(&e, Error::Recipient(m) if m.starts_with("change: This is not a regtest Zcash address")), "{e}");
+        assert_eq!(build(&[], None, 10).unwrap_err().to_string(), "recipient: a payment needs at least one output or a change address");
+        // Not confirmed yet: 19 confirmations, 25 wanted -> 6 more blocks.
+        let e = build(&[out(9, 1_000)], Some(&change), 25).unwrap_err();
+        assert_eq!(e.to_string(), "funds: the money is not confirmed yet (6 more blocks)");
+        // Short, with more money on the way: a second note at 10,015 waits 4 more blocks for 10 confirmations.
+        let (a, _) = ironwood_action(card_orchard(7), 50_000_000, 42);
+        let (b, _) = ironwood_action(card_orchard(7), 30_000_000, 43);
+        let two = scan_card_with(7, 10_000, 10_020, &[(10_002, a), (10_015, b)]);
+        let q = two.quote_payment(&[out(9, 60_000_000)], true, 10).unwrap();
+        assert_eq!((q.spends, q.spendable_zats, q.pending_zats, q.blocks_to_wait, q.short_zats), (1, 50_000_000, 30_000_000, 4, 10_002_000));
+        let e = two.build_payment(&[out(9, 60_000_000)], Some(&change), 10, rng(), &mut |_| ()).unwrap_err();
+        assert!(
+            e.to_string().starts_with("funds: short by 10002000 zats (0.10002 ZEC)")
+                && e.to_string().ends_with("and 0.5 ZEC is spendable (0.3 ZEC more is waiting for confirmations, 4 blocks)"),
+            "{e}"
+        );
+        // An empty card.
+        let empty = scan_card_with(7, 10_000, 10_020, &[]);
+        let e = empty.build_payment(&[out(9, 1_000)], Some(&change), 10, rng(), &mut |_| ()).unwrap_err();
+        assert_eq!(e.to_string(), "funds: nothing to pay from: the card is empty (already spent, or not funded yet)");
+    }
+
+    #[test]
+    fn cards_paying_together_must_be_distinct_and_scanned_to_one_tip() {
+        let a = half_zec_card();
+        let again = half_zec_card();
+        let e = quote_payment(&[&a, &again], &[out(9, 1_000)], true, 10).unwrap_err();
+        assert_eq!(e.to_string(), "link: the same card is listed twice");
+        let later = scan_card_with(8, 10_000, 10_021, &[]);
+        let e = quote_payment(&[&a, &later], &[out(9, 1_000)], true, 10).unwrap_err();
+        assert_eq!(e.to_string(), "scan: the cards were scanned up to different blocks (10020 and 10021); scan them together");
+        assert_eq!(quote_payment(&[], &[out(9, 1_000)], true, 10).unwrap_err().to_string(), "link: no card to pay from");
+    }
+
+    #[test]
+    fn two_cards_pay_one_output_and_change_in_one_transaction() {
+        // Cards 7 (0.5 ZEC) and 8 (0.25 ZEC + a note still waiting) on one chain; card 12 holds nothing
+        // spendable and is left out. Pay 0.6 ZEC to card 9, change to card 10.
+        let (a, _) = ironwood_action(card_orchard(7), 50_000_000, 42);
+        let (b, _) = ironwood_action(card_orchard(8), 25_000_000, 43);
+        let (c, _) = ironwood_action(card_orchard(8), 1_000_000, 44);
+        let notes = [(10_002, a), (10_005, b), (10_019, c)];
+        let (c7, c8, c12) = (scan_card_with(7, 10_000, 10_020, &notes), scan_card_with(8, 10_000, 10_020, &notes), scan_card_with(12, 10_000, 10_020, &notes));
+        let q = quote_payment(&[&c7, &c8, &c12], &[out(9, 60_000_000)], true, 10).unwrap();
+        assert_eq!((q.cards, q.spends, q.spendable_zats, q.pending_zats, q.blocks_to_wait), (2, 2, 75_000_000, 1_000_000, 8));
+        assert_eq!((q.fee_zats, q.change_zats, q.ok), (2_000, 75_000_000 - 60_000_000 - 2_000, true));
+        let mut stages = vec![];
+        let p = build_payment(
+            &[&c7, &c8, &c12],
+            &[out(9, 60_000_000)],
+            Some(&card_address(10)),
+            10,
+            rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            &mut |s| stages.push(s),
+        )
+        .unwrap();
+        assert!(matches!(stages.as_slice(), [Progress::Proving { spends: 2 }, Progress::Proved { .. }]), "{stages:?}");
+        assert_eq!((p.spends, p.fee_zats, p.input_zats, p.target_height), (2, 2_000, 75_000_000, 10_021));
+        assert_eq!(p.outputs, vec![out(9, 60_000_000)]);
+        assert_eq!(p.change, Some(out(10, 14_998_000)));
+        // The transaction: v6, the node's branch, Ironwood only, 2 actions (2 spends, 2 outputs), value balance = the fee.
+        // Signed by both cards' keys (the builder fails on an action whose key it was not given).
+        let raw = hex::decode(&p.raw_hex).unwrap();
+        let tx = zcash_primitives::transaction::Transaction::read(&raw[..], BranchId::Nu8).unwrap();
+        assert_eq!(tx.txid().to_string(), p.txid);
+        assert_eq!(tx.version(), zcash_primitives::transaction::TxVersion::V6);
+        assert!(tx.sapling_bundle().is_none() && tx.orchard_bundle().is_none() && tx.transparent_bundle().is_none());
+        let iw = tx.ironwood_bundle().expect("an Ironwood bundle");
+        assert_eq!((iw.actions().len(), i64::from(*iw.value_balance())), (2, 2_000));
+        // Each output decrypts to its recipient with the value asked (card 9's and card 10's incoming viewing keys).
+        for (secret, want) in [(9u8, 60_000_000u64), (10, 14_998_000)] {
+            let (_, _, usk) = card_from_link(&zcard::make_card(&[secret; 32], NetworkType::Regtest, 1, None, None).unwrap().link.unwrap()).unwrap();
+            let ivk = FullViewingKey::from(usk.orchard().unwrap()).to_ivk(zip32::Scope::External);
+            let got: Vec<u64> = iw
+                .decrypt_outputs_with_keys(&[ivk])
+                .into_iter()
+                .map(|(_, _, note, _, _)| note.value().inner())
+                .collect();
+            assert_eq!(got, vec![want], "card {secret}");
+        }
+        // The cards' own keys recover no output (OVK discarded).
+        for c in [&c7, &c8] {
+            let ovk = FullViewingKey::from(c.orchard_sk().unwrap()).to_ovk(zip32::Scope::External);
+            assert!(iw.recover_outputs_with_ovks(&[ovk]).is_empty());
+        }
+    }
+
+    #[test]
+    fn change_card_is_fresh_and_born_at_the_tip() {
+        let a = new_change_card(NetworkType::Regtest, 10_020).unwrap();
+        let b = new_change_card(NetworkType::Regtest, 10_020).unwrap();
+        assert_eq!((a.height, a.amount.as_deref()), (10_020, None));
+        assert_ne!(a.address, b.address);
+        assert!(a.link.unwrap().starts_with("https://gift.zodl.com/#v=1&key=zgiftregtest1"));
+        assert!(ironwood_recipient(&Params::new(NetworkType::Regtest), &a.address).is_ok());
     }
 }
