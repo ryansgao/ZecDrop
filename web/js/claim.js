@@ -622,6 +622,8 @@ async function readAmount(finishedAfter = 0) {
     }, finishedAfter);
   } catch (e) {
     setText(row, engineMessage(e, { amountRow: true }));
+    // The row's state says what its words say: the read ended, without an amount (not still 'checking').
+    $(row).dataset.state = 'failed';
     show('amount-recheck', !here.done && engineErrorKind(errorLine(e)) !== 'chain');
   }
 }
@@ -1912,7 +1914,7 @@ function paintTitle() {
     const z = $('opened-amount').dataset.gets || $('opened-amount').dataset.zats;
     if (st === 'unfunded') t = 'Nothing on this card yet';
     else if (st === 'claimed') t = 'Already claimed';
-    else if (st === 'behind' || st === 'checking' || !z || z === '0') t = 'Your card is open';
+    else if (st === 'behind' || st === 'checking' || st === 'failed' || !z || z === '0') t = 'Your card is open';
     else t = `${zatsToZec(BigInt(z))} ${unit} is yours`;
   } else if (state.wrongXId && vis('claim-error') && $('claim-error').classList.contains('as-sub')) t = 'Wrong X account';
   else if (vis('card')) t = state.checkedHandle ? `@${state.checkedHandle} sent you ZEC` : 'Someone sent you ZEC';

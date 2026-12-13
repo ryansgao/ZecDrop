@@ -35,6 +35,29 @@ already-claimed refusal, `#fund-status[data-state]` (`fundingState`) with only t
 Pass it on copies with `#copy-new-here` (this site's `/c#` link, design D4) and checks that `#copy-new` is hidden.
 **Rule for the scripts: match ids and `data-*` attributes, never visible wording**, which changes every design round.
 
+**Flake 2026-12-13 10:23Z (branch `fix-amount-read-flake`).** One full run on main db5afbe failed only step 7's first check:
+`amountState: "checking"`, text "could not read the Zcash network just now…", `scanMs: 180105`
+(`out/run-20261213T102319Z.jsonl` in the main checkout). What happened:
+- **The 180 s was the script's own timeout, not a hang.** The page's first amount read had already failed and shown its
+  error, but `readAmount` (web/js/claim.js) left the row's `data-state` at `checking`, so `claim.mjs` waited its full
+  180 s. Fixed: a failed read sets `data-state="failed"` (title stays "Your card is open"); e2e tests "never answers"
+  and "server that is down" now check it (red on the old page, green now). The script now stops at once on `failed`.
+- **The read failed on the first light-wallet call.** That flow made 10 gRPC-web calls against 13 in a passing run; the
+  pass-on accounts for 9 (two scans of 4, one SendTransaction), so the failed read made exactly one: GetLatestBlock,
+  the first call ever through the freshly started dev server → Envoy → Zebra route, ~4 s after Envoy started. Every
+  later call on that route worked (pass-on, broadcast, confirmations).
+- **Not reproduced:** 43 probe reads on a warm node (300-330 ms each), 6 full runs as at 10:18-10:23Z (NU8 run, then a
+  standard run right after it; 3 pairs, 720 checks, 0 failed), and 5 back-to-back full runs on the final code (standard ×3, `NU8=1`, standard; `out/run-20261213T110222Z` … `T111640Z`, 120 checks each, 0 failed). Ruled out: a concurrent run
+  (no other `run.sh`/docker use in any session 10:15-10:31Z; the NU8 run's cleanup removed its containers at 10:21:41),
+  a slow Envoy start in normal conditions (6 cold starts initialised in 60-90 ms; 8 more answered through the port within 1 s), and an engine scan race (the scan
+  never got past its first call).
+- **Guards, so a recurrence names its hop:** `run.sh` now waits until a GetLatestBlock through the pages' own route
+  answers before any browser opens (fails the run as "light-wallet route … not answering" otherwise); Envoy writes an
+  access log (call, HTTP status, response flags such as UF/UH, upstream host), saved as `out/run-<stamp>-envoy.log`
+  after every run, with `out/run-<stamp>-zebra.log` (last 300 lines) after a failed one; `claim.mjs` adds every
+  light-wallet call (start, end, HTTP status, trailers-only grpc-status, network error) to the amount check's detail
+  when it fails.
+
 **NU8 (2026-12-12, BACKLOG G4).** `NU8=1` runs the same steps on `zfnd/zebra:8.0.0-rc.1` with `zebrad-nu8.toml` (NU8 at
 height 8; Zebra 7.2.0 refuses that key, so the default run stays on 7.2.0 with `zebrad.toml`, which stops at NU7). The
 harness wallets take the NU8 height from that file (`ZCARD_REGTEST_NU8`), and every funding, claim and engine sweep is

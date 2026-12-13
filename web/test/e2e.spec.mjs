@@ -2981,6 +2981,10 @@ test('a light-wallet server that never answers: the amount check and a claim fai
   await stubEngine(page, { scan: [{ hang: true }] });
   await page.goto(`/c#${bearerFragment('t', 17)}`);
   await expect(page.locator('#opened-amount')).toHaveText('could not read the Zcash network just now. Tap Check again in a minute.');
+  // The row's state follows its words: the read is over, not still 'checking' (a test waiting on the state saw 'checking'
+  // for 180 s after this text, regtest run 2026-12-13 10:23Z).
+  await expect(page.locator('#opened-amount')).toHaveAttribute('data-state', 'failed');
+  await expect(page.locator('#title')).toHaveText('Your card is open');
   await page.locator('#pass-start').click();
   await expect(page.locator('#here-error')).toHaveText('Could not reach the Zcash network server just now. Nothing moved. Try again in a minute.');
   await expect(page.locator('#step-scan')).toHaveAttribute('data-state', 'failed');
@@ -3030,6 +3034,7 @@ test('the real engine against a server that is down (502, gRPC unavailable) or s
   });
   await page.goto(`/c#${bearerFragment('t', 20)}`);
   await expect(page.locator('#opened-amount')).toContainText('could not read the Zcash network just now. Tap Check again in a minute.');
+  await expect(page.locator('#opened-amount')).toHaveAttribute('data-state', 'failed');
   const address = (await page.locator('#card-address').textContent()).trim();
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill(address);

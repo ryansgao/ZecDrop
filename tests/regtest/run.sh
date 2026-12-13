@@ -77,8 +77,23 @@ sys.exit(1 if bad else 0)
 
 h() { "$here/dock.sh" /target/release/zcard-regtest "$@"; }
 
+# True once a gRPC-web GetLatestBlock (an empty ChainSpec: one 5-byte frame) through the pages' own route
+# ($1/api/lightwalletd -> Envoy -> Zebra's gRPC) answers 200 with a block and no error status.
+lwd_answers() {
+  local out
+  out="$(printf '\x00\x00\x00\x00\x00' | curl -sS -m 5 -o /dev/null -D - -w '\nsize=%{size_download}' \
+    -H 'content-type: application/grpc-web+proto' -H 'x-grpc-web: 1' --data-binary @- \
+    "$1/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock" 2>/dev/null)" || return 1
+  printf '%s\n' "$out" | head -1 | grep -q ' 200' && ! printf '%s\n' "$out" | grep -qiE '^grpc-status: *[1-9]' \
+    && ! printf '%s\n' "$out" | grep -q '^size=0$'
+}
+
 cleanup() {
+  local rc=$?
   [ -n "$web_pid" ] && kill "$web_pid" >/dev/null 2>&1
+  # Envoy's access log (one line per light-wallet call) beside the run log; Zebra's last lines too when the run failed.
+  docker logs "$ENVOY" >"${log%.jsonl}-envoy.log" 2>&1 || rm -f "${log%.jsonl}-envoy.log"
+  [ "$rc" = 0 ] || docker logs --tail 300 "$NODE" >"${log%.jsonl}-zebra.log" 2>&1 || true
   if [ "${KEEP:-0}" != 1 ]; then
     docker rm -f "$NODE" "$ENVOY" >/dev/null 2>&1
   else
@@ -169,6 +184,13 @@ if [ "${BROWSER:-1}" = 1 ]; then
     local base="http://127.0.0.1:$port" ok=0
     for _ in $(seq 60); do curl -fsS "$base/api/config" >/dev/null 2>&1 && { ok=1; break; }; sleep 0.5; done
     [ "$ok" = 1 ] || { say "FAIL web dev server did not start"; tail -20 "$here/out/web-dev-server.log"; return 1; }
+    # The whole light-wallet route answers before any browser opens. `docker port` answers before Envoy listens, and
+    # Envoy listens only once its first DNS answer for `zebra` is in; the claim page's first call comes ~4 s after
+    # Envoy starts. On 2026-12-13 10:23Z that first call (GetLatestBlock) failed once while every later one worked
+    # (README, "Flake 2026-12-13"); from here on such a route fails the run by name, not the page's amount check.
+    ok=0
+    for _ in $(seq 60); do lwd_answers "$base" && { ok=1; break; }; sleep 0.5; done
+    [ "$ok" = 1 ] || { say "FAIL light-wallet route (dev server -> Envoy -> Zebra gRPC) not answering after 30 s"; docker logs --tail 20 "$ENVOY"; return 1; }
     note "{\"envoy\": \"$ENVOY_IMAGE\", \"grpc_web\": \"$lwd\"}"
     if [ "${PAY_ONLY:-0}" = 1 ]; then
       say "== 9. partial spend only (PAY_ONLY=1: steps 7-8 skipped)"

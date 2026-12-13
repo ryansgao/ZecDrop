@@ -63,6 +63,7 @@ async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true, args });
   const problems = [];
   try {
+    let t0 = Date.now(); // reset at the page's navigation, below
     const context = await browser.newContext();
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     const page = await context.newPage();
@@ -77,9 +78,27 @@ async function main() {
     let grpcWeb = 0;
     let sends = 0;
     context.on('request', (r) => r.url().includes('/api/lightwalletd/cash.z.wallet.sdk.rpc.CompactTxStreamer/') && grpcWeb++);
+    // Each light-wallet call with its timing and answer, for the report of a failed amount read (which call failed or
+    // went silent, and how: HTTP status, a trailers-only grpc-status, or the browser's network error).
+    const calls = new Map();
+    context.on('request', (r) => {
+      if (r.url().includes('/api/lightwalletd/')) calls.set(r, { call: r.url().split('/').pop(), startMs: Date.now() - t0 });
+    });
+    context.on('response', async (res) => {
+      const c = calls.get(res.request());
+      if (!c) return;
+      c.headersMs = Date.now() - t0;
+      c.http = res.status();
+      c.grpcStatus = (await res.allHeaders().catch(() => ({})))['grpc-status'] ?? null;
+    });
+    context.on('requestfinished', (r) => { const c = calls.get(r); if (c) c.endMs = Date.now() - t0; });
+    context.on('requestfailed', (r) => {
+      const c = calls.get(r);
+      if (c) Object.assign(c, { endMs: Date.now() - t0, error: r.failure()?.errorText ?? 'failed' });
+    });
     context.on('request', (r) => r.url().endsWith('/SendTransaction') && sends++);
 
-    const t0 = Date.now();
+    t0 = Date.now();
     await page.goto(`${base}/c#${fragment}`);
     await page.locator('#opened[data-ready="1"]').waitFor({ timeout: 30_000 });
     const hereOn = (await page.locator('#here').isVisible()) && !(await page.locator('#here-off').isVisible());
@@ -90,7 +109,8 @@ async function main() {
     if (!hereOn) throw new Error('claiming in the browser is off on this page');
     // The amount comes from the chain, not from the link (FORMAT rev 3): the page scans right after opening. The row's
     // data-state (util.js cardChainState: 'checking' while it reads, then ready / pending / partial / unfunded / behind /
-    // claimed) is what this waits on, not its wording, which changes with design rounds.
+    // claimed, or 'failed' when the read ended without an amount) is what this waits on, not its wording, which changes
+    // with design rounds.
     const amountRow = page.locator('#opened-amount');
     await page.locator('#opened-amount[data-state]:not([data-state="checking"])').waitFor({ timeout: 180_000 }).catch(() => {});
     const amountText = (await amountRow.textContent()).trim();
@@ -99,7 +119,7 @@ async function main() {
     report('claim page shows the card\'s on-chain balance as its amount right after opening',
       ['ready', 'claimed'].includes(amountState) && (await amountRow.getAttribute('data-zats')) !== null,
       { amountState, amountText, zats: await amountRow.getAttribute('data-zats'), warn: (await page.locator('#amount-warn').textContent()).trim() || null,
-        scanMs: Date.now() - t0 });
+        scanMs: Date.now() - t0, ...(['ready', 'claimed'].includes(amountState) ? {} : { calls: [...calls.values()] }) });
 
     let newLink = null;
     if (expectError && !(await page.locator('#here-actions').isVisible())) {

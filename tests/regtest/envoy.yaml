@@ -14,6 +14,16 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: grpc_web
                 codec_type: AUTO
+                # One line per call (run.sh saves them next to the run log): which call, its HTTP answer, Envoy's response
+                # flags (UF upstream connect failed, UH no healthy upstream, UT timeout, DC downstream closed) and time.
+                # (No gRPC status: for gRPC-web it travels in the body, and Envoy logs 2 for every call.)
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        text_format_source:
+                          inline_string: "[%START_TIME%] %REQ(:PATH)% http=%RESPONSE_CODE% flags=%RESPONSE_FLAGS% %DURATION%ms upstream=%UPSTREAM_HOST% %UPSTREAM_TRANSPORT_FAILURE_REASON%\n"
                 route_config:
                   name: lightwalletd
                   virtual_hosts:
