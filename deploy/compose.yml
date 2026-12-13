@@ -89,6 +89,9 @@ services:
     <<: *locked
     profiles: [bot]
     build: { context: .., dockerfile: deploy/Dockerfile.service, args: { SERVICE: bot } }
+    # On stop, the bot finishes its current poll (an OAuth refresh waits up to 30 s): killing it mid-refresh can lose a
+    # rotated refresh token, which costs a new authorize.mjs sign-in.
+    stop_grace_period: 60s
     environment:
       X_MODE: ${BOT_X_MODE:-dry}
       SEND_HOST: ${BOT_SEND_HOST:-zecdrop.ships.sh}

@@ -67,6 +67,9 @@ export function loadConfig(env) {
     else if (t.user_id && t.user_id !== env.X_BOT_USER_ID) missing.push(`tokens for X_BOT_USER_ID (the tokens file is for account ${t.user_id})`);
   }
   if (!cfg.statePath) missing.push('BOT_STATE_PATH');
+  // A dry run keeps its own state next to the real one, so its answered test mentions, sender counters and spend never
+  // carry into real mode.
+  else if (mode === 'dry') cfg.statePath = cfg.statePath.endsWith('.json') ? `${cfg.statePath.slice(0, -5)}.dry.json` : `${cfg.statePath}.dry`;
   if (missing.length) throw new Error(`X_MODE=${mode} refuses to start without: ${missing.join('; ')}`);
   return {
     ...cfg,

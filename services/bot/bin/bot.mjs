@@ -4,6 +4,7 @@
 //   X_MODE=dry             real X reads (mentions, lookups) with the bot's token; prints each reply instead of posting.
 //   X_MODE=real            posts replies. Refuses to start without every key (src/config.js).
 // Flags: --once  poll one time and exit.
+// Exit codes: 2 config refused (names what is missing), 3 the bot account's refresh token is dead (sign in again).
 import { fileURLToPath } from 'node:url';
 import { RefreshingAuth } from '../src/auth.js';
 import { createBot } from '../src/bot.js';
@@ -38,7 +39,7 @@ if (cfg.mode === 'mock') {
   state = new MemoryState({ sinceId: '1000' });
 } else {
   botUserId = cfg.botUserId;
-  const auth = new RefreshingAuth({ path: cfg.tokensPath, clientId: cfg.clientId, clientSecret: cfg.clientSecret });
+  const auth = new RefreshingAuth({ path: cfg.tokensPath, clientId: cfg.clientId, clientSecret: cfg.clientSecret, log });
   const real = new RealXClient({ auth, botUserId, fieldsParam: cfg.fieldsParam });
   client = cfg.mode === 'dry' ? new DryRunXClient(real) : real;
   if (cfg.mode === 'dry') limits.replyCostMicroUsd = 0; // nothing is posted, so nothing is billed for it
@@ -55,5 +56,11 @@ if (process.argv.includes('--once') || cfg.mode === 'mock') {
   const ac = new AbortController();
   process.on('SIGINT', () => ac.abort());
   process.on('SIGTERM', () => ac.abort());
-  await bot.runLoop({ intervalMs: cfg.pollMs, signal: ac.signal });
+  try {
+    await bot.runLoop({ intervalMs: cfg.pollMs, signal: ac.signal });
+  } catch {
+    // Fatal (runLoop logged it): exit non-zero so it shows and Docker restarts it with growing delays; a restart reads
+    // the tokens file again, so a new authorize.mjs sign-in brings the bot back with no other step.
+    process.exit(3);
+  }
 }

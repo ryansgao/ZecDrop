@@ -7,9 +7,9 @@ It holds no money and no card secrets, has no language model, and never acts on 
 dependencies (Node 24 ESM; `package-lock.json` exists only so the shared `Dockerfile.service` can `npm ci`).
 
 ```
-npm test                  # 35 tests: grammar (every reject), injection, no-secret output, prices, limits, poll loop,
+npm test                  # 46 tests: grammar (every reject), injection, no-secret output, prices, limits, poll loop,
                           # recipient ids, 429 backoff, OAuth refresh/rotation, authorize helper, config refusals,
-                          # dry run, live check
+                          # dry run, live check, empty first poll, token save/reload/dead, per-poll read cap
 npm start                 # mock mode: scripted timeline, prints the replies it would post, no network
 X_MODE=dry  … npm start   # real X reads with the bot's token; prints each reply instead of posting
 X_MODE=real … npm start   # posts. Refuses to start without every key (Configuration)
@@ -79,9 +79,21 @@ limit is the hard stop.
 - State file (`BOT_STATE_PATH`): newest mention id, last 5,000 answered post ids, limit counters. No secrets.
 - Tokens file (`BOT_X_TOKENS_PATH`, separate from the state, mode 0600): OAuth 2.0 access + refresh token of the bot
   account, written by `bin/authorize.mjs`. The bot refreshes 5 minutes before expiry and once after any 401. X's docs
-  do not say whether refresh tokens rotate, so every refresh's new refresh token replaces the old one on disk (tmp +
-  rename) before the new access token is used. Tokens live only in private fields; errors carry HTTP statuses, never
-  token text or X's bodies (tested).
+  do not say whether refresh tokens rotate, so every refresh's new refresh token replaces the old one on disk (tmp,
+  fsync, rename) before the new access token is used. Tokens live only in private fields; errors carry HTTP statuses,
+  never token text or X's bodies (tested).
+- When the token handling goes wrong (all tested against a fake X; `src/auth.js` header):
+  - the save fails (permissions, full disk): the bot keeps working from memory, logs `tokens_not_saved` every poll
+    and saves as soon as it can (`tokens_saved`). A restart before then needs a new sign-in.
+  - X rejects the refresh token because another process rotated it (the live check, `authorize.mjs --force`, run
+    while the service is up): the bot reads the file again and uses the newer token (`tokens_reloaded`).
+  - X rejects it and the file has nothing newer: the bot logs `fatal` and exits 3; Docker restarts it with growing
+    delays, and the first restart after a new `authorize.mjs --force` sign-in runs normally.
+- First run: the first poll records where the timeline stands and answers nothing older, also when it finds no mentions
+  at all (a new account); every mention after it is answered.
+- Reads per poll are capped at the worst-case price (post + 2 user objects), at most a tenth of the day's budget per
+  poll and never past the budget. In a burst bigger than that, the newest are read and the older ones skipped
+  (`mentions_capped`). A sender over a limit costs no handle lookup; a handle that is the sender's own is refused.
 - At most once per mention: marked answered and counted before the API call.
 
 ## Configuration
@@ -102,8 +114,9 @@ limit is the hard stop.
 
 `dry` and `real` refuse to start (exit 2, one line naming what is missing) without the user id, client id, a tokens
 file with a refresh token for that id, and a state path. In `dry` the reply cost is not counted (nothing is posted);
-reads and lookups are real and billed. Dry and real share the state file, so a dry run's answered mentions are not
-answered again by the real run.
+reads and lookups are real and billed. A dry run keeps its own state file next to the real one (`bot-state.json` ->
+`bot-state.dry.json`), so its test mentions and sender counters never reach real mode; real mode's first start skips
+everything posted before it, so the first real test is a new mention made after `BOT_X_MODE=real` is up.
 
 ## Going live (once the owner has made @zecdrop and its developer app)
 

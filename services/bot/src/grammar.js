@@ -19,8 +19,11 @@
 //     commas, exponents, signs, k/m suffixes, non-ASCII digits, bounds, and — after the command ends — any recipient-
 //     or amount-like token left in the window (e.g. "@zecdrop 0.05 for @carol": carol is not silently dropped).
 //   - Everything past the window is ignored. Nothing from the post is ever echoed back.
-// "Visible text" = the post's display_text_range when X supplies it, so the auto-prefixed reply mentions (e.g.
-// "@zecdrop" when someone replies to the bot) never count as a summons.
+// "Visible text" = the post's text from the start of display_text_range when X supplies it, so the auto-prefixed reply
+// mentions (e.g. "@zecdrop" when someone replies to the bot) never count as a summons. The range's END is not used:
+// X v2 text is HTML-escaped (&amp; &lt; &gt;) and the range may count the unescaped text, so an end cut could fall
+// inside the command ("1.25" read as "1"). What lies past the end is attachment/quote URLs, which never parse as
+// command parts. The start is safe either way: the hidden prefix is only "@handle " mentions, which hold no "&<>".
 import { formatZec, parseZec } from './amount.js';
 
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
@@ -34,7 +37,7 @@ const NUM_UNIT_RE = /^([0-9][0-9.]*)([a-z]+)?$/;
 export function visibleText(text, displayRange) {
   if (!Array.isArray(displayRange) || displayRange.length !== 2) return text;
   const cps = Array.from(text); // X ranges count Unicode code points
-  return cps.slice(displayRange[0], displayRange[1]).join('');
+  return cps.slice(displayRange[0]).join(''); // start only: see the header
 }
 
 function escapeRe(s) {

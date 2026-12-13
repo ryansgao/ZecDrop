@@ -265,6 +265,10 @@ docker compose -f deploy/compose.yml -p zecdrop --profile bot up -d --build bot 
 docker compose -f deploy/compose.yml -p zecdrop logs -f bot
 ```
 
+If X refuses the bot's refresh token and the tokens file has nothing newer, it logs `fatal` and exits 3; sign in
+again with `authorize.mjs --force` (then the chown line below) and the next automatic restart runs normally. A
+`tokens_not_saved` line means the tokens directory is not writable by uid 1000: fix it before any restart.
+
 Without every key, the container logs one `config_error` line naming what is missing and exits 2 (Docker keeps
 restarting it with growing delays until the profile is turned off or the keys are in). Turning it off:
 `docker compose -f deploy/compose.yml -p zecdrop --profile bot stop bot` and remove `bot` from `COMPOSE_PROFILES`.

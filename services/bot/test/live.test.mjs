@@ -104,7 +104,8 @@ test('refresh failure reports only the status; a missing tokens file refuses to 
     const x = fakeX();
     const auth = new RefreshingAuth({ path, clientId: 'cid', fetch: x.fetch });
     const err = await auth.token().catch((e) => e);
-    assert.equal(err.message, 'oauth token: HTTP 400');
+    assert.match(err.message, /^oauth token: HTTP 400: /);
+    assert.ok(!err.message.includes('spent-secret-refresh'));
     assert.throws(() => new RefreshingAuth({ path: join(dir, 'none.json'), clientId: 'cid' }), /run bin\/authorize\.mjs/);
     assert.throws(() => new RefreshingAuth({ path, clientId: '' }), /BOT_X_CLIENT_ID/);
   });
@@ -220,4 +221,83 @@ test('live check: reads users/me, one mention page, usage; posts nothing; prints
   assert.equal(wrong.ok, false);
   assert.match(wrong.problems[0], /@someone/);
   assert.ok(FIRST_MENTION_CHECKLIST.length >= 4 && FIRST_MENTION_CHECKLIST.length <= 6);
+});
+
+test('token file cannot be written: the bot keeps working, says so every time, and saves as soon as it can', async () => {
+  await withDir(async (dir) => {
+    const path = join(dir, 'x-tokens.json');
+    let t = 1_000_000;
+    writeFileSync(path, JSON.stringify({ access_token: 'access-0', refresh_token: 'refresh-0', expires_at: t, user_id: BOT }));
+    const x = fakeX();
+    const logs = [];
+    let failWrites = 2;
+    const write = (p, tokens) => {
+      if (failWrites-- > 0) throw Object.assign(new Error(`EACCES: permission denied, open '${p}.tmp'`), { code: 'EACCES' });
+      writeFileSync(p, JSON.stringify(tokens));
+    };
+    const auth = new RefreshingAuth({ path, clientId: 'cid', fetch: x.fetch, now: () => t, write, log: (e) => logs.push(e) });
+    assert.equal(await auth.token(), 'access-1', 'the refresh itself succeeds; a failed save does not fail the call');
+    assert.equal(readTokenFile(path).refresh_token, 'refresh-0', 'not saved yet');
+    assert.equal(logs.at(-1).event, 'tokens_not_saved');
+    assert.equal(await auth.token(), 'access-1');
+    assert.equal(logs.filter((e) => e.event === 'tokens_not_saved').length, 2, 'retried and reported again');
+    assert.equal(await auth.token(), 'access-1');
+    assert.equal(readTokenFile(path).refresh_token, 'refresh-1', 'saved on the next try that works');
+    assert.equal(logs.at(-1).event, 'tokens_saved');
+    assert.equal(x.refreshCount, 1);
+    assert.ok(!JSON.stringify(logs).includes('access-') && !JSON.stringify(logs).includes('refresh-'), 'no token text in logs');
+  });
+});
+
+test('refresh token spent by another process (live check, authorize --force): the service picks up the newer file', async () => {
+  await withDir(async (dir) => {
+    const path = join(dir, 'x-tokens.json');
+    let t = 1_000_000;
+    writeFileSync(path, JSON.stringify({ access_token: 'access-0', refresh_token: 'refresh-0', expires_at: t + 7_200_000, user_id: BOT }));
+    const x = fakeX();
+    const service = new RefreshingAuth({ path, clientId: 'cid', fetch: x.fetch, now: () => t });
+    const liveCheck = new RefreshingAuth({ path, clientId: 'cid', fetch: x.fetch, now: () => t });
+    await liveCheck.invalidate();
+    assert.equal(await liveCheck.token(), 'access-1', 'the live check rotated refresh-0 -> refresh-1 and saved it');
+    await service.invalidate(); // e.g. after a 401
+    assert.equal(await service.token(), 'access-1', 'service: refresh-0 is spent, so it reads the file and uses its fresh access token');
+    t += 7_200_000; // both expired: the service refreshes with the token it took from the file
+    assert.equal(await service.token(), 'access-2');
+    assert.equal(readTokenFile(path).refresh_token, 'refresh-2');
+  });
+});
+
+test('refresh token dead and no newer one on disk: a fatal error that stops the loop (the process exits, Docker restarts it)', async () => {
+  await withDir(async (dir) => {
+    const path = join(dir, 'x-tokens.json');
+    writeFileSync(path, JSON.stringify({ access_token: 'old', refresh_token: 'spent-secret-refresh', expires_at: 0 }));
+    const x = fakeX();
+    const auth = new RefreshingAuth({ path, clientId: 'cid', fetch: x.fetch });
+    const err = await auth.token().catch((e) => e);
+    assert.equal(err.fatal, true);
+    assert.match(err.message, /authorize\.mjs/);
+    assert.ok(!err.message.includes('spent-secret-refresh'));
+    // A server error is not fatal: the loop just tries again next poll.
+    const flaky = new RefreshingAuth({ path, clientId: 'cid', fetch: async () => new Response('', { status: 503 }) });
+    const e503 = await flaky.token().catch((e) => e);
+    assert.notEqual(e503.fatal, true);
+    // runLoop: a fatal error ends the loop (rejects) after logging it once.
+    const client = new RealXClient({ auth, botUserId: BOT, fetch: x.fetch });
+    const logs = [];
+    const bot = createBot({ client, botUserId: BOT, botHandle: 'zecdrop', host: 'zec.example', state: new MemoryState({ sinceId: '1' }), log: (e) => logs.push(e) });
+    const loopErr = await bot.runLoop({ intervalMs: 10 }).catch((e) => e);
+    assert.equal(loopErr.fatal, true);
+    assert.deepEqual(logs.map((e) => e.event), ['fatal']);
+  });
+});
+
+test('dry run keeps its own state file, so its test mentions and counters never reach real mode', async () => {
+  await withDir(async (dir) => {
+    const tokens = join(dir, 'x-tokens.json');
+    writeFileSync(tokens, JSON.stringify({ refresh_token: 'r', user_id: BOT }));
+    const env = { X_BOT_USER_ID: BOT, BOT_X_CLIENT_ID: 'cid', BOT_X_TOKENS_PATH: tokens, BOT_STATE_PATH: '/data/bot-state.json' };
+    assert.equal(loadConfig({ ...env, X_MODE: 'real' }).statePath, '/data/bot-state.json');
+    assert.equal(loadConfig({ ...env, X_MODE: 'dry' }).statePath, '/data/bot-state.dry.json');
+    assert.equal(loadConfig({ ...env, X_MODE: 'dry', BOT_STATE_PATH: '/data/state' }).statePath, '/data/state.dry');
+  });
 });

@@ -1,4 +1,5 @@
-// Bot state: newest mention id seen, ids already answered (reply at most once), and the spend guard.
+// Bot state: newest mention id seen, whether the first-run backlog skip has happened, ids already answered (reply at
+// most once), and the spend guard.
 // FileState writes atomically (tmp + rename). Holds no secrets: ids, counters and dates only.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -8,6 +9,9 @@ const MAX_REPLIED = 5000;
 export class MemoryState {
   constructor(data = {}) {
     this.sinceId = data.sinceId ?? null;
+    // Set by the first poll even when it finds no mentions (a new account has none, so sinceId stays null), so later
+    // polls never take the first real mention for backlog. A sinceId alone also means the bootstrap happened.
+    this.bootstrapped = data.bootstrapped === true;
     this.replied = new Set(data.replied ?? []);
     this.guard = data.guard ?? null;
   }
@@ -19,7 +23,7 @@ export class MemoryState {
     if (this.replied.size > MAX_REPLIED) this.replied.delete(this.replied.values().next().value);
   }
   toJSON() {
-    return { sinceId: this.sinceId, replied: [...this.replied], guard: this.guard };
+    return { sinceId: this.sinceId, bootstrapped: this.bootstrapped, replied: [...this.replied], guard: this.guard };
   }
   save(guard) {
     if (guard) this.guard = guard.toJSON();

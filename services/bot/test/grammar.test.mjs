@@ -152,3 +152,14 @@ test('prompt injection: free text never changes amount or recipient', () => {
   assert.equal(p('@zecdrop 0.05 @mallory_​').reason, 'bad_handle', 'zero-width char breaks the handle token');
   assert.equal(p('@zecdrop 0.05').ok, true, 'NBSP is whitespace; amount still strict');
 });
+
+test('HTML-escaped text (&amp; &lt; &gt;): the range end never cuts the command, whichever text X counted in', () => {
+  // X v2 escapes &, <, >. If display_text_range counts the unescaped text, its end falls short of the escaped text.
+  const t = '@alice &lt;3 @zecdrop 0.75'; // the old end cut read "0"
+  assert.equal(p(t, { displayRange: [7, 23] }).amount, '0.75', 'end counted unescaped');
+  assert.equal(p(t, { displayRange: [7, 26] }).amount, '0.75', 'end counted escaped');
+  assert.equal(p('@alice &lt;3 @zecdrop 0.25', { displayRange: [7, 23] }).amount, '0.25');
+  assert.equal(p('@alice a &amp; b @zecdrop 0.25 @carol', { displayRange: [7, 33] }).handle, 'carol');
+  // The start still hides the reply prefix.
+  assert.equal(p('@zecdrop @alice 0.05', { displayRange: [16, 20] }).reason, 'not_summoned');
+});

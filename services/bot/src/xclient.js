@@ -1,10 +1,13 @@
 // X client interface used by the bot, with a mock, a real (X API v2, pay-per-use) and a dry-run implementation.
 //
-//   getMentions({ sinceId, bootstrap }) -> { posts: Post[], newestId: string|null, includedUsers: number }
+//   getMentions({ sinceId, bootstrap, maxPosts }) -> { posts: Post[], newestId: string|null, includedUsers: number }
+//        maxPosts caps the posts read (the spend guard's allowance); X pages newest first, so a capped read keeps the
+//        newest and the older ones in between are never read or billed.
 //   lookupUserByUsername(u)   -> { id, username } | null          (null = X says no such user)
 //   createReply({ inReplyToPostId, text, excludeReplyUserIds, replySettings }) -> { id }
-//   Post = { id, text, author_id, in_reply_to_user_id|null, display_text_range|null, replied_to_post_id|null,
-//            mention_ids: { [lowercased username]: numeric id } }   (from X's entities.mentions, when X gives ids)
+//   Post = { id, text, author_id, author_username|null, in_reply_to_user_id|null, display_text_range|null,
+//            replied_to_post_id|null, mention_ids: { [lowercased username]: numeric id } }
+//          mention_ids from X's entities.mentions (when X gives ids); author_username from includes.users.
 //
 // Real endpoints (docs.x.com, checked 2026-12-13):
 //   GET  /2/users/{id}/mentions   since_id, max_results 5..100, pagination_token, expansions, post.fields;
@@ -23,6 +26,7 @@ const ID_RE = /^[1-9][0-9]{0,19}$/;
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
 export const MENTION_EXPANSIONS = 'author_id,in_reply_to_user_id';
 export const MENTION_FIELDS = 'created_at,display_text_range,conversation_id,entities';
+const MIN_PAGE = 5; // X's smallest max_results
 
 function mentionIds(p) {
   const out = {};
@@ -32,13 +36,24 @@ function mentionIds(p) {
   return out;
 }
 
-function normalisePost(p) {
+/** includes.users -> Map(id -> username), valid entries only. */
+function usernamesById(users) {
+  const out = new Map();
+  for (const u of Array.isArray(users) ? users : []) {
+    if (ID_RE.test(u?.id ?? '') && HANDLE_RE.test(u?.username ?? '')) out.set(u.id, u.username);
+  }
+  return out;
+}
+
+function normalisePost(p, usernames = new Map()) {
   if (!p || typeof p.id !== 'string' || !ID_RE.test(p.id) || typeof p.text !== 'string') return null;
   const refs = p.referenced_posts || p.referenced_tweets || [];
+  const authorId = ID_RE.test(p.author_id ?? '') ? p.author_id : null;
   return {
     id: p.id,
     text: p.text,
-    author_id: ID_RE.test(p.author_id ?? '') ? p.author_id : null,
+    author_id: authorId,
+    author_username: usernames.get(authorId) ?? null,
     in_reply_to_user_id: ID_RE.test(p.in_reply_to_user_id ?? '') ? p.in_reply_to_user_id : null,
     display_text_range: Array.isArray(p.display_text_range) ? p.display_text_range : null,
     replied_to_post_id: refs.find((r) => r.type === 'replied_to')?.id ?? null,
@@ -58,17 +73,19 @@ export class XApiError extends Error {
 export class MockXClient {
   constructor({ users = [], mentions = [] } = {}) {
     this.users = new Map(users.map((u) => [u.username.toLowerCase(), u]));
-    this.mentions = mentions.map(normalisePost).filter(Boolean);
+    this.mentions = mentions.map((p) => normalisePost(p)).filter(Boolean);
     this.posted = [];
     this.calls = [];
   }
   addMention(p) {
     this.mentions.push(normalisePost(p));
   }
-  async getMentions({ sinceId } = {}) {
-    this.calls.push({ op: 'getMentions', sinceId });
-    const posts = this.mentions.filter((p) => !sinceId || BigInt(p.id) > BigInt(sinceId));
-    const newestId = posts.reduce((m, p) => (m === null || BigInt(p.id) > BigInt(m) ? p.id : m), null);
+  async getMentions({ sinceId, maxPosts = Infinity } = {}) {
+    this.calls.push({ op: 'getMentions', sinceId, maxPosts });
+    const all = this.mentions.filter((p) => !sinceId || BigInt(p.id) > BigInt(sinceId));
+    const newestId = all.reduce((m, p) => (m === null || BigInt(p.id) > BigInt(m) ? p.id : m), null);
+    // Like X: newest first, capped.
+    const posts = [...all].sort((a, b) => (BigInt(a.id) > BigInt(b.id) ? -1 : 1)).slice(0, maxPosts);
     return { posts, newestId, includedUsers: 0 };
   }
   async lookupUserByUsername(username) {
@@ -136,19 +153,24 @@ export class RealXClient {
    * bootstrap: first run with no since_id. Only newest_id is needed, so one page of 5 (the minimum) is read rather than
    * up to 500 old mentions billed at $0.001-0.005 each.
    */
-  async getMentions({ sinceId, bootstrap = false } = {}) {
+  async getMentions({ sinceId, bootstrap = false, maxPosts = Infinity } = {}) {
     const posts = [];
     let newestId = null;
     let includedUsers = 0;
     let next = null;
     const pages = bootstrap ? 1 : this.maxPages;
-    for (let page = 0; page < pages; page++) {
-      const r = await this.req('GET', this.mentionQuery({ sinceId, maxResults: bootstrap ? 5 : 100, next }));
+    let left = bootstrap ? MIN_PAGE : maxPosts; // X returns at most max_results posts per page
+    for (let page = 0; page < pages && left >= MIN_PAGE; page++) {
+      const maxResults = Math.min(100, left);
+      const r = await this.req('GET', this.mentionQuery({ sinceId, maxResults, next }));
       if (!r.ok) throw this.#fail('mentions', r);
-      for (const p of r.json?.data ?? []) {
-        const n = normalisePost(p);
+      const usernames = usernamesById(r.json?.includes?.users);
+      const data = Array.isArray(r.json?.data) ? r.json.data.slice(0, maxResults) : [];
+      for (const p of data) {
+        const n = normalisePost(p, usernames);
         if (n) posts.push(n);
       }
+      left -= data.length;
       includedUsers += Array.isArray(r.json?.includes?.users) ? r.json.includes.users.length : 0;
       if (page === 0) newestId = r.json?.meta?.newest_id ?? null;
       next = r.json?.meta?.next_token;

@@ -227,3 +227,27 @@ test('RealXClient: endpoint paths, query, auth header, post body', async () => {
   assert.equal(last.init.method, 'POST');
   assert.deepEqual(JSON.parse(last.init.body), { text: 'hi', reply: { in_reply_to_tweet_id: '11', exclude_reply_user_ids: ['201'] }, reply_settings: 'mentionedUsers' });
 });
+
+test('new account: an empty first poll still ends the bootstrap, so the first real mention is answered (also across a restart)', async () => {
+  // In memory.
+  const client = new MockXClient();
+  const state = new MemoryState();
+  const bot = createBot({ client, botUserId: BOT, botHandle: 'zecdrop', host: 'zec.example', state });
+  assert.deepEqual(await bot.pollOnce(), [], 'bootstrap: no mentions yet');
+  client.addMention(mention('@zecdrop 0.05'));
+  const r = await bot.pollOnce();
+  assert.deepEqual(r.map((x) => x.action), ['replied']);
+  assert.equal(client.posted.length, 1);
+  // On disk: the empty bootstrap is remembered across a restart.
+  const dir = mkdtempSync(join(tmpdir(), 'bot-'));
+  try {
+    const path = join(dir, 's.json');
+    const c2 = new MockXClient();
+    const make = () => createBot({ client: c2, botUserId: BOT, botHandle: 'zecdrop', host: 'zec.example', state: new FileState(path) });
+    assert.deepEqual(await make().pollOnce(), []);
+    c2.addMention(mention('@zecdrop 0.05'));
+    assert.deepEqual((await make().pollOnce()).map((x) => x.action), ['replied']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

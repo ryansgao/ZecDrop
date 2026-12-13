@@ -27,6 +27,11 @@ export const DEFAULT_LIMITS = Object.freeze({
 });
 
 export const OWNED_MENTION_READ_MICRO_USD = 1_000;
+// X's smallest mentions page (max_results 5..100).
+export const MIN_MENTION_PAGE = 5;
+// One poll may spend at most this share of the day on reads, so a flood of mentions takes many polls (minutes, in the
+// logs) rather than one 15 s poll to use up the day. Never less than one minimum page.
+const POLL_SHARE_OF_DAY = 0.1;
 
 const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
@@ -60,9 +65,27 @@ export class SpendGuard {
     return this.spentMicroUsd + microUsd <= this.l.dailyBudgetMicroUsd;
   }
 
-  /** Enough left for at least one mention read: else the bot does not poll at all. */
+  /** Worst-case read cost of one mention: the post plus both user objects its expansions can bring (author, reply-to). */
+  get worstMentionMicroUsd() {
+    return this.l.mentionReadCostMicroUsd + 2 * this.l.userReadCostMicroUsd;
+  }
+
+  /**
+   * How many mentions the next poll may read, priced at the worst case, so the poll can never take the day past its
+   * budget: what is left today, and at most a tenth of the day per poll (never less than one minimum page).
+   */
+  readAllowance() {
+    this.rollDay();
+    const per = this.worstMentionMicroUsd;
+    if (per <= 0) return Infinity;
+    const left = this.l.dailyBudgetMicroUsd - this.spentMicroUsd;
+    const perPoll = Math.max(Math.floor(this.l.dailyBudgetMicroUsd * POLL_SHARE_OF_DAY), MIN_MENTION_PAGE * per);
+    return Math.max(0, Math.floor(Math.min(left, perPoll) / per));
+  }
+
+  /** Enough left for one minimum mention page at the worst case: else the bot does not poll at all. */
   canRead() {
-    return this.canSpend(this.l.mentionReadCostMicroUsd);
+    return this.readAllowance() >= MIN_MENTION_PAGE;
   }
 
   charge(microUsd) {

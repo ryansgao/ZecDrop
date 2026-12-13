@@ -53,11 +53,15 @@ test('empty poll costs nothing; mentions bill per post plus included users', asy
   assert.equal(guard.spentMicroUsd, 2 * 5_000 + 3 * 10_000);
 });
 
-test('owned-app mention price and budget gate before polling', async () => {
-  const guard = new SpendGuard({ mentionReadCostMicroUsd: 1_000, dailyBudgetMicroUsd: 1_500 });
+test('owned-app mention price and budget gate before polling: one minimum page (5 posts) at the worst case must fit', async () => {
+  // Worst case per post: 1,000 (owned read) + 2 x 10,000 (author and reply-to user objects) = 21,000; a page of 5 = 105,000.
+  const guard = new SpendGuard({ mentionReadCostMicroUsd: 1_000, dailyBudgetMicroUsd: 110_000 });
+  assert.equal(guard.worstMentionMicroUsd, 21_000);
   assert.equal(guard.canRead(), true);
   guard.chargeMentionPage({ posts: 1 });
-  assert.equal(guard.canRead(), false, '1,000 + 1,000 > 1,500');
+  assert.equal(guard.canRead(), true, '109,000 left');
+  guard.chargeMentionPage({ posts: 5 });
+  assert.equal(guard.canRead(), false, '104,000 left < 105,000');
 });
 
 test('recipient id: mention entity first (no lookup), then a $0.010 lookup, then h= when no id can be had', async () => {
@@ -174,4 +178,58 @@ test('429: X_API error carries x-rate-limit-reset; runLoop waits until then inst
   }
   assert.equal(polls, 1);
   assert.deepEqual(waits, [60_000]);
+});
+
+test('one poll never takes the day past its budget, and takes at most a tenth of it', async () => {
+  // Fake X that always has a full page and a next page, and includes two users per post (the worst case).
+  const urls = [];
+  let id = 900_000;
+  const fetch = async (url) => {
+    const u = new URL(url);
+    urls.push(u);
+    const n = Number(u.searchParams.get('max_results'));
+    const data = Array.from({ length: n }, () => ({ id: String(id++), text: 'gm', author_id: String(id) }));
+    return Response.json({ data, includes: { users: Array.from({ length: 2 * n }, (_, i) => ({ id: String(i + 1), username: `u${i}` })) }, meta: { newest_id: data.at(-1).id, next_token: 'more' } });
+  };
+  const client = new RealXClient({ auth: new StaticAuth('t'), botUserId: BOT, fetch });
+  const { bot, guard } = setup({ client });
+  await bot.pollOnce();
+  assert.ok(guard.spentMicroUsd <= DEFAULT_LIMITS.dailyBudgetMicroUsd / 10, `one poll spent ${guard.spentMicroUsd}`);
+  for (let i = 0; i < 50; i++) await bot.pollOnce();
+  assert.ok(guard.spentMicroUsd <= DEFAULT_LIMITS.dailyBudgetMicroUsd, `the day spent ${guard.spentMicroUsd}`);
+  assert.ok(urls.every((u) => Number(u.searchParams.get('max_results')) >= 5), 'never below X\'s minimum page');
+  // The reviewer's case: a 500-post, 1,000-user poll is no longer possible against a $5 day.
+  assert.equal(guard.canRead(), false);
+});
+
+test('mock client honours the read cap: newest posts first, the rest skipped', async () => {
+  const client = new MockXClient({ mentions: Array.from({ length: 30 }, (_, i) => mention(`gm ${i}`)) });
+  const r = await client.getMentions({ sinceId: '1', maxPosts: 10 });
+  assert.equal(r.posts.length, 10);
+  assert.equal(r.newestId, client.mentions.at(-1).id);
+});
+
+test('a sender who is already rate-limited costs no lookup', async () => {
+  const { bot, client, guard } = setup({ limits: { perSenderPerHour: 1 } });
+  assert.equal((await bot.handleMention({ ...mention('@zecdrop 0.01 @carol'), mention_ids: { carol: '300' } })).action, 'replied');
+  const spent = guard.spentMicroUsd;
+  assert.equal((await bot.handleMention(mention('@zecdrop 0.01 @carol'))).reason, 'sender_rate_limited');
+  assert.ok(!client.calls.some((c) => c.op === 'lookup'), 'no lookup made');
+  assert.equal(guard.spentMicroUsd, spent, 'nothing charged');
+});
+
+test('self-send is caught on the handle too, even when no id can be had', async () => {
+  const { bot, client } = setup();
+  client.lookupUserByUsername = async () => {
+    throw new XApiError('user lookup', 503);
+  };
+  assert.equal((await bot.handleMention({ ...mention('@zecdrop send @Alice_1 0.1'), author_username: 'alice_1' })).reason, 'self_send');
+  assert.equal(client.posted.length, 0);
+});
+
+test('RealXClient: each post carries its author\'s handle from includes.users', async () => {
+  const fetch = async () => Response.json({ data: [{ id: '30', text: 'x', author_id: '5' }, { id: '31', text: 'y', author_id: '7' }], includes: { users: [{ id: '5', username: 'Alice_1' }, { id: '6', username: 'bob' }] }, meta: { newest_id: '31' } });
+  const c = new RealXClient({ auth: new StaticAuth('t'), botUserId: BOT, fetch });
+  const { posts } = await c.getMentions({ sinceId: '1' });
+  assert.deepEqual(posts.map((p) => p.author_username), ['Alice_1', null]);
 });

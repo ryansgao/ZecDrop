@@ -45,6 +45,11 @@ export function createBot({
 
     const cmd = parseCommand(post.text, { botHandle, displayRange: post.display_text_range, minZats, maxZats });
     if (!cmd.ok) return ignore(cmd.reason);
+    // Limits first, so a sender who would get no reply anyway costs no $0.010 lookup.
+    const verdict = guard.checkReply(post.author_id, cmd.zats);
+    if (!verdict.ok) return ignore(verdict.reason);
+    // The sender's own handle (from the mention page's user objects): self-send is caught even when no id can be had.
+    if (cmd.handle && post.author_username && cmd.handle.toLowerCase() === post.author_username.toLowerCase()) return ignore('self_send');
 
     // Recipient, keyed to the numeric id: the id X put in the post's own mention entity (free), else one user lookup
     // ($0.010). Only when no id can be had (lookup failing, or no budget for it) does the link carry h=<handle>, and
@@ -75,9 +80,6 @@ export function createBot({
     if (recipientId === post.author_id) return ignore('self_send');
     if (recipientId === botUserId) return ignore('recipient_is_bot');
 
-    const verdict = guard.checkReply(post.author_id, cmd.zats);
-    if (!verdict.ok) return ignore(verdict.reason);
-
     const text = buildReplyText({ host, to: recipientId, handle: recipientHandle, zats: cmd.zats, from: post.author_id });
     // At most once: mark and count before the network call, so a crash or error never double-replies.
     state.markReplied(post.id);
@@ -98,9 +100,11 @@ export function createBot({
       log({ event: 'poll_skipped', reason: 'api_budget_exhausted' });
       return [];
     }
-    const bootstrap = state.sinceId === null && skipBacklog;
-    const { posts, newestId, includedUsers = 0 } = await client.getMentions({ sinceId: state.sinceId, bootstrap });
+    const bootstrap = skipBacklog && state.sinceId === null && !state.bootstrapped;
+    const maxPosts = guard.readAllowance(); // priced at the worst case, so this poll cannot pass the day's budget
+    const { posts, newestId, includedUsers = 0 } = await client.getMentions({ sinceId: state.sinceId, bootstrap, maxPosts });
     guard.chargeMentionPage({ posts: posts.length, includedUsers }); // an empty poll costs nothing
+    if (!bootstrap && posts.length >= maxPosts) log({ event: 'mentions_capped', read: posts.length, note: 'read cap reached: older new mentions in this burst may be skipped' });
     const results = [];
     if (!bootstrap) {
       const sorted = [...posts].sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
@@ -117,6 +121,7 @@ export function createBot({
     }
     const maxSeen = [newestId, ...posts.map((p) => p.id)].filter(Boolean).reduce((m, id) => (m === null || BigInt(id) > BigInt(m) ? id : m), state.sinceId);
     state.sinceId = maxSeen;
+    state.bootstrapped = true;
     state.save(guard);
     return results;
   }
@@ -129,6 +134,12 @@ export function createBot({
       try {
         await pollOnce();
       } catch (e) {
+        // Fatal (the refresh token is dead): stop, so the process exits and the failure is seen, instead of failing
+        // the same way every 15 s for ever.
+        if (e?.fatal) {
+          log({ event: 'fatal', message: String(e.message) });
+          throw e;
+        }
         log({ event: 'poll_error', message: String(e?.message || e) });
         if (e?.retryAt) waitMs = Math.min(Math.max(intervalMs, e.retryAt - now()), MAX_BACKOFF_MS);
       }

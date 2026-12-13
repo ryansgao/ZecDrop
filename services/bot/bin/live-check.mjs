@@ -14,7 +14,7 @@ try {
   console.error(e.message.replace(/^X_MODE=dry refuses to start without: /, 'The live check needs: '));
   process.exit(2);
 }
-const auth = new RefreshingAuth({ path: cfg.tokensPath, clientId: cfg.clientId, clientSecret: cfg.clientSecret });
+const auth = new RefreshingAuth({ path: cfg.tokensPath, clientId: cfg.clientId, clientSecret: cfg.clientSecret, log: (e) => console.error(JSON.stringify(e)) });
 const client = new RealXClient({ auth, botUserId: cfg.botUserId, fieldsParam: cfg.fieldsParam });
 const r = await liveCheck({ client, botUserId: cfg.botUserId, botHandle: cfg.botHandle });
 console.log('\nOn the first real mention, check:');
