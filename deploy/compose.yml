@@ -1,4 +1,5 @@
-# ZecDrop API host: an Envoy front (127.0.0.1:8820 on the server; a tunnel publishes it) + attestor + relayer.
+# ZecDrop API host: an Envoy front (127.0.0.1:8820 on the server; a tunnel publishes it) + attestor + relayer, and the
+# reply bot (profile "bot", off unless enabled; deploy/README.md "The reply bot").
 # Run from the repo root: docker compose -f deploy/compose.yml -p zecdrop up -d --build
 # `name: zecdrop` below makes a plain `docker compose up` in deploy/ use the live project too (without it, the folder
 # name "deploy" starts a second project that fails on the network pool).
@@ -79,7 +80,37 @@ services:
       - ./secrets/relayer-key.json:/run/secrets/relayer-key.json:ro
     networks: { api: { ipv4_address: 172.30.82.12 } }
 
+  # The @zecdrop reply bot (services/bot). OFF by default: in the "bot" profile, so the usual `up -d --build` neither
+  # builds nor starts it. Turn on with COMPOSE_PROFILES=bot in deploy/.env (or --profile bot). It needs only egress to
+  # api.x.com: no port, no route through Envoy, not on the api network. Holds no money and no card secrets; its X
+  # tokens are in deploy/secrets/bot/ (written by bin/authorize.mjs, rotated by the bot), its state in the bot-data
+  # volume. BOT_X_MODE: dry (reads X, prints replies instead of posting) until the live check passes, then real.
+  bot:
+    <<: *locked
+    profiles: [bot]
+    build: { context: .., dockerfile: deploy/Dockerfile.service, args: { SERVICE: bot } }
+    environment:
+      X_MODE: ${BOT_X_MODE:-dry}
+      SEND_HOST: ${BOT_SEND_HOST:-zecdrop.ships.sh}
+      BOT_HANDLE: ${BOT_HANDLE:-zecdrop}
+      X_BOT_USER_ID: ${X_BOT_USER_ID:-}
+      BOT_X_CLIENT_ID: ${BOT_X_CLIENT_ID:-}
+      BOT_X_CLIENT_SECRET: ${BOT_X_CLIENT_SECRET:-}
+      BOT_X_TOKENS_PATH: /run/bot-secrets/x-tokens.json
+      BOT_STATE_PATH: /data/bot-state.json
+      POLL_INTERVAL_MS: ${BOT_POLL_INTERVAL_MS:-15000}
+      X_BOT_OWNS_APP: ${X_BOT_OWNS_APP:-0}
+      BOT_REPLY_COST_USD: ${BOT_REPLY_COST_USD:-0.01}
+      BOT_USER_READ_COST_USD: ${BOT_USER_READ_COST_USD:-0.010}
+      BOT_DAILY_BUDGET_USD: ${BOT_DAILY_BUDGET_USD:-5}
+    volumes:
+      - bot-data:/data
+      # A directory, not the file: the refresh token rotates and is replaced by rename inside this directory.
+      - ./secrets/bot:/run/bot-secrets
+
 volumes:
+  bot-data:
+    name: zecdrop-bot-data
   # Fixed name: the gate trusts the key inside it, so renaming the compose project must not swap in a fresh volume.
   attestor-data:
     name: zecdrop-attestor-data

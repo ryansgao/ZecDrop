@@ -230,6 +230,45 @@ In this order, both halves from the same commit, close together:
    G2-F). If scans do hit 'busy', raise that cluster's `max_requests`; the 120 s stream limit does not need raising,
    the engine resumes.
 
+## The reply bot (off until enabled)
+
+`compose.yml` has a fourth container, `bot` (`services/bot`, the `@zecdrop` reply bot), in the Compose profile `bot`:
+the usual `up -d --build` neither builds nor starts it. It needs no port and no route through Envoy, only egress to
+`api.x.com`. It holds no money and no card secrets. Everything it needs, and the order (X app, one-time sign-in, live
+check, dry run, real): `services/bot/README.md`, "Going live".
+
+`deploy/.env` additions (all optional until the bot is enabled):
+
+| Variable | Meaning |
+|---|---|
+| `COMPOSE_PROFILES=bot` | turns the bot on (or pass `--profile bot`) |
+| `BOT_X_MODE` | `dry` (default: reads X, logs each reply instead of posting) or `real` |
+| `X_BOT_USER_ID` | the bot account's numeric id (printed by `services/bot/bin/authorize.mjs`) |
+| `BOT_X_CLIENT_ID`, `BOT_X_CLIENT_SECRET` | the bot's X app (OAuth 2.0; secret for a confidential client only) |
+| `X_BOT_OWNS_APP` | `1` when @zecdrop owns that app (mention reads $0.001, else $0.005) |
+| `BOT_REPLY_COST_USD`, `BOT_USER_READ_COST_USD`, `BOT_DAILY_BUDGET_USD` | X prices and the daily budget (defaults 0.01, 0.010, 5) |
+| `BOT_SEND_HOST`, `BOT_HANDLE`, `BOT_POLL_INTERVAL_MS` | defaults `zecdrop.ships.sh`, `zecdrop`, 15000 |
+
+Files: `deploy/secrets/bot/x-tokens.json` (OAuth tokens, rotated by the bot; the directory is mounted read-write
+because the refresh token is replaced by rename) and the `bot-data` volume (named `zecdrop-bot-data`; the state file:
+newest mention id, answered ids, limit counters). Losing the state makes the next start answer nothing old (it skips
+the backlog) but resets the day's counters; losing the tokens file means one more `authorize.mjs` sign-in as @zecdrop.
+
+```bash
+mkdir -p deploy/secrets/bot
+# once, as @zecdrop. Its loopback callback needs the browser on the machine that runs it: run it there and copy
+# x-tokens.json here, or run it here with --paste (X's code lasts ~30 s once the browser lands on the callback).
+BOT_X_CLIENT_ID=… BOT_X_TOKENS_PATH=deploy/secrets/bot/x-tokens.json node services/bot/bin/authorize.mjs
+docker run --rm -v "$PWD/deploy/secrets/bot:/s" node:24-slim sh -c 'chown -R 1000:1000 /s && chmod 700 /s && chmod 600 /s/x-tokens.json'
+docker compose -f deploy/compose.yml -p zecdrop --profile bot run --rm bot node bin/live-check.mjs   # reads only
+docker compose -f deploy/compose.yml -p zecdrop --profile bot up -d --build bot                     # BOT_X_MODE=dry first
+docker compose -f deploy/compose.yml -p zecdrop logs -f bot
+```
+
+Without every key, the container logs one `config_error` line naming what is missing and exits 2 (Docker keeps
+restarting it with growing delays until the profile is turned off or the keys are in). Turning it off:
+`docker compose -f deploy/compose.yml -p zecdrop --profile bot stop bot` and remove `bot` from `COMPOSE_PROFILES`.
+
 ## Moving to another domain
 
 The site's address is one setting per system. The pages use whatever origin serves them, sealed links do not bind the

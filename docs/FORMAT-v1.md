@@ -408,9 +408,12 @@ All binary values in JSON are lowercase hex.
 
 ## 6. Bot interface (built and tested against a mock X; not deployed)
 
-Mention `@zecdrop <amount> [@handle]` as a reply. Recipient = the explicit handle, otherwise the author of the replied-to
-post. The bot replies once to the sender's post with `https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>`,
-sets `exclude_reply_user_ids=[recipient id]`, never sees card secrets, rate-limits per sender, and caps daily spend.
+Mention `@zecdrop <amount> [@handle]` as a reply (since 2026-12-13 also `send|give|tip|pay`, `to @handle`, either order
+and a `zec`/`zcash`/`taz` unit; USD refused; grammar in `services/bot/README.md`). Recipient = the explicit handle,
+otherwise the author of the replied-to post. The bot replies once to the sender's post with
+`https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>`, sets `exclude_reply_user_ids=[recipient id]`, never
+sees card secrets, rate-limits per sender, and caps daily spend. When it cannot learn the recipient's id it writes
+`h=<handle>` in place of `to=` (below) and sets no `exclude_reply_user_ids`.
 The send page (rev 7) makes a card for a `to=` id only after the sender ticks "This is the person I mean" beside a
 same-tab link to `https://x.com/i/user/<id>`; editing the field clears the tick, and a recipient the sender typed needs
 none, so a forged `to=` in someone else's link cannot silently pick the recipient.
