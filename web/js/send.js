@@ -633,7 +633,8 @@ function formChecks({ toLooked = false, fromLooked = false, senderRead = false }
   const post = mode() === 'x';
   const rec = state.recipient;
   if (post && !rec && (toLooked || !$('to').value.trim())) {
-    return fail(state.recipientLookupDown && $('to').value.trim() ? LOOKUP_DOWN : config.lookup || config.devResolver ? "Enter who it's for: their @handle." : 'Enter their X account number.');
+    const typed = $('to').value.trim(); // looked up and not found: say so, as the line under the field does
+    return fail(typed ? (state.recipientLookupDown ? LOOKUP_DOWN : unknownText()) : config.lookup || config.devResolver ? "Enter who it's for: their @handle." : 'Enter their X account number.');
   }
   if (post && rec && recipientNeedsConfirm({ toValue: $('to').value, linkTo: frag.to, linkHandle: frag.handle }) && !$('to-confirm').checked) {
     toConfirmRow();

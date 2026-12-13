@@ -336,7 +336,7 @@ test('Post mode: a typed @handle with no X account is looked up before "Replace 
   const first = await page.locator('#sealed').inputValue();
   await page.locator('#to').fill('@nobody_here');
   await page.locator('#make').click();
-  await expect(page.locator('#form-error')).toContainText("Enter who it's for");
+  await expect(page.locator('#form-error')).toHaveText('No X account with that @handle. Check the spelling.');
   await expect(page.locator('#to-info')).toContainText('No X account with that @handle');
   expect(asked).toEqual([]);
   await cardKept(page);

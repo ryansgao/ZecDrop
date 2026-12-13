@@ -763,6 +763,34 @@ test('send link handle hint: a slow lookup of the link\'s handle that answers af
   expect(problems).toEqual([]);
 });
 
+test('send link handle hint for an account X does not have: the line says so, no tick row, and Make card says the same, not "enter their @handle"; nothing is made', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  const api = apiCalls(page);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, devResolver: false, lookup: true } });
+  });
+  await page.route('**/api/attestor/lookup*', (route) => route.fulfill({ status: 404, json: { error: 'no_such_account' } }));
+  const UNKNOWN = 'No X account with that @handle. Check the spelling.';
+  await page.goto('/s#h=Ghost&a=0.5');
+  await expect(page.locator('#mode-x')).toBeChecked();
+  await expect(page.locator('#to')).toHaveValue('@Ghost');
+  await expect(page.locator('#to-info')).toHaveText(UNKNOWN);
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  await expect(page.locator('#height')).not.toHaveValue('');
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toHaveText(UNKNOWN);
+  await expect(page.locator('#to-confirm-row')).toBeHidden();
+  await expect(page.locator('#result')).toBeHidden();
+  expect(api.filter((p) => p.startsWith('/api/attestor/drops'))).toEqual([]);
+  // An empty field still asks for the @handle.
+  await page.locator('#to').fill('');
+  await page.locator('#to').blur();
+  await page.locator('#make').click();
+  await expect(page.locator('#form-error')).toHaveText("Enter who it's for: their @handle.");
+  expect(problems).toEqual([]);
+});
+
 test('the recipient label offers "or @handle" only when a handle can be looked up', async ({ page }) => {
   for (const [cfg, shown, id] of [[{ devResolver: false, lookup: true }, true, '9999'], [{ devResolver: false, lookup: false }, false, '8888']]) {
     await page.unroute('**/api/config');
@@ -2079,7 +2107,7 @@ test('@handle lookup busy or down: the page says so and offers the numeric id; a
   await page.locator('#to').blur();
   await expect(page.locator('#to-info')).toHaveText('No X account with that @handle. Check the spelling.');
   await page.locator('#make').click();
-  await expect(page.locator('#form-error')).toHaveText("Enter who it's for: their @handle."); // lookup is on here
+  await expect(page.locator('#form-error')).toHaveText('No X account with that @handle. Check the spelling.'); // the field holds a @handle: say what is wrong with it
   // And a working lookup still resolves.
   answer = { status: 200, json: { id: '1234', handle: 'alice', created_at: '2015-01-01T00:00:00Z', followers: 10 } };
   await page.locator('#to').fill('@alice');
