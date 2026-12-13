@@ -312,7 +312,9 @@ main.claim:has(#send-form:not([hidden])) #send-start.primary { background: var(-
 #card:has(#claim-error[hidden]) #wrong-signout, #card:has(#claim-error[hidden]) #wrong-v2 { display: none; }
 /* "Open the card as …" belongs to the session line: signed out, it goes with it. */
 #card:has(#session[hidden]) #session-open { display: none; }
-#opened > #session { margin-top: 20px; font-size: 14px; }
+#opened > #session { margin-top: 20px; }
+#opened > #session > .v { font-size: 14px; font-weight: 400; color: var(--muted); }
+#opened > #session > button { font-size: 14px; }
 
 /* ---- kept page (/k) ---- */
 ul.kept-list { list-style: none; padding: 0; margin: 0; }
