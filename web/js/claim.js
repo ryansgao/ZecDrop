@@ -1365,6 +1365,9 @@ $('signout-btn').addEventListener('click', async () => {
       show('claim-error', false);
       show('wrong-signout', false);
       show('wrong-v2', false);
+      // The last try's steps go too: with its error line gone, a red "Opening it" would be left with nothing saying why.
+      openStagesHide();
+      progress('');
     }
   } catch {
     // The kept key is gone either way: its error line pointed at "Try again", which is no longer on screen.

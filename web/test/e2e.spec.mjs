@@ -265,6 +265,9 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   await expect(claim.locator('#signin')).toBeHidden();
   await claim.locator('#wrong-signout').click();
   await expect(claim.locator('#wrong-signout')).toBeHidden();
+  // The failed try's steps go with it: the sign-in screen starts clean, no red "Opening it" left with nothing saying why.
+  await expect(claim.locator('#open-steps')).toBeHidden();
+  await expect(claim.locator('h1')).not.toHaveText('Wrong X account');
 
   // The sender's reclaim envelope opens for 5678, with the same secret.
   await signIn(claim, '5678');
@@ -358,6 +361,7 @@ test('returning visitor signed in as another account: the card does not open, an
   // Signing out, then in as the right account, opens it.
   await claim.locator('#wrong-signout').click();
   await expect(claim.locator('#signin-btn')).toBeEnabled();
+  await expect(claim.locator('#open-steps')).toBeHidden(); // no failed step left on the sign-in screen
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   expect(problems).toEqual([]);
