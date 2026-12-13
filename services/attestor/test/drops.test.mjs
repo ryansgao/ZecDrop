@@ -13,7 +13,7 @@ import { bls12_381 } from '@noble/curves/bls12-381.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { DropStore, canonicalDrop, dropId, dropPreview } from '../src/drops.js';
+import { DropStore, canonicalDrop, dropId, dropPageLine, dropPreview } from '../src/drops.js';
 import { signSenderProof } from '../src/sender.js';
 import { createAttestor } from '../src/server.js';
 
@@ -199,6 +199,8 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
     '',
   ].join('\n'));
   assert.ok(html.includes(`<h1>Your card is ready</h1>`));
+  // The page's own line says the amount the link carries (design Z2 G9); the preview tags above stay without it.
+  assert.ok(html.includes('<p class="sub">0.05 testnet ZEC for one X account.</p>'));
   assert.ok(html.includes(`<div class="actions"><a class="button primary" href="${target}">Open the card</a></div>`));
 
   const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);
@@ -557,4 +559,13 @@ test('the API host adds HSTS to every answer it gives, /d and /api alike (G2 rev
   const top = /route_config:[\s\S]*?response_headers_to_add:([\s\S]*?)virtual_hosts:/.exec(yaml);
   assert.ok(top, 'route_config has its own response_headers_to_add');
   assert.match(top[1], /key: strict-transport-security, value: "max-age=63072000"/);
+});
+
+test('design Z2 G9: the /d page\'s line says the amount when the link carries one; the preview title does not', () => {
+  assert.equal(dropPageLine({ n: 't', a: '0.01' }, null), '0.01 testnet ZEC for one X account');
+  assert.equal(dropPageLine({ n: 'r', a: '2' }, null), '2 testnet ZEC for one X account');
+  assert.equal(dropPageLine({ n: 't', a: '0.01' }, { xId: '1', handle: 'Al' }), '@al sent 0.01 testnet ZEC to one X account');
+  assert.equal(dropPageLine({ n: 't' }, null), 'ZEC for one X account');
+  assert.equal(dropPageLine({ n: 't' }, { xId: '1', handle: 'Al' }), '@al sent ZEC to one X account');
+  assert.equal(dropPreview({ n: 't', a: '0.01' }, null).title, 'ZEC for one X account');
 });

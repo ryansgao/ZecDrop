@@ -133,6 +133,16 @@ export function dropPreview(link, sender) {
   return { title, description };
 }
 
+/**
+ * The /d page's own line under its heading (design Z2 G9): the preview's words with the amount the link carries, e.g.
+ * "0.01 testnet ZEC for one X account". Only the page a person lands on says it; the preview tags X shows in the post
+ * stay as dropPreview has them (D10). The link's `a` is checked by canonicalDrop (AMOUNT_RE); NETWORKS are test networks.
+ */
+export function dropPageLine(link, sender) {
+  const zec = link.a !== undefined && AMOUNT_RE.test(link.a) ? `${link.a} ${link.n === 'm' ? 'ZEC' : 'testnet ZEC'}` : 'ZEC';
+  return sender ? `@${sender.handle.toLowerCase()} sent ${zec} to one X account` : `${zec} for one X account`;
+}
+
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /**
@@ -185,7 +195,7 @@ ${url ? `<meta property="og:url" content="${esc(url)}">\n` : ''}<meta name="twit
 ${STYLESHEET}
 </head>
 ${dropBody(`<h1>Your card is ready</h1>
-<p class="sub">${esc(title)}.</p>
+<p class="sub">${esc(dropPageLine(drop.link, sender))}.</p>
 <div class="actions"><a class="button primary" href="${esc(target)}">Open the card</a></div>`)}
 </html>
 `;
