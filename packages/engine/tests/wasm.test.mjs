@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import init, { checkAddress, scanCard, txStatus } from '../pkg/zcard_engine.js';
+import init, { checkAddress, scanCard, scanCards, txStatus } from '../pkg/zcard_engine.js';
 import cardInit, { makeCard } from '../../card/pkg/zcard.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -317,4 +317,66 @@ test('G2: a stream the proxy ends early (its time limit) is picked up from the n
     dead.close();
   }
   assert.deepEqual(dead.ranges, [[120, 5119]]);
+});
+
+// ---- partial spend (payments): the shapes and refusals that need no chain; the proof runs in tests/regtest (step 9) ----
+
+const bornAfterTip = () =>
+  fakeServer({
+    GetLatestBlock: grpcWebReply(fieldVarint(1, 100)),
+    GetLightdInfo: grpcWebReply([...fieldString(4, 'test'), ...fieldString(6, '77190ad9')]),
+  });
+
+test('payments: quote and refusal on an empty card say how much is missing; bad outputs are recipient errors', async () => {
+  const srv = await bornAfterTip();
+  const bob = makeCard('09'.repeat(32), 'r', 100, null, null);
+  try {
+    const w = await scanCard(regtestCard.link, srv.url, null); // birthday 120 > tip 100: nothing spendable
+    const outputs = [{ address: bob.address, zats: 1_010_000 }];
+    // No notes, 1 output + change: 2 actions at the ZIP 317 marginal fee (1,000 zats on an NU7 regtest node, ZIP 2009).
+    assert.deepEqual(w.quotePayment(outputs, true, 10), {
+      cards: 0, spends: 0, spendableZats: 0, pendingZats: 0, blocksToWait: 0, outputsZats: 1_010_000, feeZats: 2_000,
+      neededZats: 1_012_000, shortZats: 1_012_000, changeZats: 0, withChange: true, ok: false, targetHeight: 101,
+    });
+    const change = w.changeCard();
+    assert.equal(change.height, 100);
+    assert.equal(change.amount ?? null, null);
+    assert.notEqual(change.address, w.changeCard().address);
+    assert.throws(() => w.buildPayment(outputs, change.address, 10, null), /^Error: funds: nothing to pay from: the card is empty/);
+    assert.throws(() => w.buildPayment([{ address: bob.address, zats: 0 }], change.address, 10, null), /^Error: recipient: output 1: the amount must be more than 0$/);
+    assert.throws(() => w.buildPayment([{ address: 'tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd', zats: 5 }], null, 10, null), /^Error: recipient: output 1: This is a transparent address/);
+    assert.throws(() => w.buildPayment(outputs, 'hello', 10, null), /^Error: recipient: change: This is not a regtest Zcash address/);
+    assert.throws(() => w.quotePayment([{ address: bob.address }], true), /^Error: recipient: outputs must be \[\{ address, zats \}\]/);
+    assert.throws(() => w.quotePayment([{ address: bob.address, zats: 5, memo: 'hi' }], true), /^Error: recipient: outputs must be \[\{ address, zats \}\]: output 1: unknown field `memo`$/);
+    assert.throws(() => w.quotePayment([{ address: bob.address, zats: '5' }], true), /^Error: recipient: outputs must be/);
+    assert.throws(() => w.quotePayment([], false), /^Error: recipient: a payment needs at least one output or a change address$/);
+    // The sweep is untouched by all this.
+    assert.throws(() => w.buildSweep(regtestCard.address, 10, null), /funds: /);
+    w.free();
+  } finally {
+    srv.close();
+  }
+});
+
+test('scanCards: several cards scanned up to one tip (one GetLatestBlock), paid from together; the same card twice is refused', async () => {
+  const srv = await bornAfterTip();
+  const other = makeCard('08'.repeat(32), 'r', 130, null, null);
+  try {
+    await assert.rejects(scanCards([], srv.url, null), /^Error: link: no card to scan$/);
+    srv.calls.length = 0;
+    const set = await scanCards([regtestCard.link, other.link], srv.url, null);
+    assert.deepEqual(srv.calls.map((c) => c.method), ['GetLatestBlock', 'GetLightdInfo', 'GetLightdInfo']);
+    const s = set.summaries(10);
+    assert.deepEqual(s.map((x) => [x.birthday, x.tip, x.balanceZats]), [[120, 100, 0], [130, 100, 0]]);
+    const q = set.quotePayment([{ address: other.address, zats: 20_000 }], true, 10);
+    assert.equal(q.shortZats, 22_000);
+    assert.equal(set.changeCard().height, 100);
+    assert.throws(() => set.buildPayment([{ address: other.address, zats: 20_000 }], set.changeCard().address, 10, null), /^Error: funds: nothing to pay from/);
+    set.free();
+    const twice = await scanCards([regtestCard.link, regtestCard.link], srv.url, null);
+    assert.throws(() => twice.quotePayment([{ address: other.address, zats: 1 }], true), /^Error: link: the same card is listed twice$/);
+    twice.free();
+  } finally {
+    srv.close();
+  }
 });

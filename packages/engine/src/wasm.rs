@@ -9,6 +9,12 @@
 //! const tx = w.buildSweep(next.address, 10, onProgress);  // proves (CPU heavy, run in a Worker)
 //! await engine.broadcast(endpoint, tx.rawHex);
 //! await engine.txStatus(endpoint, tx.txid);              // { height, tip, confirmations }
+//!
+//! // Partial spend: part of the card to outputs, the rest to a fresh change card.
+//! const change = w.changeCard();                          // seal + save it BEFORE building
+//! const q = w.quotePayment([{ address: bobCard.address, zats: face + 10_000 }], true); // { feeZats, shortZats, changeZats, ok … }
+//! const pay = w.buildPayment([{ address: bobCard.address, zats: face + 10_000 }], change.address, 10, onProgress);
+//! // Several cards in one transaction: scanCards([linkA, linkB], endpoint) -> CardSet, same methods.
 //! ```
 //!
 //! `endpoint` is the base URL of a gRPC-web `CompactTxStreamer` (lightwalletd protocol); the
@@ -74,6 +80,40 @@ export interface Sweep {
 }
 
 export interface TxStatus { height: number | null; tip: number; confirmations: number }
+
+/** One output of a payment: a Unified Address with an Orchard receiver, and what it receives (zatoshis, > 0).
+ *  A card as recipient gets its face value + the 10,000-zat claim reserve: the engine adds nothing. */
+export interface PaymentOutput { address: string; zats: number }
+
+/** What buildPayment would do, before any proof. All values in zatoshis. */
+export interface PaymentQuote {
+  /** Cards with spendable notes (all of them are spent), and the number of notes. */
+  cards: number; spends: number;
+  spendableZats: number;
+  /** Not spendable yet (fewer confirmations than asked), and blocks until all of it is. */
+  pendingZats: number; blocksToWait: number;
+  outputsZats: number;
+  /** ZIP 317 fee of this exact shape (spends, outputs, change output when withChange), at targetHeight. */
+  feeZats: number;
+  /** outputsZats + feeZats; shortZats = how much more spendable value that needs (0 = covered). */
+  neededZats: number; shortZats: number;
+  /** spendableZats - neededZats when covered: the change output's value, or (withChange false) what would be left over. */
+  changeZats: number;
+  withChange: boolean;
+  /** buildPayment would go ahead: covered, at least one note, and nothing left over without a change output. */
+  ok: boolean;
+  targetHeight: number;
+}
+
+/** A built (not broadcast) payment. */
+export interface Payment {
+  txid: string; feeZats: number; spends: number; inputZats: number;
+  /** The requested outputs, in the order given (the actions are shuffled on chain). */
+  outputs: PaymentOutput[];
+  /** inputZats - outputs - feeZats to the change address (0 allowed); null when no change address was given. */
+  change: PaymentOutput | null;
+  targetHeight: number; expiryHeight: number; rawHex: string;
+}
 "#;
 
 fn js_err(e: Error) -> JsError {
@@ -282,6 +322,155 @@ impl CardWallet {
             .build_sweep(&address, min_confirmations.unwrap_or(DEFAULT_MIN_CONFIRMATIONS), rng, &mut report)
             .map_err(js_err)?;
         to_js(&sweep)
+    }
+
+    /// What `buildPayment` would do: fee, shortfall, change. Throws only for a request that can never be built.
+    #[wasm_bindgen(js_name = quotePayment, unchecked_return_type = "PaymentQuote")]
+    pub fn quote_payment(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "PaymentOutput[]")] outputs: JsValue,
+        with_change: bool,
+        min_confirmations: Option<u32>,
+    ) -> std::result::Result<JsValue, JsError> {
+        quote(&[&self.scan], outputs, with_change, min_confirmations)
+    }
+
+    /// Builds and proves a payment from this card: every spendable note to `outputs` (in order) plus,
+    /// when `change` is an address, the rest minus the fee to it. Throws `funds: short by …` when the
+    /// card does not cover outputs + fee. Synchronous and CPU heavy: call it from a Web Worker.
+    #[wasm_bindgen(js_name = buildPayment, unchecked_return_type = "Payment")]
+    pub fn build_payment(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "PaymentOutput[]")] outputs: JsValue,
+        change: Option<String>,
+        min_confirmations: Option<u32>,
+        #[wasm_bindgen(unchecked_param_type = "(p: Progress) => void")] on_progress: Option<js_sys::Function>,
+    ) -> std::result::Result<JsValue, JsError> {
+        pay(&[&self.scan], outputs, change, min_confirmations, on_progress)
+    }
+
+    /// A fresh card for a payment's change: new secret, birthday = the scanned tip, no amount in the link.
+    /// Seal and save it BEFORE building the payment that pays into it.
+    #[wasm_bindgen(js_name = changeCard, unchecked_return_type = "import('./zcard').CardInfo | any")]
+    pub fn change_card(&self) -> std::result::Result<JsValue, JsError> {
+        to_js(&crate::new_change_card(self.scan.network(), self.scan.tip()).map_err(js_err)?)
+    }
+}
+
+/// `[{ address, zats }]`, nothing else: serde-wasm-bindgen skips unknown object keys, so a field the engine does not
+/// honour (a memo, say) is refused here instead of silently dropped.
+fn outputs_from_js(outputs: JsValue) -> std::result::Result<Vec<crate::PaymentOutput>, JsError> {
+    let bad = |m: String| js_err(Error::Recipient(format!("outputs must be [{{ address, zats }}]: {m}")));
+    if let Some(list) = outputs.dyn_ref::<js_sys::Array>() {
+        for (i, o) in list.iter().enumerate() {
+            if let Some(o) = o.dyn_ref::<js_sys::Object>() {
+                for k in js_sys::Object::keys(o).iter() {
+                    let k = k.as_string().unwrap_or_default();
+                    if k != "address" && k != "zats" {
+                        return Err(bad(format!("output {}: unknown field `{k}`", i + 1)));
+                    }
+                }
+            }
+        }
+    }
+    serde_wasm_bindgen::from_value(outputs).map_err(|e| bad(e.to_string()))
+}
+
+fn quote(
+    cards: &[&crate::CardScan],
+    outputs: JsValue,
+    with_change: bool,
+    min_confirmations: Option<u32>,
+) -> std::result::Result<JsValue, JsError> {
+    let outputs = outputs_from_js(outputs)?;
+    let q = crate::quote_payment(cards, &outputs, with_change, min_confirmations.unwrap_or(DEFAULT_MIN_CONFIRMATIONS)).map_err(js_err)?;
+    to_js(&q)
+}
+
+fn pay(
+    cards: &[&crate::CardScan],
+    outputs: JsValue,
+    change: Option<String>,
+    min_confirmations: Option<u32>,
+    on_progress: Option<js_sys::Function>,
+) -> std::result::Result<JsValue, JsError> {
+    let outputs = outputs_from_js(outputs)?;
+    let mut report = reporter(on_progress);
+    let rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
+    let p = crate::build_payment(
+        cards,
+        &outputs,
+        change.as_deref(),
+        min_confirmations.unwrap_or(DEFAULT_MIN_CONFIRMATIONS),
+        rng,
+        &mut report,
+    )
+    .map_err(js_err)?;
+    to_js(&p)
+}
+
+/// Several cards scanned up to one tip, to pay from together (one transaction, each card signs its own spends).
+/// Holds every card's spending key: drop it (`free()`) when done.
+#[wasm_bindgen]
+pub struct CardSet {
+    scans: Vec<crate::CardScan>,
+}
+
+/// Scans several ZIP 324 links up to the same tip (the server's tip when the first scan starts).
+#[wasm_bindgen(js_name = scanCards)]
+pub async fn scan_cards(
+    links: Vec<String>,
+    endpoint: String,
+    #[wasm_bindgen(unchecked_param_type = "(p: Progress) => void")] on_progress: Option<js_sys::Function>,
+) -> std::result::Result<CardSet, JsError> {
+    let mut client = Web::new(&endpoint);
+    let mut report = reporter(on_progress);
+    let scans = crate::scan_cards(&mut client, &links, &mut report).await.map_err(js_err)?;
+    Ok(CardSet { scans })
+}
+
+#[wasm_bindgen]
+impl CardSet {
+    fn refs(&self) -> Vec<&crate::CardScan> {
+        self.scans.iter().collect()
+    }
+
+    /// One summary per card, in the order of the links (default 10 confirmations).
+    #[wasm_bindgen(unchecked_return_type = "Summary[]")]
+    pub fn summaries(&self, min_confirmations: Option<u32>) -> std::result::Result<JsValue, JsError> {
+        let m = min_confirmations.unwrap_or(DEFAULT_MIN_CONFIRMATIONS);
+        let s = self.scans.iter().map(|c| c.summary(m)).collect::<crate::Result<Vec<_>>>().map_err(js_err)?;
+        to_js(&s)
+    }
+
+    /// As `CardWallet.quotePayment`, over every card's notes.
+    #[wasm_bindgen(js_name = quotePayment, unchecked_return_type = "PaymentQuote")]
+    pub fn quote_payment(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "PaymentOutput[]")] outputs: JsValue,
+        with_change: bool,
+        min_confirmations: Option<u32>,
+    ) -> std::result::Result<JsValue, JsError> {
+        quote(&self.refs(), outputs, with_change, min_confirmations)
+    }
+
+    /// As `CardWallet.buildPayment`, spending every card's spendable notes in one transaction.
+    #[wasm_bindgen(js_name = buildPayment, unchecked_return_type = "Payment")]
+    pub fn build_payment(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "PaymentOutput[]")] outputs: JsValue,
+        change: Option<String>,
+        min_confirmations: Option<u32>,
+        #[wasm_bindgen(unchecked_param_type = "(p: Progress) => void")] on_progress: Option<js_sys::Function>,
+    ) -> std::result::Result<JsValue, JsError> {
+        pay(&self.refs(), outputs, change, min_confirmations, on_progress)
+    }
+
+    /// As `CardWallet.changeCard` (birthday = the cards' common tip).
+    #[wasm_bindgen(js_name = changeCard, unchecked_return_type = "import('./zcard').CardInfo | any")]
+    pub fn change_card(&self) -> std::result::Result<JsValue, JsError> {
+        let first = &self.scans[0]; // scan_cards refuses an empty list
+        to_js(&crate::new_change_card(first.network(), first.tip()).map_err(js_err)?)
     }
 }
 

@@ -11,7 +11,9 @@
 //!    of the card into one Ironwood output to the given address, fee by the ZIP 317 rule in
 //!    `zcash_primitives`, built and proved (Halo 2) by `zcash_primitives`' `Builder`, with the
 //!    card's outgoing viewing key discarded (ZIP 324: the minter, who also holds the link,
-//!    cannot see where the money went).
+//!    cannot see where the money went);
+//! 3. **pays** from it ([`build_payment`]): every confirmed note of one or more cards to N
+//!    ordered outputs plus an optional change output, same fee rule, same discarded OVK.
 //!
 //! This is ZODL's gift-card sweep (`zodl-swift-wallet-sdk` `rust/src/send_max.rs`: send-max,
 //! ZIP 317, `OvkPolicy::Discard`) without the sqlite wallet, which does not compile to the

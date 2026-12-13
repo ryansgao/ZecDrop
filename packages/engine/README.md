@@ -2,7 +2,7 @@
 
 Given a ZIP 324 card link and a light-wallet server, the engine finds the card's money and moves all of it in one
 fully shielded transaction: to a Unified Address ("Send to my Zcash address"), or into a brand-new card ("Pass it
-on"). It is Rust compiled to WASM; the same build runs in a page's Web Worker, in Node 18+, and natively for tests.
+on"), or pays part of it to other addresses and keeps the rest in a fresh change card (a payment, below). It is Rust compiled to WASM; the same build runs in a page's Web Worker, in Node 18+, and natively for tests.
 No Zodl, no seed phrase, and the card key never leaves the process that runs the engine.
 
 **State (2026-12-04): works on regtest.** In headless Chromium and in Node, against Zebra 7.2.0 (NU7) behind Envoy
@@ -41,7 +41,7 @@ address has only an Orchard receiver); memos; mempool (unmined) notes.
 ## API (JS, `pkg/zcard_engine.js`)
 
 ```js
-import init, { scanCard, broadcast, txStatus, checkAddress, prepareProver } from './pkg/zcard_engine.js';
+import init, { scanCard, scanCards, broadcast, txStatus, checkAddress, prepareProver } from './pkg/zcard_engine.js';
 await init({ module_or_path: '/lib/engine/zcard_engine_bg.wasm' }); // or the bytes, in Node
 
 checkAddress('t', 'utest1…');                         // throws "recipient: …" unless it can take the sweep
@@ -55,6 +55,43 @@ await txStatus(endpoint, tx.txid);                     // { height, tip, confirm
 w.free();                                              // drops the card's spending key
 ```
 
+### Partial spend: `buildPayment` (bot design 3.1, 2026-12-13)
+
+Pays part of a card (or of several cards) to outputs and keeps the rest in a fresh change card, in one fully shielded
+transaction. This is what the bot's one-tap send needs: the sender's kept card pays a new card sealed to the recipient,
+and the change goes to a fresh kept card.
+
+```js
+const change = w.changeCard();          // CardInfo: new secret, birthday = scanned tip, no amount. Seal + save it FIRST.
+const outputs = [{ address: bobCard.address, zats: faceZats + 10_000 }];           // [{ address, zats }], in order
+const q = w.quotePayment(outputs, true /* with a change output */, 10);
+// q = { cards, spends, spendableZats, pendingZats, blocksToWait, outputsZats, feeZats, neededZats, shortZats,
+//       changeZats, withChange, ok, targetHeight }          (no proof; throws only for a request that can never work)
+const pay = w.buildPayment(outputs, change.address, 10, onProgress);               // proves: run in a Worker
+// pay = { txid, feeZats, spends, inputZats, outputs: [{ address, zats }], change: { address, zats } | null,
+//         targetHeight, expiryHeight, rawHex }
+await broadcast(endpoint, pay.rawHex);
+
+const set = await scanCards([linkA, linkB], endpoint, onProgress);  // several cards, scanned up to one tip
+set.summaries(10); set.quotePayment(outputs, true); set.buildPayment(outputs, change.address); set.changeCard();
+```
+
+Rules (all in `src/lib.rs` `plan` / `build_payment`):
+
+| Rule | What it does |
+|---|---|
+| Inputs | **Every** spendable Ironwood note of every card given (no coin selection): the old card ends empty and the balance moves to the young change card, which keeps the next scan short. Notes with fewer than `minConfirmations` (default 10) are not spent and are reported as `pendingZats` / `blocksToWait` |
+| Outputs | Spent in the order given (the builder shuffles the actions on chain, upstream `orchard` builder). Each address must be a Unified Address with an Orchard receiver on the card's network (same rule and messages as `checkAddress`, prefixed `output N:`); each amount > 0 and the sum ≤ 21 M ZEC. The engine adds nothing to an output: a card as recipient gets face value + the 10,000-zat reserve from the caller. A service-fee output is just another output (left out on testnet) |
+| Fee | ZIP 317 from `zcash_primitives` (`FeeRule::standard()`, ZIP 2009 marginal fee at `tip + 1`) for this exact shape: max(spends, outputs incl. change) actions, at least 2. Computed on a probe builder and checked again on the real one. 1 card + recipient + change = 2 actions = 2,000 zats on testnet today; a third output makes it 3,000 |
+| Change | With a change address: one more output of `input − outputs − fee`, appended last, **0 allowed** (no rounding: every zatoshi goes to an output or the fee). Without one: `input − outputs − fee` must be exactly 0, else `funds: N zats … would be left over` |
+| Short | `funds: short by N zats (X ZEC): the payment needs … (outputs + network fee), and … is spendable` (plus what is still waiting for confirmations). `quotePayment` reports the same as `shortZats` without throwing |
+| Privacy | Every output's OVK discarded (ZIP 324), empty memos, v6, Ironwood only, no transparent or Sapling parts |
+| Several cards | `scanCards` scans every link up to the tip read once at the start. The build refuses cards on different networks (`link`), the same card twice (`link`), or scans up to different blocks or with different tree roots at the anchor (`scan`: scan them together again). One anchor for the bundle; each card's notes are witnessed in its own tree and signed with its own spend authorizing key (the builder signs each action whose `ak` matches a key it is given). A card with no spendable note is skipped |
+| Change card | `changeCard()` = `zcard::new_card(network, tip, no amount)`: a fresh 32-byte secret from `crypto.getRandomValues`. Kept cards carry no amount (KEEP.md), so neither does this link. The page seals and saves it before `buildPayment`, as Keep does |
+
+Errors use the same kinds as the sweep (`recipient` for a bad output or change address or a bad `outputs` shape,
+including unknown fields such as a memo; `funds`; `scan`; `link`; `build`). The sweep (`buildSweep`) is unchanged.
+
 Progress events: `connecting`, `scanning {height,start,tip}`, `scanned`, `proving {spends}`, `proved {txid}`,
 `broadcasting`, `broadcast`. Errors are `Error("<kind>: <message>")`, kind one of `link server chain scan recipient
 funds build`. TypeScript types are in `pkg/zcard_engine.d.ts`.
@@ -64,8 +101,10 @@ any lightwalletd-protocol `CompactTxStreamer`. Browsers cannot speak plain gRPC,
 front: `tests/regtest/envoy.yaml` is an Envoy config for Zebra's built-in server; lightwalletd and Zaino work the same
 way behind it. The claim page calls a same-origin path (`/api/lightwalletd`), so its CSP keeps `connect-src 'self'`.
 
-**Command line (Node).** `bin/zcard-engine.mjs scan | sweep --to <UA> | pass-on | status --txid <id> --endpoint
-<URL>`, card link on stdin (never argv), one JSON object per line, including proving time and memory.
+**Command line (Node).** `bin/zcard-engine.mjs scan | sweep --to <UA> | pass-on | pay --face <ZEC> | status --txid <id>
+--endpoint <URL>`, card link(s) on stdin (never argv), one JSON object per line, including proving time and memory.
+`pay` mints a recipient card of that face value and a change card, prints both links, then pays face + 10,000 to the
+first and the rest to the second from every card on stdin (one link per line) in one transaction.
 
 ## Measured (regtest, 2026-12-04, one-note card)
 
@@ -84,11 +123,12 @@ No Rust on the host; everything builds in Docker (`scripts/dock.sh`, the `packag
 `zcard-card-builder:3`; cargo caches in volumes `zcard-engine-*`).
 
 ```bash
-scripts/dock.sh cargo test --release   # 14 unit tests (amounts, params, NU8 branch check, fees, recipient rules, link → key, pass-on card, scan restart)
+scripts/dock.sh cargo test --release   # 19 unit tests (amounts, params, NU8 branch check, fees, recipient rules, link → key, pass-on card, scan restart;
+                                       # payments: ZIP 317 fee per shape, every refusal, two cards proved in one tx, change card)
 scripts/build-wasm.sh                  # rebuilds pkg/ (4.1 MB)
-node --test tests/wasm.test.mjs        # 10 WASM tests in Node: address rules, error kinds, NU8 server, gRPC-web against a fake server,
-                                       # credentials omitted, 5,000-block ranges, resume after a cut stream
-tests/regtest/run.sh                   # from the repo root: the real chain, browser and Node (step 7)
+node --test tests/wasm.test.mjs        # 12 WASM tests in Node: address rules, error kinds, NU8 server, gRPC-web against a fake server,
+                                       # credentials omitted, 5,000-block ranges, resume after a cut stream; payment quote/refusals, scanCards
+tests/regtest/run.sh                   # from the repo root: the real chain, browser and Node (step 7; partial spend: step 9)
 ```
 
 Pinned crates: every librustzcash crate (`zcash_client_backend` with `orchard` + `lightwalletd-tonic`,

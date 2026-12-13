@@ -1,6 +1,85 @@
 /* @ts-self-types="./zcard_engine.d.ts" */
 
 /**
+ * Several cards scanned up to one tip, to pay from together (one transaction, each card signs its own spends).
+ * Holds every card's spending key: drop it (`free()`) when done.
+ */
+export class CardSet {
+    static __wrap(ptr) {
+        const obj = Object.create(CardSet.prototype);
+        obj.__wbg_ptr = ptr;
+        CardSetFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CardSetFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_cardset_free(ptr, 0);
+    }
+    /**
+     * As `CardWallet.buildPayment`, spending every card's spendable notes in one transaction.
+     * @param {PaymentOutput[]} outputs
+     * @param {string | null | undefined} change
+     * @param {number | null | undefined} min_confirmations
+     * @param {(p: Progress) => void} on_progress
+     * @returns {Payment}
+     */
+    buildPayment(outputs, change, min_confirmations, on_progress) {
+        const val2 = +(isLikeNone(min_confirmations) ? Number.MAX_SAFE_INTEGER : (min_confirmations) >>> 0);
+        var ptr0 = isLikeNone(change) ? 0 : passStringToWasm0(change, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.cardset_buildPayment(this.__wbg_ptr, outputs, ptr0, len0, val2, isLikeNone(on_progress) ? 0 : addToExternrefTable0(on_progress));
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * As `CardWallet.changeCard` (birthday = the cards' common tip).
+     * @returns {import('./zcard').CardInfo | any}
+     */
+    changeCard() {
+        const ret = wasm.cardset_changeCard(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * As `CardWallet.quotePayment`, over every card's notes.
+     * @param {PaymentOutput[]} outputs
+     * @param {boolean} with_change
+     * @param {number | null} [min_confirmations]
+     * @returns {PaymentQuote}
+     */
+    quotePayment(outputs, with_change, min_confirmations) {
+        const ret = wasm.cardset_quotePayment(this.__wbg_ptr, outputs, with_change, isLikeNone(min_confirmations) ? Number.MAX_SAFE_INTEGER : (min_confirmations) >>> 0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * One summary per card, in the order of the links (default 10 confirmations).
+     * @param {number | null} [min_confirmations]
+     * @returns {Summary[]}
+     */
+    summaries(min_confirmations) {
+        const ret = wasm.cardset_summaries(this.__wbg_ptr, isLikeNone(min_confirmations) ? Number.MAX_SAFE_INTEGER : (min_confirmations) >>> 0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+}
+if (Symbol.dispose) CardSet.prototype[Symbol.dispose] = CardSet.prototype.free;
+
+/**
  * A scanned card. Holds the card's spending key: drop it (`free()`) when done.
  */
 export class CardWallet {
@@ -21,6 +100,26 @@ export class CardWallet {
         wasm.__wbg_cardwallet_free(ptr, 0);
     }
     /**
+     * Builds and proves a payment from this card: every spendable note to `outputs` (in order) plus,
+     * when `change` is an address, the rest minus the fee to it. Throws `funds: short by …` when the
+     * card does not cover outputs + fee. Synchronous and CPU heavy: call it from a Web Worker.
+     * @param {PaymentOutput[]} outputs
+     * @param {string | null | undefined} change
+     * @param {number | null | undefined} min_confirmations
+     * @param {(p: Progress) => void} on_progress
+     * @returns {Payment}
+     */
+    buildPayment(outputs, change, min_confirmations, on_progress) {
+        const val2 = +(isLikeNone(min_confirmations) ? Number.MAX_SAFE_INTEGER : (min_confirmations) >>> 0);
+        var ptr0 = isLikeNone(change) ? 0 : passStringToWasm0(change, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.cardwallet_buildPayment(this.__wbg_ptr, outputs, ptr0, len0, val2, isLikeNone(on_progress) ? 0 : addToExternrefTable0(on_progress));
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * Builds and proves the sweep of every spendable note to `address` (a Unified Address with
      * an Orchard receiver). Synchronous and CPU heavy: call it from a Web Worker in a page.
      * @param {string} address
@@ -39,6 +138,18 @@ export class CardWallet {
         return takeFromExternrefTable0(ret[0]);
     }
     /**
+     * A fresh card for a payment's change: new secret, birthday = the scanned tip, no amount in the link.
+     * Seal and save it BEFORE building the payment that pays into it.
+     * @returns {import('./zcard').CardInfo | any}
+     */
+    changeCard() {
+        const ret = wasm.cardwallet_changeCard(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * A fresh card to pass this one on to: birthday = the scanned tip, face value = the sweep
      * minus the new card's own claim fee reserve. Show or store its link BEFORE sweeping into it.
      * @param {number | null} [min_confirmations]
@@ -46,6 +157,20 @@ export class CardWallet {
      */
     passOnCard(min_confirmations) {
         const ret = wasm.cardwallet_passOnCard(this.__wbg_ptr, isLikeNone(min_confirmations) ? Number.MAX_SAFE_INTEGER : (min_confirmations) >>> 0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * What `buildPayment` would do: fee, shortfall, change. Throws only for a request that can never be built.
+     * @param {PaymentOutput[]} outputs
+     * @param {boolean} with_change
+     * @param {number | null} [min_confirmations]
+     * @returns {PaymentQuote}
+     */
+    quotePayment(outputs, with_change, min_confirmations) {
+        const ret = wasm.cardwallet_quotePayment(this.__wbg_ptr, outputs, with_change, isLikeNone(min_confirmations) ? Number.MAX_SAFE_INTEGER : (min_confirmations) >>> 0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -261,6 +386,29 @@ export function scanCard(link, endpoint, on_progress) {
     return ret;
 }
 
+/**
+ * Scans several ZIP 324 links up to the same tip (the server's tip when the first scan starts).
+ * @param {string[]} links
+ * @param {string} endpoint
+ * @param {(p: Progress) => void} on_progress
+ * @returns {Promise<CardSet>}
+ */
+export function scanCards(links, endpoint, on_progress) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArrayJsValueToWasm0(links, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(endpoint, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__externref_drop_slice(ptr0, len0); wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+        throw e;
+    }
+    const ret = wasm.scanCards(ptr0, len0, ptr1, len1, isLikeNone(on_progress) ? 0 : addToExternrefTable0(on_progress));
+    return ret;
+}
+
 export function start() {
     wasm.start();
 }
@@ -293,12 +441,42 @@ function __wbg_get_imports() {
             const ret = Error(getStringFromWasm0(arg0, arg1));
             return ret;
         },
+        __wbg_Number_ff192a72a0dcdf6d: function(arg0) {
+            const ret = Number(arg0);
+            return ret;
+        },
         __wbg_String_8564e559799eccda: function(arg0, arg1) {
             const ret = String(arg1);
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+        },
+        __wbg___wbindgen_bigint_get_as_i64_11da4b52cd0aedef: function(arg0, arg1) {
+            const v = arg1;
+            const ret = typeof(v) === 'bigint' ? v : undefined;
+            getDataViewMemory0().setBigInt64((arg0 >>> 0) + 8 * 1, isLikeNone(ret) ? BigInt(0) : ret, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, !isLikeNone(ret), true);
+        },
+        __wbg___wbindgen_boolean_get_4f1baf9a00be3c74: function(arg0) {
+            const v = arg0;
+            const ret = typeof(v) === 'boolean' ? v : undefined;
+            return isLikeNone(ret) ? 0xFFFFFF : ret ? 1 : 0;
+        },
+        __wbg___wbindgen_debug_string_f249a2a76caa9a55: function(arg0, arg1) {
+            const ret = debugString(arg1);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+        },
+        __wbg___wbindgen_in_3f58a9d3b3a7eed2: function(arg0, arg1) {
+            const ret = arg0 in arg1;
+            return ret;
+        },
+        __wbg___wbindgen_is_bigint_5fa10641e039d3ef: function(arg0) {
+            const ret = typeof(arg0) === 'bigint';
+            return ret;
         },
         __wbg___wbindgen_is_function_741ff2bb612836f5: function(arg0) {
             const ret = typeof(arg0) === 'function';
@@ -316,6 +494,20 @@ function __wbg_get_imports() {
         __wbg___wbindgen_is_undefined_be5b34249ff1fc15: function(arg0) {
             const ret = arg0 === undefined;
             return ret;
+        },
+        __wbg___wbindgen_jsval_eq_38d7bfbe4cc84039: function(arg0, arg1) {
+            const ret = arg0 === arg1;
+            return ret;
+        },
+        __wbg___wbindgen_jsval_loose_eq_b2f214e2e4b30e36: function(arg0, arg1) {
+            const ret = arg0 == arg1;
+            return ret;
+        },
+        __wbg___wbindgen_number_get_934b640d0889af78: function(arg0, arg1) {
+            const obj = arg1;
+            const ret = typeof(obj) === 'number' ? obj : undefined;
+            getDataViewMemory0().setFloat64((arg0 >>> 0) + 8 * 1, isLikeNone(ret) ? 0 : ret, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, !isLikeNone(ret), true);
         },
         __wbg___wbindgen_string_get_7ce8eee7fd327545: function(arg0, arg1) {
             const obj = arg1;
@@ -370,6 +562,10 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbg_cancel_b195250778e9d8e7: function(arg0) {
             const ret = arg0.cancel();
+            return ret;
+        },
+        __wbg_cardset_new: function(arg0) {
+            const ret = CardSet.__wrap(arg0);
             return ret;
         },
         __wbg_cardwallet_new: function(arg0) {
@@ -442,8 +638,16 @@ function __wbg_get_imports() {
             const ret = arg0.done;
             return isLikeNone(ret) ? 0xFFFFFF : ret ? 1 : 0;
         },
+        __wbg_get_unchecked_e6325ad374eff861: function(arg0, arg1) {
+            const ret = arg0[arg1 >>> 0];
+            return ret;
+        },
         __wbg_get_value_9454480da7066d61: function(arg0) {
             const ret = arg0.value;
+            return ret;
+        },
+        __wbg_get_with_ref_key_fc601247060b7204: function(arg0, arg1) {
+            const ret = arg0[arg1];
             return ret;
         },
         __wbg_has_2c4d5cf25ec8c1cf: function() { return handleError(function (arg0, arg1) {
@@ -454,11 +658,57 @@ function __wbg_get_imports() {
             const ret = arg0.headers;
             return ret;
         },
+        __wbg_instanceof_ArrayBuffer_12cdaa4161423e6b: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof ArrayBuffer;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
+        __wbg_instanceof_Object_97e16a01fd368661: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof Object;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
+        __wbg_instanceof_Uint8Array_d7aeb0dcb3108fea: function(arg0) {
+            let result;
+            try {
+                result = arg0 instanceof Uint8Array;
+            } catch (_) {
+                result = false;
+            }
+            const ret = result;
+            return ret;
+        },
+        __wbg_isArray_bcf1376d0d732d08: function(arg0) {
+            const ret = Array.isArray(arg0);
+            return ret;
+        },
+        __wbg_isSafeInteger_1a35ba4d31e71d38: function(arg0) {
+            const ret = Number.isSafeInteger(arg0);
+            return ret;
+        },
         __wbg_iterator_e4c5e8f68ada7b58: function() {
             const ret = Symbol.iterator;
             return ret;
         },
+        __wbg_keys_105f5c0857898f84: function(arg0) {
+            const ret = Object.keys(arg0);
+            return ret;
+        },
         __wbg_length_186163212ffe79c3: function(arg0) {
+            const ret = arg0.length;
+            return ret;
+        },
+        __wbg_length_b03a0fabb109b1e9: function(arg0) {
             const ret = arg0.length;
             return ret;
         },
@@ -684,17 +934,17 @@ function __wbg_get_imports() {
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 717, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 731, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_5a2380350bab5903___convert__closures_____invoke___wasm_bindgen_5a2380350bab5903___JsValue______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 899, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 913, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_5a2380350bab5903___convert__closures_____invoke___wasm_bindgen_5a2380350bab5903___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_5a2380350bab5903___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 684, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 698, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_5a2380350bab5903___convert__closures_____invoke_______true_);
             return ret;
         },
@@ -769,6 +1019,9 @@ const __wbindgen_enum_RequestMode = ["same-origin", "no-cors", "cors", "navigate
 
 
 const __wbindgen_enum_RequestRedirect = ["follow", "error", "manual"];
+const CardSetFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_cardset_free(ptr, 1));
 const CardWalletFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_cardwallet_free(ptr, 1));
@@ -791,6 +1044,64 @@ function addToExternrefTable0(obj) {
 const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(state => wasm.__wbindgen_destroy_closure(state.a, state.b));
+
+function debugString(val) {
+    switch (typeof val) {
+        // primitive types
+        case 'number':
+        case 'boolean':
+        case 'undefined':
+        return `${val}`;
+        case 'string':
+        return JSON.stringify(val);
+        case 'bigint':
+        return `${val}n`;
+        case 'symbol':
+        return val.description !== undefined
+            ? `Symbol(${val.description})`
+            : 'Symbol';
+        case 'function':
+        return typeof val.name === 'string' && val.name !== ''
+            ? `Function(${val.name})`
+            : 'Function';
+        case 'object': {
+            if (val === null) {
+                return 'null';
+            }
+            // objects
+            if (Array.isArray(val)) {
+                return '[' + Array.from(val, debugString).join(', ') + ']';
+            }
+            // errors
+            if (val instanceof Error) {
+                return `${val.name}: ${val.message}\n${val.stack}`;
+            }
+
+            const toStringOutput = toString.call(val);
+            // Test for built-in
+            const className = /\[object ([^\]]+)\]/.exec(toStringOutput)?.[1];
+
+            // Failed to match the standard '[object ClassName]'
+            if (className === undefined) {
+                return toStringOutput;
+            }
+            if (className === 'Object') {
+                // we're a user defined class or Object
+                // JSON.stringify avoids problems with cycles, and is generally much
+                // easier than looping through ownProperties of `val`.
+                try {
+                    return 'Object(' + JSON.stringify(val) + ')';
+                } catch (_) {
+                    return 'Object';
+                }
+            }
+            // TODO we could test for more things here, like `Set`s and `Map`s.
+            return className;
+        }
+        // Per MDN: 'This list of values is exhaustive.'
+        // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/typeof#description
+    }
+}
 
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
@@ -857,6 +1168,16 @@ function makeMutClosure(arg0, arg1, f) {
     };
     CLOSURE_DTORS.register(real, state, state);
     return real;
+}
+
+function passArrayJsValueToWasm0(array, malloc) {
+    const ptr = malloc(array.length * 4, 4) >>> 0;
+    for (let i = 0; i < array.length; i++) {
+        const add = addToExternrefTable0(array[i]);
+        getDataViewMemory0().setUint32(ptr + 4 * i, add, true);
+    }
+    WASM_VECTOR_LEN = array.length;
+    return ptr;
 }
 
 function passStringToWasm0(arg, malloc, realloc) {

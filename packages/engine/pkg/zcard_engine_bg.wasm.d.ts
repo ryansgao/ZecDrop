@@ -1,13 +1,21 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_cardset_free: (a: number, b: number) => void;
 export const __wbg_cardwallet_free: (a: number, b: number) => void;
 export const __wbg_intounderlyingbytesource_free: (a: number, b: number) => void;
 export const __wbg_intounderlyingsink_free: (a: number, b: number) => void;
 export const __wbg_intounderlyingsource_free: (a: number, b: number) => void;
 export const broadcast: (a: number, b: number, c: number, d: number) => any;
+export const cardset_buildPayment: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
+export const cardset_changeCard: (a: number) => [number, number, number];
+export const cardset_quotePayment: (a: number, b: any, c: number, d: number) => [number, number, number];
+export const cardset_summaries: (a: number, b: number) => [number, number, number];
+export const cardwallet_buildPayment: (a: number, b: any, c: number, d: number, e: number, f: number) => [number, number, number];
 export const cardwallet_buildSweep: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+export const cardwallet_changeCard: (a: number) => [number, number, number];
 export const cardwallet_passOnCard: (a: number, b: number) => [number, number, number];
+export const cardwallet_quotePayment: (a: number, b: any, c: number, d: number) => [number, number, number];
 export const cardwallet_summary: (a: number, b: number) => [number, number, number];
 export const checkAddress: (a: number, b: number, c: number, d: number) => [number, number];
 export const intounderlyingbytesource_autoAllocateChunkSize: (a: number) => number;
@@ -22,6 +30,7 @@ export const intounderlyingsource_cancel: (a: number) => void;
 export const intounderlyingsource_pull: (a: number, b: any) => any;
 export const prepareProver: (a: number, b: number, c: number) => [number, number];
 export const scanCard: (a: number, b: number, c: number, d: number, e: number) => any;
+export const scanCards: (a: number, b: number, c: number, d: number, e: number) => any;
 export const start: () => void;
 export const txStatus: (a: number, b: number, c: number, d: number) => any;
 export const wasm_bindgen_5a2380350bab5903___convert__closures_____invoke___js_sys_2355e4b8eb6ca764___Function_fn_wasm_bindgen_5a2380350bab5903___JsValue_____wasm_bindgen_5a2380350bab5903___sys__Undefined___js_sys_2355e4b8eb6ca764___Function_fn_wasm_bindgen_5a2380350bab5903___JsValue_____wasm_bindgen_5a2380350bab5903___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
@@ -36,4 +45,5 @@ export const __externref_table_alloc: () => number;
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_destroy_closure: (a: number, b: number) => void;
 export const __externref_table_dealloc: (a: number) => void;
+export const __externref_drop_slice: (a: number, b: number) => void;
 export const __wbindgen_start: () => void;
