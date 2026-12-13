@@ -849,9 +849,14 @@ test('wrong X account: the error names the @handle and offers Sign out beside it
   await expect(err).toHaveText("@mallory can't open this card. It was sent to another account, or the link was changed.", { timeout: 30_000 });
   await expect(page.locator('h1')).toHaveText('Wrong X account');
   await expect(page.locator('#wrong-v2')).toHaveText('Sign in with the account it was sent to, or ask the sender for the original link.');
-  await expect(page.locator('#wrong-signout')).toBeVisible();
+  // The one main button signs out and leaves the page ready for another account (design Z2 G5); Sign in with X with the
+  // same account is not offered beside it.
+  await expect(page.locator('#wrong-signout')).toHaveText('Sign out and use another account');
+  await expect(page.locator('#wrong-signout')).toHaveClass(/\bprimary\b/);
+  await expect(page.locator('#signin-btn')).toBeHidden();
   await page.locator('#wrong-signout').click();
   await expect(page.locator('#session')).toBeHidden();
+  expect(await page.evaluate(() => fetch('/api/attestor/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.json()))).toMatchObject({ signed_in: false });
   await expect(page.locator('#signin-btn')).toBeVisible();
   await expect(err).toBeHidden();
   await expect(page.locator('#wrong-signout')).toBeHidden();

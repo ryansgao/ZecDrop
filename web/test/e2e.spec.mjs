@@ -260,10 +260,14 @@ test('signing in as mock:9999 does not open a card sealed to 1234 (and the sende
   // Both envelopes were tried through the NEAR path: d is released for 9999's own identities, which open neither.
   expect(calls.filter((p) => p !== '/api/config')).toEqual(['/api/attestor/session', '/api/attestor/attest', '/api/near/claim', '/api/attestor/attest', '/api/near/claim']);
   await expect(claim.locator('#opened')).toBeHidden();
+  // Right after the sign-in that failed (no session named yet), the main button still signs out first (design Z2 G5).
+  await expect(claim.locator('#wrong-signout')).toHaveText('Sign out and use another account');
+  await expect(claim.locator('#signin')).toBeHidden();
+  await claim.locator('#wrong-signout').click();
+  await expect(claim.locator('#wrong-signout')).toBeHidden();
 
   // The sender's reclaim envelope opens for 5678, with the same secret.
-  await claim.locator('#mock-id').fill('5678');
-  await claim.locator('#mock-go').click();
+  await signIn(claim, '5678');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#opened-as')).toContainText('#5678, the sender');
   await expect(claim.locator('#race-note')).toContainText('If they claim it at the same moment, the first claim in a block gets the money.');
@@ -349,10 +353,11 @@ test('returning visitor signed in as another account: the card does not open, an
   // The key arrived; it just is not this card's key: the key step is done and the last step failed, not the key network.
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'done');
   await expect(claim.locator('#ostep-open')).toHaveAttribute('data-state', 'failed');
-  await expect(claim.locator('#signin-btn')).toBeVisible();
-  await expect(claim.locator('#signin-btn')).toBeEnabled();
+  await expect(claim.locator('#signin-btn')).toBeHidden(); // the main button signs out first (design Z2 G5)
   await expect(claim.locator('#opened')).toBeHidden();
-  // Signing in as the right account from here still works (the mock sign-in replaces the session).
+  // Signing out, then in as the right account, opens it.
+  await claim.locator('#wrong-signout').click();
+  await expect(claim.locator('#signin-btn')).toBeEnabled();
   await signIn(claim, '1234');
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   expect(problems).toEqual([]);
@@ -1341,8 +1346,8 @@ test('X sign-in return, then the key network fails: the retry is one tap on "Ope
   await expect(other.locator('#claim-error')).toContainText("X account #9999 can't open this card", { timeout: 30_000 });
   await expect(other.locator('#session')).toContainText('X account #9999');
   await expect(other.locator('#session-open')).toBeHidden();
-  await expect(other.locator('#signin-btn')).toBeVisible();
-  await expect(other.locator('#signin-btn')).toBeEnabled();
+  await expect(other.locator('#wrong-signout')).toHaveText('Sign out and use another account'); // design Z2 G5
+  await expect(other.locator('#signin-btn')).toBeHidden();
 });
 
 test('returning visitor: a key network failure after "Open the card as …" says to start again from it, and the same button retries', async ({ page, baseURL }) => {

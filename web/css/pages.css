@@ -406,9 +406,11 @@ main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #session { displ
 #card:has(#claim-error.as-sub:not([hidden])) #who { display: none; }
 #card:has(#claim-error.as-sub:not([hidden])) #card-ticket .ticket-split, #card:has(#claim-error.as-sub:not([hidden])) #signin-note,
 #card:has(#claim-error.as-sub:not([hidden])) #session { display: none; }
-#card:has(#wrong-signout:not([hidden])) #signin-btn, #card:has(#retry-key:not([hidden])) #signin-btn {
+#card:has(#retry-key:not([hidden])) #signin-btn {
   background: var(--surface); border-color: var(--line); color: var(--ink);
 }
+/* Wrong X account: signing in again would pick the same account; the one way on is to sign out first (design Z2 G5). */
+#card:has(#wrong-signout:not([hidden])) #signin { display: none; }
 #claim-error:not(.as-sub) { order: 5; }
 #card { display: flex; flex-direction: column; }
 #card:has(#session:not([hidden])) .who-signin, main.claim:has(#open-steps:not([hidden])) .who-signin { display: none; }

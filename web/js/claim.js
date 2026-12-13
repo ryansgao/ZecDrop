@@ -1356,7 +1356,11 @@ $('signout-btn').addEventListener('click', async () => {
   try {
     await postJSON('/api/attestor/session/end', {});
     signedOut();
-    if (!isOpened()) show('claim-error', false);
+    if (!isOpened()) {
+      show('claim-error', false);
+      show('wrong-signout', false);
+      show('wrong-v2', false);
+    }
   } catch {
     // The kept key is gone either way: its error line pointed at "Try again", which is no longer on screen.
     if (dropped) show('claim-error', false);
@@ -1482,13 +1486,17 @@ function openedAsText(name) {
     : `Opened as ${name}, the sender. Claiming it takes the money back.`;
 }
 
-/** The wrong-account line, with Sign out beside it when this browser's session is the account that tried. */
+/**
+ * The wrong-account line, and "Sign out and use another account" as the screen's one button (design Z2 G5): signing in
+ * again would pick the same X account, so the way on is to end this browser's sign-in first, whether or not the page has
+ * read that session yet (a sign-in that just failed set one).
+ */
 function showWrongAccount(xId) {
   showClaimError(cannotOpenText(nameFor(xId)));
   state.wrongXId = xId;
   $('claim-error').classList.add('as-sub'); // the screen's sub-line, under "Wrong X account"
   show('wrong-v2', state.link.version === 2);
-  show('wrong-signout', state.session?.x_id === xId);
+  show('wrong-signout', true);
   paintTitle();
 }
 
