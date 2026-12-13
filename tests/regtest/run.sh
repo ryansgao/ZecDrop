@@ -5,6 +5,7 @@
 #   KEEP=1 tests/regtest/run.sh     # leave the node and wallets up for poking
 #   AMOUNT=0.25 tests/regtest/run.sh
 #   BROWSER=0 tests/regtest/run.sh  # skip steps 7-8 (claiming and funding in headless Chromium)
+#   PAY_ONLY=1 tests/regtest/run.sh # steps 1-6, then only step 9 (partial spend), skipping 7-8
 #   NU8=1 tests/regtest/run.sh      # Zebra 8.0.0-rc.1 with NU8 at height 8 (zebrad-nu8.toml): every
 #                                   # card is funded and claimed under NU8 (branch 0x42E13092, ZIP 280)
 #
@@ -17,7 +18,9 @@
 # a second card is passed on into a new card, the new card is sent to the claimant's address, and the
 # old link is refused; every transaction is checked from the node and the reference wallet ->
 # step 8: the send page's funding request: a card is paid from its QR code (parsed by upstream zip321),
-# the page goes waiting -> seen in a block -> funded, and the claim page opens it with face value + reserve.
+# the page goes waiting -> seen in a block -> funded, and the claim page opens it with face value + reserve ->
+# step 9: partial spend (engine buildPayment): a card pays a new card and keeps the rest in a fresh change card,
+# from Node, from two cards in one transaction, and in headless Chromium; checked by the reference wallet.
 # Every check prints one JSON line; the run log goes to tests/regtest/out/.
 set -uo pipefail
 
@@ -167,6 +170,11 @@ if [ "${BROWSER:-1}" = 1 ]; then
     for _ in $(seq 60); do curl -fsS "$base/api/config" >/dev/null 2>&1 && { ok=1; break; }; sleep 0.5; done
     [ "$ok" = 1 ] || { say "FAIL web dev server did not start"; tail -20 "$here/out/web-dev-server.log"; return 1; }
     note "{\"envoy\": \"$ENVOY_IMAGE\", \"grpc_web\": \"$lwd\"}"
+    if [ "${PAY_ONLY:-0}" = 1 ]; then
+      say "== 9. partial spend only (PAY_ONLY=1: steps 7-8 skipped)"
+      pay_stage
+      return
+    fi
 
     local t c2 addr2 zats2 link2 res link3 txid ua
     t="$(h tip | python3 -c 'import json,sys; print(json.load(sys.stdin)["tip"])')"
@@ -225,6 +233,101 @@ print(json.dumps({"step": "Node: engine scans, proves and broadcasts a pass-it-o
     say "== 8. send page: pay a new card from its QR code (upstream zip321 parses it), watch waiting -> seen -> funded, open it"
     t="$(h tip | python3 -c 'import json,sys; print(json.load(sys.stdin)["tip"])')"
     node "$here/browser/fund.mjs" --base "$base" --height "$t" --amount "${AMOUNT5:-0.2}" | grep -v '^{"result"' | show || return 1
+
+    # 9. Partial spend (bot design 3.1, packages/engine buildPayment): part of a card to a new card sealed for the
+    # recipient (face + 10,000 reserve), the rest minus the fee to a fresh change card; from Node, from two cards in one
+    # transaction, and in the browser. Each payment is checked by the reference wallet (harness `paid`), then both new
+    # cards are opened again with the engine.
+    say "== 9. partial spend: card -> recipient card + change card (Node; two cards in one tx; headless Chromium)"
+    pay_stage || return 1
+  }
+
+  # Mints a regtest card of face value $1 at the tip and funds it (face + reserve); prints its link.
+  mint_funded() {
+    local t c
+    t="$(h tip | python3 -c 'import json,sys; print(json.load(sys.stdin)["tip"])')"
+    c="$("$here/dock.sh" /target/release/zcard new --network regtest --height "$t" --amount "$1")"
+    h fund --address "$(printf '%s' "$c" | python3 -c 'import json,sys; print(json.load(sys.stdin)["address"])')" \
+      --zats "$(printf '%s' "$c" | python3 -c 'import json,sys; c=json.load(sys.stdin); print(c["amountZats"] + c["feeReserveZats"])')" \
+      | show >&2 || return 1
+    printf '%s' "$c" | python3 -c 'import json,sys; print(json.load(sys.stdin)["link"])'
+  }
+
+  # Opens the recipient and change cards ($1, $2) with the engine from Node and checks their spendable value ($3, $4).
+  open_paid_cards() {
+    local r c
+    r="$(printf '%s' "$1" | node "$repo/packages/engine/bin/zcard-engine.mjs" scan --endpoint "http://$lwd")" || return 1
+    c="$(printf '%s' "$2" | node "$repo/packages/engine/bin/zcard-engine.mjs" scan --endpoint "http://$lwd")" || return 1
+    python3 -c '
+import json, sys
+s = lambda t: [json.loads(l)["summary"] for l in t.splitlines() if l.startswith("{\"summary\"")][0]
+r, c, want_r, want_c = s(sys.argv[1]), s(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+print(json.dumps({"step": "engine opens both new cards: recipient card and change card hold what the payment sent, all spendable",
+                  "ok": (r["spendableZats"], c["spendableZats"], r["pendingZats"], c["pendingZats"]) == (want_r, want_c, 0, 0),
+                  "detail": {"recipient": {k: r[k] for k in ("balanceZats", "spendableZats", "notes")},
+                             "change": {k: c[k] for k in ("balanceZats", "spendableZats", "notes")}, "expected": [want_r, want_c]}}))
+' "$r" "$c" "$3" "$4" | show
+  }
+
+  # Node `pay` from the card links on stdin, face value $1: prints the CLI output, checks it, mines 10 blocks.
+  node_pay() {
+    local out
+    out="$(node "$repo/packages/engine/bin/zcard-engine.mjs" pay --endpoint "http://$lwd" --face "$1")"
+    printf '%s\n' "$out" | python3 -c '
+import json, sys
+rows = [json.loads(l) for l in sys.stdin if l.strip()]
+get = lambda k: next((r[k] for r in rows if k in r), None)
+p, q, e, m = get("payment"), get("quote"), get("error"), next((r for r in rows if "provedMs" in r), {})
+order = [next(iter(r)) for r in rows]
+cards_first = "recipientCard" in order and "payment" in order and order.index("recipientCard") < order.index("provedMs")
+print(json.dumps({"step": "Node: engine scans, quotes, proves and broadcasts a payment (both new card links printed before proving)",
+                  "ok": bool(p) and not e and cards_first and q["ok"] and p["feeZats"] == q["feeZats"] and p["change"]["zats"] == q["changeZats"],
+                  "detail": {"error": e, "quote": q, "payment": p, **m}}))
+' | show >&2 || return 1
+    h mine --blocks 10 >/dev/null
+    printf '%s\n' "$out"
+  }
+
+  # Prints field $1 (dotted path, list indexes as numbers) of the last JSON line on stdin that has its first key.
+  field() {
+    python3 -c '
+import json, sys
+path = sys.argv[1].split(".")
+rows = [json.loads(l) for l in sys.stdin if l.startswith("{")]
+v = [r for r in rows if path[0] in r][-1]
+for k in path:
+    v = v[int(k)] if k.isdigit() else v[k]
+print(v)
+' "$1"
+  }
+
+  pay_stage() {
+    local e f g hh out rl cl txid res
+    say "   card E (0.4 ZEC) -> 0.15 ZEC card + change, from Node"
+    e="$(mint_funded 0.4)" || return 1
+    out="$(printf '%s' "$e" | node_pay 0.15)" || return 1
+    rl="$(printf '%s\n' "$out" | field recipientCard.link)"; cl="$(printf '%s\n' "$out" | field changeCard.link)"
+    txid="$(printf '%s\n' "$out" | field payment.txid)"
+    printf '%s\n%s\n%s\n' "$e" "$rl" "$cl" | h paid --txid "$txid" | show || return 1
+    open_paid_cards "$rl" "$cl" "$(printf '%s\n' "$out" | field payment.outputs.0.zats)" "$(printf '%s\n' "$out" | field payment.change.zats)" || return 1
+
+    say "   cards F (0.2 ZEC) + G (0.1 ZEC) -> 0.25 ZEC card + change, one transaction, from Node"
+    f="$(mint_funded 0.2)" || return 1
+    g="$(mint_funded 0.1)" || return 1
+    out="$(printf '%s\n%s\n' "$f" "$g" | node_pay 0.25)" || return 1
+    rl="$(printf '%s\n' "$out" | field recipientCard.link)"; cl="$(printf '%s\n' "$out" | field changeCard.link)"
+    txid="$(printf '%s\n' "$out" | field payment.txid)"
+    printf '%s\n%s\n%s\n%s\n' "$f" "$g" "$rl" "$cl" | h paid --txid "$txid" | show || return 1
+    open_paid_cards "$rl" "$cl" "$(printf '%s\n' "$out" | field payment.outputs.0.zats)" "$(printf '%s\n' "$out" | field payment.change.zats)" || return 1
+
+    say "   card H (0.3 ZEC) -> 0.1 ZEC card + change, in headless Chromium"
+    hh="$(mint_funded 0.3)" || return 1
+    res="$(printf '%s' "$hh" | node "$here/browser/pay.mjs" --base "$base" --face 0.1)"
+    printf '%s\n' "$res" | grep -v '^{"result"' | show || return 1
+    h mine --blocks 10 >/dev/null
+    rl="$(printf '%s\n' "$res" | field result.recipientLink)"; cl="$(printf '%s\n' "$res" | field result.changeLink)"
+    printf '%s\n%s\n%s\n' "$hh" "$rl" "$cl" | h paid --txid "$(printf '%s\n' "$res" | field result.txid)" | show || return 1
+    open_paid_cards "$rl" "$cl" "$(printf '%s\n' "$res" | field result.outputZats)" "$(printf '%s\n' "$res" | field result.changeZats)"
   }
   SINK_T=tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd  # regtest P2PKH address no wallet here holds (harness SINK)
   browser_stage || fails=$((fails + 1))

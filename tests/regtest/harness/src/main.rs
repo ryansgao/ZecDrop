@@ -942,6 +942,85 @@ async fn passed_on(txid: &str, links: &str) -> Result<()> {
     Ok(())
 }
 
+/// Checks a partial spend ("payment") built and broadcast by packages/engine (Node or browser): stdin holds the
+/// paying cards' links (one or more), then the recipient card's link, then the change card's link, one per line.
+/// The paying cards are empty; the recipient card holds exactly its face value + the 10,000 reserve; the change card
+/// holds everything else minus the fee; the fee is upstream's ZIP 317 fee for the transaction's action count.
+async fn paid(txid: &str, links: &str) -> Result<()> {
+    let lines: Vec<String> = links.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    if lines.len() < 3 {
+        bail!("expected at least three links on stdin: paying card(s), recipient card, change card");
+    }
+    let (payers, rest) = lines.split_at(lines.len() - 2);
+    let (recipient_link, change_link) = (&rest[0], &rest[1]);
+    let mut client = client().await?;
+
+    // Shape: mined, v6, Ironwood only, the node's branch; fee = marginal fee at its height x actions (ZIP 317, 2 grace).
+    let shape = tx_shape(txid)?;
+    let fee = shape["ironwood_value_balance_zat"].as_i64().unwrap_or(i64::MIN);
+    let actions = shape["ironwood_actions"].as_u64().unwrap_or(0);
+    let h = BlockHeight::from_u32(shape["height"].as_u64().unwrap_or(0) as u32);
+    let marginal = zcash_primitives::transaction::fees::zip317::FeeRule::standard().marginal_fee(&params(), h).into_u64();
+    let want_fee = marginal * actions.max(2);
+    check(
+        &format!("payment tx from {} card(s) is mined, v6, Ironwood only (no transparent, Sapling or Orchard), node's branch, fee = ZIP 317 marginal fee x actions", payers.len()),
+        shape["height"].as_u64().is_some()
+            && shape["version"].as_u64() == Some(6)
+            && shape["transparent_in"].as_u64() == Some(0)
+            && shape["transparent_out"].as_u64() == Some(0)
+            && shape["orchard_actions"].as_u64() == Some(0)
+            && shape["sapling_spends"].as_u64() == Some(0)
+            && shape["sapling_outputs"].as_u64() == Some(0)
+            && actions >= 2
+            && fee == want_fee as i64
+            && branch_ok(&shape),
+        json!({"shape": shape, "marginal_fee": marginal, "expected_fee": want_fee}),
+    )?;
+
+    let mut paid_in = 0u64;
+    let mut payer_ovk_recovered = 0usize;
+    for (i, link) in payers.iter().enumerate() {
+        let (card, db, usk) = restore_card(&mut client, link, &format!("payer-{i}")).await?;
+        let b = balance(&db)?;
+        check(
+            &format!("paying card {} is empty after the payment", i + 1),
+            b.ironwood_total == 0 && b.ironwood_uneconomic == 0 && b.orchard_total == 0 && b.sapling_total == 0,
+            json!({"balance": bal_json(b), "link_amount_zat": card.amount().map(|a| a.into_u64())}),
+        )?;
+        paid_in += card.amount().context("paying card link has no amount")?.into_u64() + FEE_RESERVE;
+        payer_ovk_recovered += decrypt_view(txid, &usk.to_unified_full_viewing_key())?.0;
+    }
+
+    let (recipient, r_db, r_usk) = restore_card(&mut client, recipient_link, "recipient-card").await?;
+    let rb = balance(&r_db)?;
+    let face = recipient.amount().context("recipient card link has no amount")?.into_u64();
+    let (_, r_in, r_in_value) = decrypt_view(txid, &r_usk.to_unified_full_viewing_key())?;
+    check(
+        "recipient card holds exactly its face value + 10,000 reserve, in Ironwood, as one note of this tx, spendable",
+        rb.ironwood_total == face + FEE_RESERVE && rb.ironwood_spendable == rb.ironwood_total && rb.orchard_total == 0
+            && rb.sapling_total == 0 && r_in == 1 && r_in_value == face + FEE_RESERVE,
+        json!({"balance": bal_json(rb), "face_zat": face, "incoming_notes": r_in, "incoming_zat": r_in_value}),
+    )?;
+
+    let (change, c_db, c_usk) = restore_card(&mut client, change_link, "change-card").await?;
+    let cb = balance(&c_db)?;
+    let want_change = paid_in - (face + FEE_RESERVE) - fee as u64;
+    let (_, c_in, c_in_value) = decrypt_view(txid, &c_usk.to_unified_full_viewing_key())?;
+    check(
+        "change card holds the paying cards' value - the recipient's output - the fee, as one note of this tx, spendable; its link has no amount",
+        cb.ironwood_total == want_change && cb.ironwood_spendable == cb.ironwood_total && cb.orchard_total == 0
+            && cb.sapling_total == 0 && c_in == 1 && c_in_value == want_change && change.amount().is_none(),
+        json!({"balance": bal_json(cb), "paid_in_zat": paid_in, "expected_change_zat": want_change,
+               "incoming_notes": c_in, "incoming_zat": c_in_value}),
+    )?;
+    check(
+        "the paying cards' keys recover no output of the payment (OVK discarded)",
+        payer_ovk_recovered == 0,
+        json!({"outgoing_recovered": payer_ovk_recovered}),
+    )?;
+    Ok(())
+}
+
 fn arg(args: &[String], name: &str) -> Result<String> {
     args.windows(2)
         .find(|w| w[0] == name)
@@ -985,6 +1064,16 @@ async fn main() {
             }
             Err(e) => Err(e),
         },
+        Some("paid") => match arg(&args, "--txid") {
+            Ok(txid) => {
+                let mut links = String::new();
+                match std::io::stdin().read_to_string(&mut links) {
+                    Ok(_) => paid(&txid, &links).await,
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Err(e) => Err(e),
+        },
         Some("swept") => match arg(&args, "--txid") {
             Ok(txid) => {
                 let mut link = String::new();
@@ -1004,7 +1093,7 @@ async fn main() {
         },
         Some("tip") => tip().map(|t| println!("{}", json!({"tip": t}))),
         _ => Err(anyhow!(
-            "usage: zcard-regtest prepare | fund (--address <UA> --zats <n> | --uri <zip321>) [--then-mine <n>] | claim < link | passed-on --txid <id> < links | swept --txid <id> < link | address --wallet <name> | mine --blocks <n> | tip"
+            "usage: zcard-regtest prepare | fund (--address <UA> --zats <n> | --uri <zip321>) [--then-mine <n>] | claim < link | passed-on --txid <id> < links | paid --txid <id> < links | swept --txid <id> < link | address --wallet <name> | mine --blocks <n> | tip"
         )),
     };
     if let Err(e) = result {
