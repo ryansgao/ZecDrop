@@ -367,6 +367,28 @@ test('returning visitor signed in as another account: the card does not open, an
   expect(problems).toEqual([]);
 });
 
+test('wrong X account: when signing out fails, the amber button itself says so and stays to try again (checker defect 2)', async ({ page, baseURL }) => {
+  const card = await makeCard(page);
+  const claim = await page.context().newPage();
+  const problems = guard(claim, baseURL);
+  await claim.goto(card.sealed);
+  await signIn(claim, '9999');
+  await expect(claim.locator('h1')).toHaveText('Wrong X account', { timeout: 30_000 });
+  let fail = true;
+  await claim.route('**/api/attestor/session/end', (route) => (fail ? route.fulfill({ status: 503, json: { error: 'unavailable' } }) : route.continue()));
+  await claim.locator('#wrong-signout').click();
+  // The page's own "Not you? Sign out" is hidden on this screen: the failure shows on the button that was tapped.
+  await expect(claim.locator('#wrong-signout')).toHaveText('Could not sign out just now. Try again');
+  await expect(claim.locator('#wrong-signout')).toBeVisible();
+  await expect(claim.locator('h1')).toHaveText('Wrong X account');
+  await expect(claim.locator('#wrong-signout')).toHaveText('Sign out and use another account', { timeout: 5_000 });
+  fail = false;
+  await claim.locator('#wrong-signout').click();
+  await expect(claim.locator('#wrong-signout')).toBeHidden();
+  await expect(claim.locator('#signin-btn')).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
 test('returning visitor whose session ended elsewhere: the tap says so, clears the steps and offers the X sign-in', async ({ page, baseURL }) => {
   const card = await makeCard(page);
   const claim = await page.context().newPage();

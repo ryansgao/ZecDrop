@@ -1351,10 +1351,12 @@ async function openAttested(xId, expiry, atts, app, kn, fromSession = false, fro
 
 $('session-open').addEventListener('click', () => sessionClaim().catch(showClaimError));
 
-$('wrong-signout').addEventListener('click', () => $('signout-btn').click());
-
-$('signout-btn').addEventListener('click', async () => {
-  $('signout-btn').disabled = true;
+/**
+ * End this browser's sign-in. `btn` is the button tapped ("Not you? Sign out", or the wrong-account screen's "Sign out
+ * and use another account", where the first is hidden): a failure is said on it, so it is seen where the tap was.
+ */
+async function signOut(btn) {
+  btn.disabled = true;
   // A key kept for "Try again" was asked for with this account's sign-in: signing out ends it too, even if the
   // session end below fails (the next person at this tab must not open the card with it).
   const dropped = dropRetry();
@@ -1372,11 +1374,14 @@ $('signout-btn').addEventListener('click', async () => {
   } catch {
     // The kept key is gone either way: its error line pointed at "Try again", which is no longer on screen.
     if (dropped) show('claim-error', false);
-    flash($('signout-btn'), 'Could not sign out just now. Try again');
+    flash(btn, 'Could not sign out just now. Try again');
   } finally {
-    $('signout-btn').disabled = false;
+    btn.disabled = false;
   }
-});
+}
+
+$('signout-btn').addEventListener('click', () => signOut($('signout-btn')));
+$('wrong-signout').addEventListener('click', () => signOut($('wrong-signout')));
 
 // ---- real sign-in: X OAuth 2.0 through the attestor ----
 
