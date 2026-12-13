@@ -1,8 +1,15 @@
 // Summoned @zecdrop bot (FORMAT-v1 section 6). Holds no money and no card secrets; never acts on free text.
-// One mention -> at most one reply, to the sender's post, with a send link and exclude_reply_user_ids=[recipient].
-import { parseCommand } from './grammar.js';
+// One mention -> at most one reply, to the sender's post, with exclude_reply_user_ids=[recipient]:
+//   - with a request key (design 1.3) and the recipient's numeric id: "Tap to confirm. Only you can approve it." and
+//     https://<host>/r/<post id>#<signed request> (FORMAT-v1 section 6.1). USD amounts pass through unconverted.
+//   - otherwise (no key configured, or no recipient id): today's prefilled https://<host>/s#… link, ZEC only (step 1,
+//     the fallback).
+// A command the grammar refuses gets at most one fixed help reply per sender per UTC day; a sender who says "stop" is
+// never answered again.
+import { isStopCommand, parseCommand } from './grammar.js';
 import { SpendGuard } from './limits.js';
-import { assertHost, buildReplyText } from './reply.js';
+import { assertHost, buildHelpText, buildReplyText, buildRequestReplyText } from './reply.js';
+import { REQUEST_TTL_SEC, buildRequestLink, signRequest } from './request.js';
 
 export const DEFAULT_POLL_MS = 15_000;
 const MAX_BACKOFF_MS = 15 * 60 * 1000;
@@ -10,7 +17,13 @@ const MAX_BACKOFF_MS = 15 * 60 * 1000;
 export const DEFAULT_BOUNDS = Object.freeze({
   minZats: 100_000n, // 0.001 ZEC: must clear the card's 10,000-zat fee reserve with room to spare
   maxZats: 100_000_000n, // 1 ZEC per card while on testnet / under per-card caps
+  minUsdCents: 100n, // $1 (design 1.2: a $0.10 card is worth less than its own 10,000-zat reserve)
+  maxUsdCents: 50_000n, // $500: under 1 ZEC at ZEC ≈ $725 (design 3.4); the confirm page holds the card caps
 });
+
+// Grammar refusals that earn the one help reply a day. not_summoned / no_text are not commands at all: silent.
+const HELP_REASONS = new Set(['ambiguous_multiple_commands', 'no_amount', 'bad_amount', 'usd_not_supported', 'two_amounts',
+  'two_recipients', 'bad_handle', 'ambiguous_trailing', 'amount_out_of_bounds']);
 
 /**
  * @param {object} o
@@ -18,6 +31,9 @@ export const DEFAULT_BOUNDS = Object.freeze({
  * @param {string} o.botUserId    numeric X id of the bot account
  * @param {string} o.botHandle    handle without "@", e.g. "zecdrop"
  * @param {string} o.host         send page host, e.g. "zecdrop.ships.sh"
+ * @param {import('node:crypto').KeyObject} [o.requestKey]  Ed25519 key for signed requests; null = /s links only
+ * @param {'t'|'r'} [o.network]   network the signed requests are for (testnet only)
+ * @param {object} [o.status]      request status client (src/status.js); null = open requests count until expiry
  */
 export function createBot({
   client,
@@ -28,11 +44,52 @@ export function createBot({
   guard = new SpendGuard({}, { saved: state?.guard }),
   minZats = DEFAULT_BOUNDS.minZats,
   maxZats = DEFAULT_BOUNDS.maxZats,
+  minUsdCents = DEFAULT_BOUNDS.minUsdCents,
+  maxUsdCents = DEFAULT_BOUNDS.maxUsdCents,
+  requestKey = null,
+  network = 't',
+  status = null,
   replySettings = 'mentionedUsers',
   skipBacklog = true,
+  now = () => guard.now(),
   log = () => {},
 }) {
   assertHost(host);
+  if (!['t', 'r'].includes(network)) throw new Error('signed requests are testnet (t) or regtest (r) only');
+  const signed = requestKey !== null;
+
+  /** Open requests: ask the site about each one only when the sender is at a limit; sent or expired ones stop counting. */
+  async function roomForRequest(senderId) {
+    let v = guard.checkOpenRequests(senderId);
+    if (v.ok || !status) return v;
+    for (const r of guard.openRequests(senderId)) {
+      const st = await status.get(r.p, r.e);
+      if (st === 'sent' || st === 'expired') guard.markRequestDone(senderId, r.p);
+    }
+    v = guard.checkOpenRequests(senderId);
+    return v;
+  }
+
+  /** Everyone the help reply should not notify: the post's other mentions and the replied-to author. */
+  function othersIn(post) {
+    const ids = new Set([...Object.values(post.mention_ids ?? {}), post.in_reply_to_user_id].filter(Boolean));
+    ids.delete(post.author_id);
+    ids.delete(botUserId);
+    return [...ids];
+  }
+
+  async function helpReply(post, reason, ignore) {
+    if (!HELP_REASONS.has(reason)) return ignore(reason);
+    const v = guard.checkHelp(post.author_id);
+    if (!v.ok) return ignore(reason);
+    const text = buildHelpText({ botHandle, usd: signed });
+    state.markReplied(post.id);
+    guard.commitHelp(post.author_id);
+    state.save(guard);
+    const res = await client.createReply({ inReplyToPostId: post.id, text, excludeReplyUserIds: othersIn(post), replySettings });
+    log({ event: 'help_replied', post_id: post.id, reply_id: res.id, reason, from: post.author_id });
+    return { action: 'help', replyId: res.id, reason, text };
+  }
 
   async function handleMention(post) {
     const ignore = (reason) => {
@@ -42,12 +99,25 @@ export function createBot({
     if (state.hasReplied(post.id)) return ignore('already_replied');
     if (!post.author_id) return ignore('no_author');
     if (post.author_id === botUserId) return ignore('own_post');
+    if (state.isStopped(post.author_id)) return ignore('sender_stopped');
+    if (isStopCommand(post.text, { displayRange: post.display_text_range })) {
+      // No reply, now or ever (X developer rules). Marked answered so it is never read as a command later.
+      state.stop(post.author_id);
+      state.markReplied(post.id);
+      state.save(guard);
+      log({ event: 'stopped', post_id: post.id, from: post.author_id });
+      return { action: 'stopped' };
+    }
 
-    const cmd = parseCommand(post.text, { botHandle, displayRange: post.display_text_range, minZats, maxZats });
-    if (!cmd.ok) return ignore(cmd.reason);
+    const cmd = parseCommand(post.text, { botHandle, displayRange: post.display_text_range, minZats, maxZats, usd: signed, minUsdCents, maxUsdCents });
+    if (!cmd.ok) return helpReply(post, cmd.reason, ignore);
     // Limits first, so a sender who would get no reply anyway costs no $0.010 lookup.
-    const verdict = guard.checkReply(post.author_id, cmd.zats);
+    const verdict = guard.checkReply(post.author_id, cmd);
     if (!verdict.ok) return ignore(verdict.reason);
+    if (signed) {
+      const room = await roomForRequest(post.author_id);
+      if (!room.ok) return ignore(room.reason);
+    }
     // The sender's own handle (from the mention page's user objects): self-send is caught even when no id can be had.
     if (cmd.handle && post.author_username && cmd.handle.toLowerCase() === post.author_username.toLowerCase()) return ignore('self_send');
 
@@ -80,10 +150,26 @@ export function createBot({
     if (recipientId === post.author_id) return ignore('self_send');
     if (recipientId === botUserId) return ignore('recipient_is_bot');
 
-    const text = buildReplyText({ host, to: recipientId, handle: recipientHandle, zats: cmd.zats, from: post.author_id });
+    let text;
+    let kind;
+    let expiry = null;
+    if (signed && recipientId) {
+      // The handle only labels the page: the explicit one, else the replied-to author's from the mention page.
+      const h = cmd.handle ?? post.in_reply_to_username ?? null;
+      expiry = Math.floor(now() / 1000) + REQUEST_TTL_SEC;
+      const fragment = signRequest(requestKey, { n: network, p: post.id, from: post.author_id, to: recipientId, h, a: cmd.amount, u: cmd.unit, e: expiry });
+      text = buildRequestReplyText(buildRequestLink({ host, fragment, postId: post.id }));
+      kind = 'request';
+    } else {
+      // The /s fallback carries ZEC only.
+      if (cmd.unit !== 'zec') return ignore('usd_needs_recipient_id');
+      text = buildReplyText({ host, to: recipientId, handle: recipientHandle, zats: cmd.zats, from: post.author_id });
+      kind = 'send_link';
+    }
     // At most once: mark and count before the network call, so a crash or error never double-replies.
     state.markReplied(post.id);
-    guard.commitReply(post.author_id, cmd.zats);
+    guard.commitReply(post.author_id, cmd);
+    if (kind === 'request') guard.commitRequest(post.author_id, post.id, expiry);
     state.save(guard);
     const res = await client.createReply({
       inReplyToPostId: post.id,
@@ -91,8 +177,8 @@ export function createBot({
       excludeReplyUserIds: recipientId ? [recipientId] : [],
       replySettings,
     });
-    log({ event: 'replied', post_id: post.id, reply_id: res.id, to: recipientId, id_source: idSource, from: post.author_id, amount: cmd.amount });
-    return { action: 'replied', replyId: res.id, recipientId, idSource, amount: cmd.amount, text };
+    log({ event: 'replied', kind, post_id: post.id, reply_id: res.id, to: recipientId, id_source: idSource, from: post.author_id, amount: cmd.amount, unit: cmd.unit });
+    return { action: 'replied', kind, replyId: res.id, recipientId, idSource, amount: cmd.amount, unit: cmd.unit, text };
   }
 
   async function pollOnce() {

@@ -5,9 +5,10 @@
 //        newest and the older ones in between are never read or billed.
 //   lookupUserByUsername(u)   -> { id, username } | null          (null = X says no such user)
 //   createReply({ inReplyToPostId, text, excludeReplyUserIds, replySettings }) -> { id }
-//   Post = { id, text, author_id, author_username|null, in_reply_to_user_id|null, display_text_range|null,
-//            replied_to_post_id|null, mention_ids: { [lowercased username]: numeric id } }
-//          mention_ids from X's entities.mentions (when X gives ids); author_username from includes.users.
+//   Post = { id, text, author_id, author_username|null, in_reply_to_user_id|null, in_reply_to_username|null,
+//            display_text_range|null, replied_to_post_id|null, mention_ids: { [lowercased username]: numeric id } }
+//          mention_ids from X's entities.mentions (when X gives ids); author_username and in_reply_to_username from
+//          includes.users (the expansions already asked for; the handle only labels the confirm page).
 //
 // Real endpoints (docs.x.com, checked 2026-12-13):
 //   GET  /2/users/{id}/mentions   since_id, max_results 5..100, pagination_token, expansions, post.fields;
@@ -55,6 +56,7 @@ function normalisePost(p, usernames = new Map()) {
     author_id: authorId,
     author_username: usernames.get(authorId) ?? null,
     in_reply_to_user_id: ID_RE.test(p.in_reply_to_user_id ?? '') ? p.in_reply_to_user_id : null,
+    in_reply_to_username: usernames.get(p.in_reply_to_user_id) ?? null,
     display_text_range: Array.isArray(p.display_text_range) ? p.display_text_range : null,
     replied_to_post_id: refs.find((r) => r.type === 'replied_to')?.id ?? null,
     mention_ids: mentionIds(p),
@@ -73,12 +75,14 @@ export class XApiError extends Error {
 export class MockXClient {
   constructor({ users = [], mentions = [] } = {}) {
     this.users = new Map(users.map((u) => [u.username.toLowerCase(), u]));
-    this.mentions = mentions.map((p) => normalisePost(p)).filter(Boolean);
+    // Like X's includes.users for the expansions: the known users' handles by id.
+    this.usernames = usernamesById(users);
+    this.mentions = mentions.map((p) => normalisePost(p, this.usernames)).filter(Boolean);
     this.posted = [];
     this.calls = [];
   }
   addMention(p) {
-    this.mentions.push(normalisePost(p));
+    this.mentions.push(normalisePost(p, this.usernames));
   }
   async getMentions({ sinceId, maxPosts = Infinity } = {}) {
     this.calls.push({ op: 'getMentions', sinceId, maxPosts });

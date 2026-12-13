@@ -1,4 +1,7 @@
 // The bot's only output. Built from validated values and config: never from post text.
+//   Tap to confirm. Only you can approve it. https://<host>/r/<post id>#<signed request>   (one-tap, FORMAT-v1 6.1;
+//     when the bot has a request key and knows the recipient's numeric id)
+//   I didn't understand that. Try: @<bot> send @<name> $5                                    (help, at most 1 a sender a day)
 //   https://<host>/s#to=<recipient id>&a=<amount>&from=<sender id>     (FORMAT-v1 section 6)
 //   https://<host>/s#h=<handle>&a=<amount>&from=<sender id>            only when no recipient id is known (FORMAT-v1
 //     section 6, rev 8: the send page looks the handle up and seals to the id it gets back, behind the same tick)
@@ -30,6 +33,24 @@ export function buildSendLink({ host, to = null, handle = null, zats, from }) {
     who = `h=${handle}`;
   }
   return `https://${host}/s#${who}&a=${formatZec(zats)}&from=${from}`;
+}
+
+export const REQUEST_REPLY_TEXT = 'Tap to confirm. Only you can approve it.';
+
+/** The one-tap reply: fixed words and the signed link. Names no one and no amount in its text (design 1.1 step 3). */
+export function buildRequestReplyText(link) {
+  if (!/^https:\/\/[^\s#]+\/r\/[1-9][0-9]{0,19}#[A-Za-z0-9_=&.-]+$/.test(link)) throw new Error('bad request link');
+  return `${REQUEST_REPLY_TEXT} ${link}`;
+}
+
+/**
+ * The help reply (design 1.2): a fixed template, no link, nothing from the post. "@<name>" is not a valid handle, so the
+ * text mentions no real account (X restricts programmatic @mentions, 2026-02-23); "@name" would mention whoever owns it.
+ * Without a request key the bot reads ZEC only, so the example is a ZEC amount then.
+ */
+export function buildHelpText({ botHandle, usd }) {
+  if (!HANDLE_RE.test(botHandle)) throw new Error('bad bot handle');
+  return `I didn't understand that. Try: @${botHandle} send @<name> ${usd ? '$5' : '0.01'}`;
 }
 
 export function buildReplyText({ host, to = null, handle = null, zats, from }) {

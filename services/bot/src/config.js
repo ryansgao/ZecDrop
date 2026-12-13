@@ -4,6 +4,7 @@ import { DEFAULT_POLL_MS } from './bot.js';
 import { readTokenFile } from './auth.js';
 import { DEFAULT_LIMITS, OWNED_MENTION_READ_MICRO_USD } from './limits.js';
 import { DEFAULT_HOST, assertHost } from './reply.js';
+import { loadRequestKey } from './request.js';
 
 const ID_RE = /^[1-9][0-9]{0,19}$/;
 const MODES = new Set(['mock', 'dry', 'real']);
@@ -49,6 +50,24 @@ export function loadConfig(env) {
   if (!/^[A-Za-z0-9_]{1,15}$/.test(cfg.botHandle)) throw new Error('BOT_HANDLE must be an X handle without @');
   if (!['following', 'mentionedUsers', 'subscribers', 'verified', null].includes(cfg.replySettings)) throw new Error('bad BOT_REPLY_SETTINGS');
   if (!['post.fields', 'tweet.fields'].includes(cfg.fieldsParam)) throw new Error('X_FIELDS_PARAM must be post.fields or tweet.fields');
+  // Signed one-tap requests (FORMAT-v1 6.1): on when BOT_REQUEST_KEY_PATH names the bot's Ed25519 key file (made by
+  // bin/request-keygen.mjs); unset or empty = today's /s links. A path that is set but unreadable refuses the start, so
+  // a typo never silently drops the bot back to /s links.
+  cfg.network = env.BOT_NETWORK || 't';
+  if (!['t', 'r'].includes(cfg.network)) throw new Error('BOT_NETWORK must be t (testnet) or r (regtest): mainnet waits on the near/mpc answer');
+  cfg.requestKey = env.BOT_REQUEST_KEY_PATH ? loadRequestKey(env.BOT_REQUEST_KEY_PATH) : null;
+  // Where the bot asks whether a sender's requests were sent (only when a sender is at the open-request limit).
+  // Default: the site's own API; "off" = never ask (open requests then count until they expire). Mock mode: off.
+  const statusUrl = env.BOT_REQUEST_STATUS_URL ?? (mode === 'mock' ? 'off' : `https://${host}/api/attestor/requests`);
+  if (statusUrl !== 'off' && statusUrl !== '') {
+    try {
+      const u = new URL(statusUrl);
+      if (u.protocol !== 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)) throw new Error();
+    } catch {
+      throw new Error('BOT_REQUEST_STATUS_URL must be an https URL (or "off")');
+    }
+    cfg.statusUrl = statusUrl;
+  } else cfg.statusUrl = null;
   if (mode === 'mock') return cfg;
 
   // dry and real both read X with the bot account's own token: both need every key.
