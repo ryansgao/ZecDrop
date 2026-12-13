@@ -101,8 +101,8 @@ async function openCard(context, origin, sealed, problems) {
   let amountText = null;
   let zats = null;
   if (opened) {
-    await page.waitForFunction(() => document.getElementById('amount-note')?.dataset.zats !== undefined ||
-      /could not read/.test(document.getElementById('amount-note')?.textContent || ''), null, { timeout: 300_000 });
+    await page.waitForFunction(() => document.getElementById('opened-amount')?.dataset.zats !== undefined ||
+      /could not read/i.test(document.getElementById('opened-amount')?.textContent || ''), null, { timeout: 300_000 });
     legs.openedToAmountMs = Date.now() - tOpenedOrRefused;
     legs.engineWasmAfterOpenedMs = tEngine === null ? null : tEngine - tOpenedOrRefused; // < 0: loaded during the key release
     // The scan runs from the card's birthday to the tip, so a reused card (the smoke card) scans more blocks every day:
@@ -117,8 +117,8 @@ async function openCard(context, origin, sealed, problems) {
     const birthday = Number(new URLSearchParams(frag).get('h'));
     legs.blocksScanned = tip && birthday ? tip - birthday + 1 : null;
     legs.signInReturnToAmountMs = Date.now() - tNav;
-    amountText = (await page.locator('#amount-note').textContent()).trim();
-    zats = await page.locator('#amount-note').getAttribute('data-zats');
+    amountText = (await page.locator('#opened-amount').textContent()).trim();
+    zats = await page.locator('#opened-amount').getAttribute('data-zats');
   }
   await page.close();
   return { opened, error, amountText, zats: zats === null ? null : BigInt(zats), legs };
