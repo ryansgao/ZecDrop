@@ -57,6 +57,19 @@ const scan = (o = {}) => ({
   minConfirmations: 10, blocksToWait: 0, feeZats: 0, sweepZats: 0, passOnFaceZats: null, ...o,
 });
 
+/**
+ * The send page shows one step at a time once a card is made (main[data-step]: 1 the form, 2 pay, 3 share). Moves to
+ * step `n` with the page's own buttons, as a person does.
+ */
+async function toStep(page, n) {
+  const at = await page.locator('main').getAttribute('data-step');
+  if (at === String(n)) return undefined;
+  if (n === 1 && at === '3') return toStep(page, 2).then(() => toStep(page, 1)); // Back goes one step at a time
+  const btn = n === 3 ? '#to-step-3' : n === 1 ? '#to-step-1' : at === '3' ? '#to-step-2' : '#to-step-2b';
+  await page.locator(btn).click();
+  await expect(page.locator('main')).toHaveAttribute('data-step', String(n));
+}
+
 /** Makes a Send-by-message card of `amount` on `network`; returns its link and card address. */
 async function makeBearer(page, { amount = '0.05', network = null } = {}) {
   await page.goto('/s');
@@ -112,17 +125,19 @@ test('payment request: the QR code scans to zcash:<card address>?amount=<face va
   expect(await scanQr(page)).toBe(want);
   await expect(page.locator('#fund-request-amount')).toHaveText('0.0501');
   await expect(page.locator('#fund-uri')).toHaveAttribute('href', want);
-  await expect(page.locator('#fund-uri')).toHaveText(want);
+  await expect(page.locator('#fund-uri')).toHaveText('Open in a wallet app'); // the request itself is not shown as text
   await page.locator('#copy-amount').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('0.0501');
   await page.locator('#copy-request').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(want);
-  await expect(page.locator('#bearer-result')).toContainText('if yours does not, scan the code or copy instead'); // no store Zodl named on testnet (H1 review 4)
+  // No store Zodl named as the way to pay a testnet card (H1 review 4).
+  await expect(page.locator('#fund-after')).not.toContainText('Zodl');
+  await expect(page.locator('#bearer-result .fund-ask')).not.toContainText('Zodl');
   expect(qrLoads).toEqual([`${baseURL}/lib/qr.js`]);
 
   // The e2e dev server has no light-wallet server: the page says it will not report funding, and never scans.
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'off');
-  await expect(page.locator('#fund-status')).toHaveText(/^This page cannot watch this network, so it will not say when the card is funded\./);
+  await expect(page.locator('#fund-status')).toHaveText("This page can't watch this network. The claim page shows the amount once it opens.");
   expect(problems).toEqual([]);
 });
 
@@ -138,7 +153,7 @@ test('funding watch: waiting, then seen in a block (1 of 10), then enough confir
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', /waiting|seen|funded/);
   await expect(status).toHaveAttribute('data-state', 'funded');
-  await expect(status).toHaveText('Funded: 0.0501 ZEC on the card, with the 10 confirmations a claim needs. The recipient can claim it now.');
+  await expect(status).toHaveText('0.0501 testnet ZEC is on the card. It can be claimed now.');
   await expect(page.locator('#fund-request')).toBeHidden(); // nobody pays it twice
   const calls = await page.evaluate(() => window.__engineCalls);
   // Every scan read this card (its own link, never sent anywhere else) with the claim's 10 confirmations.
@@ -155,12 +170,12 @@ test('funding watch states shown one by one: waiting text, then seen in a block 
   await makeBearer(page);
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', 'waiting');
-  await expect(status).toHaveText(/^Waiting for the payment\. Usually a few minutes; on the test network it can take 10 minutes or more\. This page updates by itself\. If you already paid, do not pay again\./); // H1 fix 9
+  await expect(status).toHaveText(/^On the test network this can take 10 minutes or more\. Don't pay twice\./); // H1 fix 9
   await expect(page.locator('#fund-request')).toBeVisible();
   // Back from the wallet app: the page checks at once.
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(status).toHaveAttribute('data-state', 'seen');
-  await expect(status).toHaveText('Seen in a block: 0.0501 ZEC on the card, 1 of 10 confirmations: it can be claimed in about 9 blocks (4 min). This page keeps checking.');
+  await expect(status).toHaveText('0.0501 testnet ZEC arrived. Ready to claim in about 9 blocks (4 min).');
   await expect(page.locator('#fund-request')).toBeHidden();
 });
 
@@ -174,10 +189,10 @@ test('less than asked: says what arrived, and the QR code now asks for the missi
   const card = await makeBearer(page);
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', 'short');
-  await expect(status).toContainText('Less than asked: 0.05 ZEC arrived (with the 10 confirmations a claim needs), 0.0001 ZEC short of the 0.0501 ZEC asked.');
+  await expect(status).toContainText('0.05 testnet ZEC arrived. Send the missing 0.0001 testnet ZEC to the same address; the code now asks for it.');
   // Paid the 0.05 entered, not the reserve: the card holds the face value, and the line says so (ZIP 2009 fee).
-  await expect(status).toContainText('The card holds the 0.05 ZEC you entered, but not all of the fee reserve that pays for the claim. ' +
-    'Claimed now, the recipient gets 0.04998 ZEC.');
+  await expect(status).toContainText("The card already holds the 0.05 testnet ZEC you entered; the rest is the claim's fee reserve. " +
+    'Claimed now, the recipient gets 0.04998 testnet ZEC.');
   await expect(status).not.toContainText('less than you entered');
   await expect(page.locator('#fund-request-amount')).toHaveText('0.0001');
   await expect(page.locator('#fund-uri')).toHaveAttribute('href', `zcash:${card.address}?amount=0.0001`);
@@ -204,7 +219,7 @@ test('Post to @handle: the same request and watch under the sealed result; a fai
   expect(await scanQr(page)).toBe(`zcash:${address}?amount=0.0501`);
   // The failed check is shown until the next check answers; then the watch ends on the claimed card.
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'claimed');
-  await expect(page.locator('#fund-status')).toHaveText(/^This card was funded and its money has already moved out: it was claimed, or taken back\./);
+  await expect(page.locator('#fund-status')).toHaveText('The money has left this card: claimed or taken back.');
   await expect(page.locator('#fund-check-error')).toBeHidden();
   await expect(page.locator('#fund-request')).toBeHidden();
   expect(problems).toEqual([]);
@@ -214,8 +229,8 @@ test('a failed check: plain words, the page retries by itself', async ({ page })
   await chainConfig(page, { confirmPollMs: 60_000 });
   await stubScans(page, [{ error: 'server: local_rate_limited' }, scan()]);
   await makeBearer(page);
-  await expect(page.locator('#fund-check-error')).toHaveText("Could not check the Zcash network just now: this site's connection to it is busy. " +
-    'This page tries again by itself; a payment already sent is not affected.');
+  await expect(page.locator('#fund-check-error')).toHaveText("This site's connection to the Zcash network is busy right now. Retrying. " +
+    'A payment you sent is not affected.');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'waiting');
   await expect(page.locator('#fund-check-error')).toBeHidden();
@@ -227,6 +242,7 @@ test('a card on a network the site does not serve is not watched; a new card rep
   const first = await makeBearer(page);
   await expect.poll(() => page.evaluate(() => window.__engineCalls.length)).toBeGreaterThan(1);
   // A regtest card on this testnet site: nothing to watch it with.
+  await toStep(page, 1);
   await page.locator('details:has(#network) summary').click();
   await page.locator('#network').selectOption('r');
   await page.locator('#make').click();
@@ -256,24 +272,26 @@ test('the "Fund it" step says what is true: the ask, then the missing amount, th
   const front = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(status).toHaveAttribute('data-state', 'waiting');
   await expect(ask).toBeVisible();
-  await expect(ask).toHaveText(/^Send 0\.0501 ZEC \(the amount plus a 0\.0001 ZEC fee reserve\)/);
+  await expect(ask).toHaveText('Includes a 0.0001 fee reserve for the claim, so they get at least 0.05 testnet ZEC.');
+  await expect(page.locator('#bearer-result h1 .fund-amount')).toHaveText('0.0501');
   await expect(done).toBeHidden();
   await expect(copy).toBeVisible();
   await front();
   await expect(status).toHaveAttribute('data-state', 'short');
   await expect(ask).toBeHidden();
-  await expect(done).toHaveText(/^Send the missing 0\.0001 ZEC to the card's address: the code and the request below now ask for it\./);
+  await expect(done).toHaveText('Send the missing 0.0001 testnet ZEC.');
   await expect(copy).toBeVisible();
   await front();
   await expect(status).toHaveAttribute('data-state', 'seen');
-  await expect(done).toHaveText('The payment is in a block: nothing more to send. This page says below when it has the confirmations a claim needs.');
+  await expect(done).toHaveText('Paid. Nothing more to send; waiting for confirmations.');
   await expect(copy).toBeHidden();
-  await expect(page.locator('#bearer-address')).toBeVisible(); // still shown, for the record
+  await expect(page.locator('#bearer-result .addr-short')).toBeVisible(); // the address is still shown, for the record
   await front();
   await expect(status).toHaveAttribute('data-state', 'funded');
-  await expect(done).toHaveText('The card is funded: nothing more to send.');
+  await expect(done).toHaveText('Paid. Nothing more to send.');
   await expect(copy).toBeHidden();
   // A new card starts with the ask again (a regtest card on this testnet site: not watched, so it stays that way).
+  await toStep(page, 1);
   await page.locator('details:has(#network) summary').click();
   await page.locator('#network').selectOption('r');
   await page.locator('#make').click();
@@ -293,7 +311,7 @@ test('a card already claimed under the sealed result: nothing more to send, no C
   await page.locator('#result[data-ready="1"]:visible, #form-error:visible').first().waitFor({ timeout: 30_000 });
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'claimed');
   await expect(page.locator('#result .fund-ask')).toBeHidden();
-  await expect(page.locator('#result .fund-done')).toHaveText("Nothing more to send: this card's money has already moved out.");
+  await expect(page.locator('#result .fund-done')).toHaveText('Nothing more to send. The money has moved out.');
   await expect(page.locator('#copy-address')).toBeHidden();
 });
 
@@ -304,15 +322,68 @@ test('a server on another Zcash network: the watch stops at once and says what t
   await makeBearer(page);
   const status = page.locator('#fund-status');
   await expect(status).toHaveAttribute('data-state', 'stopped');
-  await expect(status).toHaveText(/^Could not check the Zcash network: the server this site uses is on a different Zcash network, so this page stopped checking for the payment\./);
+  await expect(status).toHaveText(/^Our Zcash server is on another network, so this page stopped checking\./);
   // A testnet card: no Zodl build opens it, so no "redeem it in Zodl" (H1-F3).
-  await expect(status).toContainText('A payment already sent is not affected: your wallet shows when it is confirmed. The claim page uses the same server, so keep the card link and open it there later.');
-  await expect(status).not.toContainText('tries again');
+  await expect(status).toContainText('A payment you sent is not affected; keep the card link and open it later.');
+  await expect(status).not.toContainText('Zodl');
+  await expect(status).not.toContainText('Retrying');
   await expect(page.locator('#fund-check-error')).toBeHidden();
   await expect(page.locator('#fund-request')).toBeVisible(); // the card still needs paying
   await page.waitForTimeout(300);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await page.waitForTimeout(100);
   expect((await page.evaluate(() => window.__engineCalls)).length).toBe(1);
+  expect(problems).toEqual([]);
+});
+
+test('send page steps (design Z2): Step 1 of 3 is the form; a made card goes to Step 2 (pay), Back and Back to your card move between them, and the skip link becomes "Next: share it" once the money is seen', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await chainConfig(page, { confirmPollMs: 60_000 }); // one scan per visit to the front: each funding state stays on screen
+  await stubScans(page, [scan(), scan({ balanceZats: 5_010_000, pendingZats: 5_010_000, notes: 1, blocksToWait: 9 })]);
+  const main = page.locator('main');
+  const label = page.locator('.steps-row .prog');
+  await page.goto('/s');
+  await expect(main).toHaveAttribute('data-step', '1');
+  await expect(label).toHaveText('Step 1 of 3', { useInnerText: true });
+  for (const id of ['#to-step-1', '#to-step-2', '#to-step-2b']) await expect(page.locator(id)).toBeHidden();
+
+  await makeBearer(page);
+  await expect(main).toHaveAttribute('data-step', '2');
+  await expect(label).toHaveText('Step 2 of 3', { useInnerText: true });
+  await expect(page.locator('#form')).toBeHidden();
+  await expect(page.locator('#bearer-result .step-2 h1')).toBeVisible();
+  await expect(page.locator('#bearer-result .step-2 h1')).toBeFocused();
+  await expect(page.locator('#bearer-result .step-3')).toBeHidden();
+  await expect(page.locator('#to-step-1')).toBeVisible();
+  await expect(page.locator('#to-step-2')).toBeHidden();
+  // Nothing paid yet: sharing is a skip, not the next step.
+  await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'waiting');
+  await expect(page.locator('#to-step-3')).toHaveText('Skip to sharing ›', { useInnerText: true });
+
+  // Back to the form: the card stays, and a link leads back to it.
+  await page.locator('#to-step-1').click();
+  await expect(main).toHaveAttribute('data-step', '1');
+  await expect(label).toHaveText('Step 1 of 3', { useInnerText: true });
+  await expect(page.locator('#form h1')).toBeFocused();
+  await expect(page.locator('#to-step-2b')).toHaveText('Back to your card ›');
+  await expect(page.locator('#bearer-result .step-2')).toBeHidden();
+  await page.locator('#to-step-2b').click();
+  await expect(main).toHaveAttribute('data-step', '2');
+
+  // The money is seen: the same link now reads as the next step.
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'seen');
+  await expect(page.locator('#to-step-3')).toHaveText('Next: share it', { useInnerText: true });
+  await page.locator('#to-step-3').click();
+  await expect(main).toHaveAttribute('data-step', '3');
+  await expect(label).toHaveText('Step 3 of 3', { useInnerText: true });
+  await expect(page.locator('#bearer-result .step-3 h1')).toHaveText('Send the link privately');
+  await expect(page.locator('#bearer-result .step-3 h1')).toBeFocused();
+  await expect(page.locator('#bearer-result .step-2')).toBeHidden();
+  await expect(page.locator('#to-step-2')).toBeVisible();
+  await expect(page.locator('#to-step-1')).toBeHidden();
+  await page.locator('#to-step-2').click();
+  await expect(main).toHaveAttribute('data-step', '2');
+  await expect(page.locator('#bearer-result .step-2 h1')).toBeVisible();
   expect(problems).toEqual([]);
 });
