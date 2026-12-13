@@ -23,7 +23,7 @@ import {
 } from './util.js';
 import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
-import { isKeptCard, keepErrorText, keepId, keptText } from './util.js'; // BACKLOG D4, own line for the same reason
+import { isKeptCard, keepErrorText, keepId, keptText, keptTitleText } from './util.js'; // BACKLOG D4, own line for the same reason
 import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
 import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
 import { BAD_LINK_TEXT, engineErrorDetail } from './util.js'; // H1 fixes, own line for the same reason
@@ -508,6 +508,7 @@ const here = {
   // This page's sweeps that reached the network and were not refused, until one is in a block or none can be any more:
   // { txid, targetHeight, expiryHeight, valueZats, kind }. While any is here, nothing may say "nothing moved".
   sent: [], watching: false, kind: null,
+  keptHandle: '', // the kept card's @handle once the session names it (showKept), for the heading
 };
 /** The engine, with the deadlines of /api/config (tests shorten them; js/engine.js has the defaults). */
 const newEngine = () => createEngine(config.engineDeadlines || {});
@@ -1756,7 +1757,12 @@ function restoreKept() {
 }
 
 function showKept(k) {
-  readSession().then((s) => setText('kept-line', noBreakName(keptText({ xId: k.xId, handle: s?.x_id === k.xId ? s.handle : '' }))));
+  here.keptHandle = '';
+  readSession().then((s) => {
+    here.keptHandle = s?.x_id === k.xId ? s.handle || '' : '';
+    setText('kept-line', noBreakName(keptText({ xId: k.xId, handle: here.keptHandle })));
+    paintTitle(); // a text change alone does not wake the page's observer
+  });
   setText('kept-line', noBreakName(keptText({ xId: k.xId })));
   $('kept').dataset.link = `${location.origin}/c#${k.frag}`;
   show('kept', true);
@@ -1844,9 +1850,9 @@ function setDisplay(text) {
   setText('opened-display', text);
 }
 
-/** "Kept with @bob" from the kept line (keptText). */
+/** "Kept with @bob", or "Kept with your X account" (keptTitleText). */
 function keptTitle() {
-  return $('kept-line').textContent.split('. ')[0] || 'Kept';
+  return keptTitleText({ handle: here.keptHandle });
 }
 
 /**

@@ -70,7 +70,7 @@ test('Mac: the short headlines the pages use sit on one line (design Z2 G2: "Not
   await page.setViewportSize(MAC);
   await page.goto('/s');
   const heads = [
-    'Nothing on this card yet', '0.05 testnet ZEC is yours', '0.0501 testnet ZEC is yours', 'Kept with X account #1234',
+    'Nothing on this card yet', '0.05 testnet ZEC is yours', '0.0501 testnet ZEC is yours', 'Kept with your X account', 'Kept with @alice',
     "You've been sent ZEC", 'Send the link privately', 'Pay 0.0501 testnet ZEC', 'Send ZEC to anyone on X', 'Someone sent you ZEC',
     '@alice sent you ZEC', 'Wrong X account', 'Already claimed', 'Your card is open',
   ];
@@ -83,3 +83,23 @@ test('Mac: the short headlines the pages use sit on one line (design Z2 G2: "Not
   }, heads);
   expect(lines).toEqual(heads.map((t) => [t, 1]));
 });
+
+// A real X id is 18-19 digits on accounts made in recent years (up to 20 for a u64). Headlines never carry one (it is
+// wider than the column at headline size); the 17 px sub-lines that do carry it keep it whole on one line (design Z2 G7).
+for (const [label, size] of [['phone', PHONE], ['Mac', MAC]]) {
+  test(`${label}: a long X id fits whole on a sub-line (design Z2 G7, real ids)`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await page.goto('/s');
+    const fit = await page.evaluate(() => {
+      const sub = document.createElement('p');
+      sub.className = 'sub';
+      const name = document.createElement('span');
+      name.style.whiteSpace = 'nowrap';
+      name.textContent = 'X account #18446744073709551615';
+      sub.append(name);
+      document.querySelector('#form h1').after(sub);
+      return { name: Math.ceil(name.getBoundingClientRect().width), column: sub.clientWidth };
+    });
+    expect(fit.name).toBeLessThanOrEqual(fit.column);
+  });
+}

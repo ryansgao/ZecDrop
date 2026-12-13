@@ -1367,7 +1367,7 @@ test('F10: the send page\'s "Fund it" step says what is true per watch state: th
 });
 
 // ---- "Keep it with my X account" (BACKLOG D4) ----
-import { isKeptCard, keepErrorText, keepId, keptAmountText, keptRowText, keptText } from '../js/util.js';
+import { isKeptCard, keepErrorText, keepId, keptAmountText, keptRowText, keptText, keptTitleText } from '../js/util.js';
 
 test('kept cards: the id matches the attestor\'s (shared vector); only a recipient-only v=2 link with no fields is a kept card', async () => {
   assert.equal(await keepId('v=2&n=t&h=1&r=x'), 'TJR6lXvphYvmZgPq');
@@ -1383,6 +1383,11 @@ test('kept cards: the id matches the attestor\'s (shared vector); only a recipie
 test('kept cards: words for keeping, a failed keep (nothing moved), the list rows and the sweep lines', () => {
   assert.equal(keptText({ xId: '1234', handle: 'Alice' }), 'Kept with @alice. Only that account can open it. Find it under Your kept cards.');
   assert.match(keptText({ xId: '1234' }), /^Kept with X account #1234\. .*Find it under Your kept cards\.$/);
+  // The heading never carries the numeric id: a recent account's 18-19 digits are wider than the headline column and
+  // broke mid-number ("X account #18765432109 / 87654321"); the sub-line (keptText) names it (design Z2 G7 recheck).
+  assert.equal(keptTitleText({ handle: 'Alice' }), 'Kept with @alice');
+  assert.equal(keptTitleText({ handle: '' }), 'Kept with your X account');
+  assert.equal(keptTitleText({}), 'Kept with your X account');
   for (const code of ['no_session', 'sender_only_session', 'store_full', 'keeps_full_for_account', 'keep_daily_limit', 'mismatch', 'other_account', 'whatever']) {
     const t = keepErrorText(code);
     assert.match(t, /^Could not keep it with your X account: /, code);

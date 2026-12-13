@@ -3041,8 +3041,10 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await expect(claim.locator('#opened-fold .keep-fact')).toContainText("The sender can't take it back then.");
   await claim.locator('#keep-start').click();
   await expect(claim.locator('#kept-line')).toHaveText(/^Kept with X\saccount\s#1234\. Only that account can open it/);
-  // The identity never breaks across lines (design Z2 G7): its spaces are no-break spaces.
-  expect(await claim.locator('#title').evaluate((e) => e.textContent)).toBe('Kept with X\u00a0account\u00a0#1234');
+  // The identity never breaks across lines (design Z2 G7): the heading carries no numeric id (a recent account's 18-19
+  // digits are wider than the column), and the sub-line's name has no-break spaces.
+  await expect(claim.locator('#title')).toHaveText('Kept with your X account');
+  expect(await claim.locator('#kept-line').evaluate((e) => e.textContent)).toMatch(/^Kept with X\u00a0account\u00a0#1234\. /);
   await expect(claim.locator('#tx-line')).toHaveText("0.05 testnet ZEC is in the card kept with your X account. The sender can't take it back anymore.");
   await expect(claim.locator('#kept-line')).toBeHidden(); // one success line once the money is in a block (H1 fix 23)
   await expect(claim.locator('#step-confirm')).toHaveAttribute('data-state', 'done');

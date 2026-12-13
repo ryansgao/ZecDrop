@@ -1420,6 +1420,15 @@ export function keptText({ xId, handle }) {
 }
 
 /**
+ * The kept screen's heading: "Kept with @bob", or "Kept with your X account" when the handle is not known. Never the
+ * numeric id: a recent account's 18-19 digits are wider than the headline column and broke mid-number; the sub-line
+ * (keptText) names it (design Z2 G7).
+ */
+export function keptTitleText({ handle } = {}) {
+  return handle ? `Kept with @${shownHandle(handle)}` : 'Kept with your X account';
+}
+
+/**
  * One row of the kept-cards list: when it was kept (day and time, in this browser's time zone, so cards kept the same
  * day differ: design Z2 recheck), and on which network.
  */
