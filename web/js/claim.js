@@ -707,19 +707,19 @@ async function claimHere(kind, to) {
       // browser, so a retry, a reload or a closed tab finds the same card: if a broadcast got through, it is there.
       // A card another tab of this browser made for this card meanwhile is the one to use: minting another here would
       // overwrite the kept copy of a card money may already be moving into.
-      if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee);
+      if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee, orchard);
       if (!here.newCard) {
         const minted = await here.engine.call('passOnCard', {});
         const matches = await newCardMatches(minted); // its address is the one its key pays to (G2), before it is kept
         // Read again after the mint: another tab may have kept its card meanwhile (this tab ignores storage events while
         // busy). Its entry may be the only copy of a card money is moving into, so it is taken up, never overwritten.
-        if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee);
+        if (!here.newCard && adoptStoredPassOn()) return passOnShown(holds, moving, fee, orchard);
         if (!here.newCard && !matches) throw new Error('the new card does not match its key');
         here.newCard ??= minted;
       }
       keepPassOn(here.newCard);
       showNewCard(here.newCard);
-      if (!$('new-saved').checked) return passOnShown(holds, moving, fee);
+      if (!$('new-saved').checked) return passOnShown(holds, moving, fee, orchard);
       // The money goes to the address of the key in the saved link, checked here rather than taken from the engine's
       // word or from this browser's storage (another tab, or any page of this site, can write it), as Keep does (G2).
       if (!(await newCardMatches(here.newCard))) throw new Error('the new card does not match its key');
@@ -810,12 +810,12 @@ async function newCardMatches(card) {
 }
 
 /** The new card is on screen, and the money not moving yet: the next tap moves it, once the new card's link is saved. */
-function passOnShown(holds, moving, fee) {
+function passOnShown(holds, moving, fee, orchard = '') {
   hereButtons(true);
   passOnGate();
   setText('here-balance', $('new-saved').checked
-    ? `${holds} Will move ${moving} (after the ${fee}) into the new card when you tap Move the money into the new card.`
-    : `${holds} Will move ${moving} (after the ${fee}) once the new card's link is saved.`);
+    ? `${holds} Will move ${moving} (after the ${fee}) into the new card when you tap Move the money into the new card.${orchard}`
+    : `${holds} Will move ${moving} (after the ${fee}) once the new card's link is saved.${orchard}`);
 }
 
 /** Pass it on, once the new card is on screen: the button moves the money, and only after its link is saved. */

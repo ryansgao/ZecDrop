@@ -833,25 +833,36 @@ test('after this page sends the money: no more Zodl steps, copy button or claim 
   for (const id of ['#zodl-head', '#zodl-steps', '#copy-gift', '#redeem-note', '#here-actions', '#here-balance']) await expect(page.locator(id)).toBeHidden();
 });
 
-test('money in the old Orchard pool beside the rest: the line shown while the rest moves says that part stays (testnet) and names Zodl only on mainnet', async ({ page }) => {
+test('money in the old Orchard pool beside the rest: the lines shown before and while the rest moves say that part stays (testnet card)', async ({ page }) => {
   await claimConfig(page);
   // The engine answers the scans; the sweep never answers, so the line shown while it runs can be read.
-  await page.addInitScript((sum) => {
+  const newLink = `https://gift.zodl.com/#${bearerFragment('t', 5, '0.2499')}`;
+  const newCard = { link: newLink, address: cardWasm.parseLink(newLink).address, amount: '0.2499' };
+  await page.addInitScript(([sum, newCard]) => {
     window.Worker = class {
       constructor() { setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0); }
       postMessage(m) {
         if (m.op === 'sweep') return;
-        setTimeout(() => this.onmessage?.({ data: { id: m.id, result: m.op === 'scan' ? sum : true } }), 5);
+        const result = m.op === 'scan' ? sum : m.op === 'passOnCard' ? newCard : true;
+        setTimeout(() => this.onmessage?.({ data: { id: m.id, result } }), 5);
       }
       terminate() {}
     };
-  }, summary({ unsupportedOrchardZats: 5_010_000 }));
+  }, [summary({ unsupportedOrchardZats: 5_010_000 }), newCard]);
   await openBearerCard(page, 44);
   await page.locator('#send-start').click();
   await page.locator('#send-to').fill((await page.locator('#card-address').textContent()).trim());
   await page.locator('#send-go').click();
   await expect(page.locator('#here-balance')).toBeVisible();
   await expect(page.locator('#here-balance')).toHaveText('The card holds 0.2501 ZEC. Moving 0.25 ZEC after the 0.0001 ZEC network fee. ' +
+    'This card also holds 0.0501 ZEC in the old Orchard pool. This page cannot move that part and no wallet opens testnet cards yet, ' +
+    'so it stays on the card. This page moves the rest.');
+  // Pass it on says it before the move is agreed to: on the screen that shows the new card's link.
+  await page.goto('/');
+  await openBearerCard(page, 45);
+  await page.locator('#pass-start').click();
+  await expect(page.locator('#new-card')).toBeVisible();
+  await expect(page.locator('#here-balance')).toHaveText("The card holds 0.2501 ZEC. Will move 0.25 ZEC (after the 0.0001 ZEC network fee) once the new card's link is saved. " +
     'This card also holds 0.0501 ZEC in the old Orchard pool. This page cannot move that part and no wallet opens testnet cards yet, ' +
     'so it stays on the card. This page moves the rest.');
 });
