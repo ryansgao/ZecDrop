@@ -10,8 +10,9 @@
 // once the worker has loaded its WASM, so a slow download of the engine is not mistaken for a silent server.
 //  - scan: 30 s without progress;
 //  - status: 20 s in all (while a sweep is proving, only that poll fails: the worker is busy, not silent);
-//  - sweep: none while it proves (no network, can take a minute), 45 s once it reports "broadcasting". Its error then
-//    starts "server: SendTransaction", like a broadcast whose answer was lost: the transaction may have gone out.
+//  - sweep and pay (a partial spend, the confirm page /r): none while it proves (no network, can take a minute), 45 s
+//    once it reports "broadcasting". Its error then starts "server: SendTransaction", like a broadcast whose answer was
+//    lost: the transaction may have gone out.
 
 export const LIGHTWALLETD_PATH = '/api/lightwalletd';
 
@@ -30,7 +31,7 @@ export function createEngine(deadlines = {}) {
   const deadlineOf = (p) => {
     if (p.op === 'scan') return { ms: d.scanStallMs, error: `server: GetBlockRange: ${NOT_ANSWERING}` };
     if (p.op === 'status') return { ms: d.statusMs, error: `server: GetTransaction: ${NOT_ANSWERING}` };
-    if (p.op === 'sweep' && p.stage === 'broadcasting') return { ms: d.sendStallMs, error: `server: SendTransaction: ${NOT_ANSWERING}` };
+    if ((p.op === 'sweep' || p.op === 'pay') && p.stage === 'broadcasting') return { ms: d.sendStallMs, error: `server: SendTransaction: ${NOT_ANSWERING}` };
     return null;
   };
 
@@ -45,7 +46,7 @@ export function createEngine(deadlines = {}) {
   // A worker proving a sweep is busy, not silent: a status poll queued behind the proof cannot be answered until it
   // ends, so that poll fails alone and the proof goes on (the page polls again). Any other silent call stops the worker.
   const expire = (p, message) => {
-    const proving = [...pending.values()].some((q) => q.op === 'sweep' && q.stage !== 'broadcasting');
+    const proving = [...pending.values()].some((q) => (q.op === 'sweep' || q.op === 'pay') && q.stage !== 'broadcasting');
     if (p.op !== 'status' || !proving) return stall(message);
     pending.delete(p.id);
     p.reject(new Error(message));

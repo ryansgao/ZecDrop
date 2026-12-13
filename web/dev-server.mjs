@@ -6,21 +6,24 @@
 //   node web/dev-server.mjs --no-services       proxy to already-running services (ATTESTOR_URL, KEYSERVICE_URL,
 //                                               RELAYER_URL)
 //
-// Env: WEB_PORT (8790; 0 = free port), WEB_HOST (127.0.0.1), ATTESTOR_URL / KEYSERVICE_URL / RELAYER_URL (with --no-services),
+// Env: WEB_PORT (8790; 0 = free port), WEB_HOST (127.0.0.1), ATTESTOR_URL / KEYSERVICE_URL / RELAYER_URL / BOT_SIM_URL (with --no-services),
 // ZCARD_TIP_HEIGHT (mocked birthday height, default 3900000), ZCARD_CLI (default packages/card/target/release/zcard),
 // LIGHTWALLETD_URL (a gRPC-web CompactTxStreamer, http or https, e.g. Envoy in front of Zebra, or a deployed site's
 // /api/lightwalletd; unset = claiming in the browser is off),
 // CONFIRM_POLL_MS (how often the claim page polls for confirmations and the send page for funding, default 5000),
 // WEB_NETWORK (the network /api/config reports, t; r when LIGHTWALLETD_URL is a regtest node, so the send page watches
 // regtest cards being funded).
-// Routes: /s -> send.html, /c -> claim.html, /k -> kept.html, /favicon.ico, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
+// Routes: /s -> send.html, /c -> claim.html, /k -> kept.html, /r and /r/<post id> -> request.html (the one-tap confirm
+// page; the static host's _redirects does the same), /favicon.ico, /js /css -> web/, /lib/seal.browser.js -> packages/seal/dist,
 // /lib/card/* -> packages/card/pkg, /lib/engine/* -> packages/engine/pkg, /lib/qr.js -> the pinned `qr` package's
 // encoder (node_modules/qr/index.js), /api/attestor/*, /api/keyservice/* and
 // /api/near/* (the claim relayer) -> the services, /d/* (short links) -> the attestor, /api/lightwalletd/* -> LIGHTWALLETD_URL (streamed), /api/config,
-// /api/dev/*.
+// /api/dev/* (with services/dev.mjs's bot stand-in: POST /api/dev/bot/sign -> its /sign, so tests make signed /r links).
 // NEAR overrides (dev only): when the relayer is the MOCK backend, its GET /config carries its dev gate and MPK; this
 // server puts them in /api/config as `devNear: { t: { gate, mpk, attestors } }` and answers /js/dev-flag.js with
 // `DEV_SERVER = true`, the only way the pages accept them (js/dev-flag.js ships `false`; a static deploy cannot flip it).
+// The bot stand-in's request key reaches /api/config as `devBotKeys: { t: [<hex>] }` the same way (js/bot-constants.js
+// pins the real one; the /r page takes devBotKeys only when DEV_SERVER is true).
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -59,6 +62,8 @@ const STATIC = new Map([
   ['/s', path.join(WEB, 'send.html')],
   ['/c', path.join(WEB, 'claim.html')],
   ['/k', path.join(WEB, 'kept.html')],
+  ['/r', path.join(WEB, 'request.html')],
+  ['/request', path.join(WEB, 'request.html')], // where the static host's asset server lands /r/<id> (it drops .html)
   ['/favicon.ico', path.join(WEB, 'favicon.ico')],
   ['/lib/seal.browser.js', path.join(ROOT, 'packages/seal/dist/seal.browser.js')],
   ['/lib/card/zcard.js', path.join(ROOT, 'packages/card/pkg/zcard.js')],
@@ -184,13 +189,22 @@ export async function devNearFrom(relayerUrl) {
   return { [c.network]: { gate: c.gate, mpk: c.mpk, attestors } };
 }
 
+/** The bot stand-in's public key as `devBotKeys` for /api/config (services/dev.mjs GET <bot>/pubkey), or null. */
+export async function devBotKeysFrom(botUrl) {
+  if (!botUrl) return null;
+  const { pubkey } = await (await fetch(`${botUrl}/pubkey`)).json();
+  return /^[0-9a-f]{64}$/.test(pubkey || '') ? { t: [pubkey], r: [pubkey] } : null;
+}
+
 export function createDevServer({
   attestorUrl, keyserviceUrl, relayerUrl = null, devNear = null, mode = 'mock', network = env.WEB_NETWORK || 't', lightwalletdUrl = LIGHTWALLETD,
+  botUrl = null, devBotKeys = null,
 }) {
   const config = {
     mode, network, devCardCli: existsSync(CLI), devResolver: true, devTip: true,
     lightwalletd: !!lightwalletdUrl, confirmPollMs: Number(env.CONFIRM_POLL_MS || 5000),
     ...(devNear ? { devNear } : {}),
+    ...(devBotKeys ? { devBotKeys } : {}),
   };
   return http.createServer(async (req, res) => {
     try {
@@ -212,6 +226,7 @@ export function createDevServer({
         if (id && /^[1-9][0-9]{0,19}$/.test(id)) return json(res, 200, { id, handle: null, mocked: true });
         return json(res, 404, { error: 'not_found' });
       }
+      if (p === '/api/dev/bot/sign' && req.method === 'POST' && botUrl) return await proxy(req, res, botUrl, '/sign');
       if (p === '/api/dev/card' && req.method === 'POST') {
         const out = await devCard(JSON.parse((await readBody(req)).toString('utf8') || '{}'));
         return json(res, out.error ? 400 : 200, out);
@@ -220,7 +235,7 @@ export function createDevServer({
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, '');
 
       if (p === '/js/dev-flag.js') return send(res, 200, DEV_FLAG_JS, { 'content-type': TYPES['.js'] });
-      let file = STATIC.get(p) ?? STATIC.get(p.replace(/\.html$/, ''));
+      let file = STATIC.get(p) ?? STATIC.get(p.replace(/\.html$/, '')) ?? (/^\/r\/[^/]*$/.test(p) ? STATIC.get('/r') : undefined);
       if (!file && /^\/(js|css)\/[A-Za-z0-9._-]+$/.test(p)) file = path.join(WEB, p);
       if (!file || !existsSync(file)) return send(res, 404, 'not found', { 'content-type': 'text/plain' });
       return send(res, 200, await readFile(file), { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
@@ -245,12 +260,12 @@ function startServices() {
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
-        const m = /^(attestor|keyservice|relayer)\s.*?(http:\/\/[^\s]+)/.exec(line);
+        const m = /^(attestor|keyservice|relayer|bot)\s.*?(http:\/\/[^\s]+)/.exec(line);
         if (m) urls[m[1]] = m[2];
         else if (line.startsWith('{')) process.stdout.write(line + '\n'); // service request logs
-        if (urls.attestor && urls.keyservice && urls.relayer && !urls.done) {
+        if (urls.attestor && urls.keyservice && urls.relayer && urls.bot && !urls.done) {
           urls.done = true;
-          resolve({ child, attestorUrl: urls.attestor, keyserviceUrl: urls.keyservice, relayerUrl: urls.relayer });
+          resolve({ child, attestorUrl: urls.attestor, keyserviceUrl: urls.keyservice, relayerUrl: urls.relayer, botUrl: urls.bot });
         }
       }
     });
@@ -263,15 +278,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   let attestorUrl = env.ATTESTOR_URL;
   let keyserviceUrl = env.KEYSERVICE_URL;
   let relayerUrl = env.RELAYER_URL || null;
-  if (!process.argv.includes('--no-services')) ({ child, attestorUrl, keyserviceUrl, relayerUrl } = await startServices());
+  let botUrl = env.BOT_SIM_URL || null;
+  if (!process.argv.includes('--no-services')) ({ child, attestorUrl, keyserviceUrl, relayerUrl, botUrl } = await startServices());
   if (!attestorUrl || !keyserviceUrl) throw new Error('set ATTESTOR_URL and KEYSERVICE_URL (and RELAYER_URL for testnet claims) with --no-services');
   const devNear = await devNearFrom(relayerUrl);
-  const srv = createDevServer({ attestorUrl, keyserviceUrl, relayerUrl, devNear });
+  const devBotKeys = await devBotKeysFrom(botUrl);
+  const srv = createDevServer({ attestorUrl, keyserviceUrl, relayerUrl, devNear, botUrl, devBotKeys });
   srv.listen(PORT, HOST, () => {
     const base = `http://${HOST}:${srv.address().port}`;
     console.log(`web dev server  ${base}   send ${base}/s   claim ${base}/c#…`);
     console.log(`  services: attestor ${attestorUrl}  keyservice ${keyserviceUrl}  relayer ${relayerUrl || 'not set (RELAYER_URL)'}`);
     console.log(`  testnet cards seal to: ${devNear?.t ? `the dev relayer's mock key network (gate ${devNear.t.gate})` : 'the pinned NEAR testnet gate'}`);
+    console.log(`  bot stand-in (signs /r requests with the published dev key): ${botUrl || 'not set (BOT_SIM_URL)'}`);
     console.log(`  card CLI fallback: ${existsSync(CLI) ? CLI : 'not built'}`);
     console.log(`  light-wallet server (gRPC-web): ${LIGHTWALLETD || 'not set (LIGHTWALLETD_URL): claiming in the browser is off'}`);
   });

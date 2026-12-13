@@ -98,7 +98,7 @@ test('static build has every page asset, the CSP and the routes', async () => {
   const web = new URL('..', import.meta.url).pathname;
   execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: web });
   for (const f of ['send.html', 'claim.html', 'kept.html', 'js/send.js', 'js/claim.js', 'js/kept.js', 'js/common.js', 'js/util.js', 'css/pages.css',
-    'js/near-constants.js', 'js/dev-flag.js',
+    'js/near-constants.js', 'js/dev-flag.js', 'request.html', 'js/request.js', 'js/bot-constants.js', 'js/kept-open.js', 'js/qr-draw.js',
     'lib/seal.browser.js', 'lib/card/zcard.js', 'lib/card/zcard_bg.wasm', 'lib/qr.js']) assert.ok(existsSync(`${web}dist/${f}`), f);
   // The QR encoder ships as the pinned package's own file, byte for byte, and imports nothing (no other origin, no other file).
   const qr = readFileSync(`${web}dist/lib/qr.js`, 'utf8');
@@ -121,7 +121,7 @@ test('static build has every page asset, the CSP and the routes', async () => {
   // G2 review: HSTS on every path (two years), and the week-0 phone probe is not shipped on the site's origin.
   assert.match(readFileSync(`${web}dist/_headers`, 'utf8'), /^\/\*\n(  .+\n)*  Strict-Transport-Security: max-age=63072000\n/);
   assert.ok(!existsSync(`${web}dist/probe`), 'dist/probe is not built');
-  assert.match(readFileSync(`${web}dist/_redirects`, 'utf8'), /^\/s \/send\.html 200\n\/c \/claim\.html 200\n\/k \/kept\.html 200\n$/);
+  assert.match(readFileSync(`${web}dist/_redirects`, 'utf8'), /^\/s \/send\.html 200\n\/c \/claim\.html 200\n\/k \/kept\.html 200\n\/r \/request\.html 200\n\/r\/\* \/request\.html 200\n$/);
   // The icon browsers ask for on every page load (a missing one logged a 404 per load): shipped byte for byte, an ICO
   // file (reserved 0, type 1 = icon) holding one 32x32 PNG.
   const ico = readFileSync(`${web}dist/favicon.ico`);
@@ -1890,4 +1890,109 @@ test('design Z2 G7: a kept-list row leads with the amount and the time, never a 
   }
   assert.equal(noBreakName('Kept with X account #1234. Only that account'), 'Kept with X\u00a0account\u00a0#1234. Only that account');
   assert.equal(noBreakName('@bob'), '@bob');
+});
+
+// ---- one-tap requests: the confirm page /r ----
+import {
+  botKeysFor, botRequestMessage, centsText, composeReplyIntent, keptPlan, parseBotRequest, priceMoved, priceText, priceUnits, requestFallbackLink,
+  requestName, requestPathId, settlingText, stepUpMatches, stepUpNeeded, topUpState, addressRequest, usdCents, usdToZats, verifyBotRequest, zatsToCents,
+} from '../js/util.js';
+import { BOT_REQUEST_KEYS } from '../js/bot-constants.js';
+import { createPrivateKey } from 'node:crypto';
+
+// The bot's shared test vector (services/bot/test/request.test.mjs): seed 01..20, this public key, this signed fragment.
+const RQ_SEED = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1));
+const RQ_PUB = '79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664';
+const RQ_VECTOR = 'v=1&n=t&p=1867000000000000001&from=1234&to=5678&h=bob&a=10&u=usd&e=1797240000&sig=k75FfsUyNAzMztw4wj3SNDFEWvFoYyNC0Os-auGGXIQWPV0CMyGpAtsrtuyS2qqbxOmpCu7oRzo-sWn8wk1HCA';
+const RQ_KEY = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), RQ_SEED]), format: 'der', type: 'pkcs8' });
+const rqSign = (fields) => `${fields}&sig=${cryptoSign(null, botRequestMessage(fields), RQ_KEY).toString('base64url')}`;
+
+test('one-tap /r: the bot\'s signed request parses and verifies with WebCrypto Ed25519 against the pinned key, and nothing else', async () => {
+  const req = { n: 't', p: '1867000000000000001', from: '1234', to: '5678', h: 'bob', a: '10', u: 'usd', e: 1797240000 };
+  assert.deepEqual(parseBotRequest(`#${RQ_VECTOR}`).req, req);
+  assert.deepEqual(await verifyBotRequest(`#${RQ_VECTOR}`, [RQ_PUB]), req);
+  assert.deepEqual(await verifyBotRequest(RQ_VECTOR, ['00'.repeat(32), RQ_PUB]), req); // any pinned key
+  assert.equal(await verifyBotRequest(RQ_VECTOR, []), null); // nothing pinned (today's deploy): every link falls back
+  assert.equal(await verifyBotRequest(RQ_VECTOR, ['07'.repeat(32)]), null); // another key
+  assert.equal(await verifyBotRequest(RQ_VECTOR, [RQ_PUB], null), null); // no WebCrypto: not verified
+  // Node's signer and the page's message agree with the bot's vector byte for byte.
+  assert.equal(rqSign(RQ_VECTOR.slice(0, RQ_VECTOR.indexOf('&sig='))), RQ_VECTOR);
+  for (const edit of [['to=5678', 'to=6666'], ['a=10', 'a=11'], ['u=usd', 'u=zec'], ['h=bob', 'h=mallory'], ['from=1234', 'from=1235'], ['e=1797240000', 'e=1797240001']])
+    assert.equal(await verifyBotRequest(RQ_VECTOR.replace(...edit), [RQ_PUB]), null, edit[1]);
+  for (const bad of ['', 'v=1', RQ_VECTOR.replace('v=1', 'v=2'), RQ_VECTOR.replace('n=t', 'n=m'), `${RQ_VECTOR}&x=1`, RQ_VECTOR.replace('a=10', 'a=010'),
+    RQ_VECTOR.replace('to=5678', 'to=1234'), RQ_VECTOR.replace('h=bob', 'h=bob!'), RQ_VECTOR.slice(0, -1), 'x'.repeat(600)])
+    assert.equal(parseBotRequest(bad), null, bad);
+  const z = rqSign('v=1&n=t&p=9&from=1&to=2&a=0.05&u=zec&e=1797240000');
+  assert.deepEqual(await verifyBotRequest(z, [RQ_PUB]), { n: 't', p: '9', from: '1', to: '2', h: null, a: '0.05', u: 'zec', e: 1797240000 });
+});
+
+test('one-tap /r: a deploy pins no bot key yet and never the published dev key; only the dev server swaps in its stand-in\'s', () => {
+  const DEV = 'f777ef973cca713d8151acd04e6c082b1113c4c8307559a06c66a96efa327bdd';
+  for (const net of Object.keys(BOT_REQUEST_KEYS)) assert.ok(!BOT_REQUEST_KEYS[net].includes(DEV), net);
+  assert.ok(!Object.hasOwn(BOT_REQUEST_KEYS, 'm'), 'no mainnet key until near/mpc answers');
+  assert.ok(Object.isFrozen(BOT_REQUEST_KEYS) && Object.isFrozen(BOT_REQUEST_KEYS.t));
+  assert.deepEqual(botKeysFor('t', { pinned: { t: ['aa'.repeat(32)] }, devBotKeys: { t: [DEV] }, devServer: false }), ['aa'.repeat(32)]);
+  assert.deepEqual(botKeysFor('t', { pinned: { t: [] }, devBotKeys: { t: [DEV] }, devServer: true }), [DEV]);
+  assert.deepEqual(botKeysFor('t', { pinned: { t: [] }, devBotKeys: { t: ['nothex'] }, devServer: true }), []);
+  assert.deepEqual(botKeysFor('m', { pinned: BOT_REQUEST_KEYS }), []);
+});
+
+test('one-tap /r: path id, fallback to the send page (with the tick), names', () => {
+  assert.equal(requestPathId('/r/1867000000000000001'), '1867000000000000001');
+  assert.equal(requestPathId('/r'), '');
+  assert.equal(requestPathId('/request'), '');
+  assert.equal(requestPathId('/r/01'), null);
+  assert.equal(requestPathId('/r/abc'), null);
+  assert.equal(requestFallbackLink(RQ_VECTOR), '/s#to=5678&from=1234'); // a USD amount does not go over: /s takes ZEC
+  assert.equal(requestFallbackLink('v=1&to=2&a=0.05&u=zec&from=1&sig=x'), '/s#to=2&a=0.05&from=1');
+  assert.equal(requestFallbackLink('to=@mallory&a=1e9&u=zec'), '/s');
+  assert.equal(requestFallbackLink('%%'), '/s');
+  assert.equal(requestName({ h: 'bob', to: '5678' }), '@bob');
+  assert.equal(requestName({ h: null, to: '5678' }), 'X account #5678');
+});
+
+test('one-tap /r: USD quote at our own price, held and compared (>1% shown before the tap)', () => {
+  assert.equal(priceUnits('729.6000'), 7_296_000n);
+  assert.equal(priceUnits('725'), 7_250_000n);
+  for (const bad of ['', '0', '-1', '1e3', '7.12345', 'NaN', null]) assert.equal(priceUnits(bad), null, String(bad));
+  assert.equal(usdCents('10'), 1000n);
+  assert.equal(usdCents('10.5'), 1050n);
+  assert.equal(usdCents('0.05'), 5n);
+  assert.equal(usdToZats(1000n, priceUnits('725')), 1_379_310n); // $10 at $725 = 0.0137931 ZEC
+  assert.equal(usdToZats(1000n, priceUnits('729.6')), 1_370_614n);
+  assert.equal(zatsToCents(5_000_000n, priceUnits('725')), 3625n);
+  assert.equal(centsText(3625n), '$36.25');
+  assert.equal(centsText(0n, { positive: true }), 'under $0.01');
+  assert.equal(priceText(priceUnits('729.6')), '$729.60');
+  assert.equal(priceMoved(priceUnits('725'), priceUnits('732.25')), false); // exactly 1%
+  assert.equal(priceMoved(priceUnits('725'), priceUnits('732.26')), true);
+  assert.equal(priceMoved(priceUnits('725'), priceUnits('717.74')), true);
+});
+
+test('one-tap /r: how a send is paid from the kept balance (covered, settling, short, none)', () => {
+  const plan = (spendable, pending = 0n) => keptPlan({ spendable, pending, want: 1_010_000n, feeChange: 3000n, feeNoChange: 2000n });
+  assert.deepEqual(plan(5_000_000n), { kind: 'covered', keptZats: 1_010_000n, gapZats: 0n, changeZats: 3_987_000n });
+  // Enough for the card but not a change output too: the card takes the whole note less the smaller fee (no dust change).
+  assert.deepEqual(plan(1_012_500n), { kind: 'covered', keptZats: 1_010_500n, gapZats: 0n, changeZats: null });
+  assert.deepEqual(plan(0n, 5_000_000n), { kind: 'settling', keptZats: 0n, gapZats: 1_010_000n, changeZats: null });
+  assert.deepEqual(plan(500_000n), { kind: 'short', keptZats: 498_000n, gapZats: 512_000n, changeZats: null });
+  assert.deepEqual(plan(0n), { kind: 'none', keptZats: 0n, gapZats: 1_010_000n, changeZats: null });
+  assert.deepEqual(plan(1500n), { kind: 'none', keptZats: 0n, gapZats: 1_010_000n, changeZats: null }); // dust below the fee
+  assert.match(settlingText(9), /^Your balance is settling, about 4 min\. New money needs 10 blocks/);
+});
+
+test('one-tap /r: step-up past the sender\'s $50 a day, the reply intent, the top-up watch', () => {
+  assert.equal(stepUpNeeded({ todayCents: 0n, thisCents: 1000n }), false);
+  assert.equal(stepUpNeeded({ todayCents: 4500n, thisCents: 600n }), true);
+  assert.equal(stepUpNeeded({ todayCents: 0n, thisCents: null }), true); // no price: unknown value asks
+  assert.equal(stepUpMatches('@Bob', { h: 'bob', to: '5678' }), true);
+  assert.equal(stepUpMatches('bobby', { h: 'bob', to: '5678' }), false);
+  assert.equal(stepUpMatches('#5678', { h: null, to: '5678' }), true);
+  assert.equal(stepUpMatches('5679', { h: null, to: '5678' }), false);
+  assert.equal(composeReplyIntent('@bob hi https://z.example/d/abc', '1867'), 'https://x.com/intent/tweet?in_reply_to=1867&text=%40bob%20hi%20https%3A%2F%2Fz.example%2Fd%2Fabc');
+  assert.deepEqual(topUpState({ network: 'testnet', balanceZats: 0, spendableZats: 0 }).state, 'waiting');
+  assert.deepEqual(topUpState({ network: 'testnet', balanceZats: 5, spendableZats: 0, blocksToWait: 3 }).state, 'seen');
+  assert.deepEqual(topUpState({ network: 'testnet', balanceZats: 5, spendableZats: 5 }), { state: 'funded', text: '0.00000005 testnet ZEC is in your balance.', done: true });
+  assert.equal(addressRequest('utest1abc'), 'zcash:utest1abc');
+  assert.throws(() => addressRequest('utest1abc?amount=1'));
 });

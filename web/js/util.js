@@ -1598,3 +1598,237 @@ export const CARD_MODULE_SLOW_TEXT = 'Making the card took too long. No card was
 
 /** The send page's line when "Make card" ran past its time limit (send.js MAKE_WAIT_MS) or a step in it did. */
 export const MAKE_SLOW_TEXT = 'Making the card took too long. No card was made and no money moved. Tap Make card to try again.';
+
+// ---- one-tap requests: the confirm page /r (FORMAT-v1 §6.1; design docs/research/bot-design-2026-12.md 1.1, 1.3, 2.2, 3) ----
+
+/** The signed request's domain tag (services/bot/src/request.js REQUEST_TAG). */
+export const REQUEST_TAG = 'zecdrop-request-v1';
+const REQUEST_KEYS = ['v', 'n', 'p', 'from', 'to', 'h', 'a', 'u', 'e', 'sig'];
+const REQUEST_NETS = ['t', 'r']; // mainnet waits on the near/mpc answer (project CLAUDE.md)
+const REQ_ZEC_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{0,7}[1-9])?$/;
+const REQ_USD_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]?[1-9])?$/;
+const REQ_EXP_RE = /^[1-9][0-9]{0,10}$/;
+const REQ_SIG_RE = /^[A-Za-z0-9_-]{86}$/;
+
+function b64urlBytes(s) {
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+function bytesB64url(b) {
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * The bot's signed request (the /r link's fragment), parsed exactly as the bot and the attestor parse it: keys v, n, p,
+ * from, to, [h], a, u, e, sig in that order, each once, canonical values (ids canonical decimal below 2^64 and from ≠ to;
+ * zec amounts up to 8 decimals, usd up to 2, no trailing zeros; e unix seconds). Returns { fields, sig, req } or null.
+ * `fields` is the signed text; `req` = { n, p, from, to, h, a, u, e }. Nothing in it is trusted until verifyBotRequest.
+ */
+export function parseBotRequest(hash) {
+  const frag = String(hash ?? '').replace(/^#/, '');
+  if (!frag || frag.length > 512) return null;
+  const m = new Map();
+  for (const kv of frag.split('&')) {
+    const i = kv.indexOf('=');
+    if (i <= 0) return null;
+    const k = kv.slice(0, i);
+    if (!REQUEST_KEYS.includes(k) || m.has(k)) return null;
+    m.set(k, kv.slice(i + 1));
+  }
+  const o = Object.fromEntries(m);
+  if (o.v !== '1' || !REQ_SIG_RE.test(o.sig ?? '') || !REQUEST_NETS.includes(o.n)) return null;
+  if (!normXId(o.p) || normXId(o.p) !== o.p || normXId(o.from) !== o.from || normXId(o.to) !== o.to || o.from === o.to) return null;
+  if (o.h !== undefined && !HANDLE_RE.test(o.h)) return null;
+  if (!(o.u === 'zec' ? REQ_ZEC_RE : o.u === 'usd' ? REQ_USD_RE : null)?.test(o.a ?? '')) return null;
+  if (!REQ_EXP_RE.test(o.e ?? '') || !Number.isSafeInteger(Number(o.e))) return null;
+  const fields = `v=1&n=${o.n}&p=${o.p}&from=${o.from}&to=${o.to}${o.h !== undefined ? `&h=${o.h}` : ''}&a=${o.a}&u=${o.u}&e=${o.e}`;
+  if (`${fields}&sig=${o.sig}` !== frag) return null; // the keys' order, nothing extra
+  let sig;
+  try {
+    sig = b64urlBytes(o.sig);
+  } catch {
+    return null;
+  }
+  if (sig.length !== 64 || bytesB64url(sig) !== o.sig) return null;
+  return { fields, sig, req: { n: o.n, p: o.p, from: o.from, to: o.to, h: o.h ?? null, a: o.a, u: o.u, e: Number(o.e) } };
+}
+
+/** The bytes the bot signs: utf8(REQUEST_TAG) || 0x00 || utf8(fields). */
+export function botRequestMessage(fields) {
+  return new TextEncoder().encode(`${REQUEST_TAG}\0${fields}`);
+}
+
+/**
+ * The request when the fragment parses and its Ed25519 signature (RFC 8032) verifies against one of `keysHex` (the
+ * pinned bot keys, js/bot-constants.js), else null. Verification is the platform's own WebCrypto Ed25519 (no library of
+ * ours): a browser without it gets null, and the page falls back to the send page, which needs the "this is who I mean" tick.
+ */
+export async function verifyBotRequest(hash, keysHex, subtle = globalThis.crypto?.subtle) {
+  const p = parseBotRequest(hash);
+  if (!p || !subtle || !Array.isArray(keysHex)) return null;
+  const msg = botRequestMessage(p.fields);
+  for (const k of keysHex) {
+    if (!/^[0-9a-f]{64}$/.test(String(k))) continue;
+    try {
+      const key = await subtle.importKey('raw', Uint8Array.from(k.match(/../g), (h) => parseInt(h, 16)), { name: 'Ed25519' }, false, ['verify']);
+      if (await subtle.verify({ name: 'Ed25519' }, key, p.sig, msg)) return p.req;
+    } catch {
+      // no Ed25519 in this browser, or a key it refuses: not verified
+    }
+  }
+  return null;
+}
+
+/** The pinned bot keys for `network`: pinned (js/bot-constants.js), or the dev bot stand-in's only from the dev server. */
+export function botKeysFor(network, { pinned, devBotKeys = null, devServer = false }) {
+  if (devServer && devBotKeys && Object.hasOwn(devBotKeys, network)) {
+    const k = devBotKeys[network];
+    return Array.isArray(k) && k.length <= 4 && k.every((x) => /^[0-9a-f]{64}$/.test(x)) ? k : [];
+  }
+  return Object.hasOwn(pinned, network) ? [...pinned[network]] : [];
+}
+
+/** The post id in a /r/<post id> path, '' for a path without one (the static host may have dropped it), null for a bad one. */
+export function requestPathId(pathname) {
+  const m = /^\/r\/([^/]*)$/.exec(String(pathname ?? ''));
+  if (!m) return '';
+  return normXId(m[1]) === m[1] ? m[1] : null;
+}
+
+/**
+ * Where an unsigned, forged or expired request goes: today's send page with the link's values prefilled as a plain send
+ * link (FORMAT-v1 §6), so the recipient taken from it needs the "Yes, this is who I mean" tick. Only values that parse
+ * go over; a USD amount does not (the send page takes ZEC only). `frag` is the raw fragment, signed or not.
+ */
+export function requestFallbackLink(frag) {
+  let m;
+  try {
+    m = parseFragment(frag);
+  } catch {
+    return '/s';
+  }
+  const parts = [];
+  if (normXId(m.get('to')) === m.get('to')) parts.push(`to=${m.get('to')}`);
+  if (m.get('u') === 'zec' && normAmount(m.get('a')) === m.get('a')) parts.push(`a=${m.get('a')}`);
+  if (normXId(m.get('from')) === m.get('from') && m.get('from') !== m.get('to')) parts.push(`from=${m.get('from')}`);
+  return parts.length ? `/s#${parts.join('&')}` : '/s';
+}
+
+/** "@bob" for the request's handle, else "X account #5678" (no-break spaces). */
+export function requestName(req) {
+  return req.h ? `@${req.h}` : noBreakName(`X account #${req.to}`);
+}
+
+/** A price as the attestor sends it ("729.6000") -> ten-thousandths of a dollar (BigInt), or null. */
+export function priceUnits(usdPerZec) {
+  const m = /^(0|[1-9][0-9]{0,8})(?:\.([0-9]{1,4}))?$/.exec(String(usdPerZec ?? ''));
+  if (!m) return null;
+  const v = BigInt(m[1]) * 10_000n + BigInt((m[2] ?? '').padEnd(4, '0'));
+  return v > 0n ? v : null;
+}
+
+/** A canonical USD amount ("10", "10.5") -> cents (BigInt). */
+export function usdCents(usd) {
+  const [w, f = ''] = String(usd).split('.');
+  return BigInt(w) * 100n + BigInt((f + '00').slice(0, 2));
+}
+
+/** USD cents at a price (priceUnits) -> zats, rounded to the nearest zat. */
+export function usdToZats(cents, price) {
+  const num = BigInt(cents) * 10_000_000_000n; // cents/100 $ / (price/1e4 $/ZEC) * 1e8 zats/ZEC
+  const den = BigInt(price);
+  return (num * 2n + den) / (2n * den);
+}
+
+/** zats at a price (priceUnits) -> cents, rounded to the nearest cent. */
+export function zatsToCents(zats, price) {
+  const num = BigInt(zats) * BigInt(price);
+  return (num * 2n + 10_000_000_000n) / 20_000_000_000n;
+}
+
+/** "$10", "$10.50", "$1,250.05"; "under $0.01" for a positive amount that rounds to 0. `zats` only says it was positive. */
+export function centsText(cents, { positive = false } = {}) {
+  const c = BigInt(cents);
+  if (c === 0n && positive) return 'under $0.01';
+  const d = (c / 100n).toLocaleString('en-US');
+  const r = c % 100n;
+  return r === 0n ? `$${d}` : `$${d}.${String(r).padStart(2, '0')}`;
+}
+
+/** A price (priceUnits) as "$729.60". */
+export function priceText(price) {
+  const cents = (BigInt(price) + 50n) / 100n;
+  return `$${(cents / 100n).toLocaleString('en-US')}.${String(cents % 100n).padStart(2, '0')}`;
+}
+
+/** Whether `now` is more than 1% away from `first` (both priceUnits): the confirm page shows such a move before a tap (design 3.4). */
+export function priceMoved(first, now) {
+  const a = BigInt(first);
+  const b = BigInt(now);
+  const d = a > b ? a - b : b - a;
+  return d * 100n > a;
+}
+
+/**
+ * How the sender's kept balance pays a request (design 3.1, 3.2), from a scan of the kept card and the two fees the
+ * engine quotes for this card's notes: `feeChange` (to @bob + a change card) and `feeNoChange` (to @bob only). All BigInt
+ * zats; `want` is @bob's output (face + reserve). Returns { kind, keptZats, gapZats, changeZats }:
+ *  - 'covered': the balance pays it all; change goes to a fresh kept card (changeZats, 0 allowed). When the balance
+ *    covers @bob with no change output but not with one (a 1,000-zat band), @bob's output takes the rest (keptZats >
+ *    want, changeZats null): a change card for less than its own fee is worth nothing;
+ *  - 'settling': confirmed money alone is short, with the unconfirmed part it would cover: wait (blocksToWait);
+ *  - 'short': the balance pays keptZats (all of it, less the fee) into @bob's card, and gapZats comes from a wallet;
+ *  - 'none': nothing to pay from: the whole want comes from a wallet.
+ */
+export function keptPlan({ spendable, pending = 0n, want, feeChange, feeNoChange }) {
+  const s = BigInt(spendable);
+  const w = BigInt(want);
+  if (s > 0n && s >= w + BigInt(feeChange)) return { kind: 'covered', keptZats: w, gapZats: 0n, changeZats: s - w - BigInt(feeChange) };
+  if (s > 0n && s >= w + BigInt(feeNoChange)) return { kind: 'covered', keptZats: s - BigInt(feeNoChange), gapZats: 0n, changeZats: null };
+  if (BigInt(pending) > 0n && s + BigInt(pending) >= w + BigInt(feeChange)) return { kind: 'settling', keptZats: 0n, gapZats: w, changeZats: null };
+  const part = s - BigInt(feeNoChange);
+  if (s > 0n && part > 0n) return { kind: 'short', keptZats: part, gapZats: w - part, changeZats: null };
+  return { kind: 'none', keptZats: 0n, gapZats: w, changeZats: null };
+}
+
+/** "Your balance is settling, about 3 min." for blocks still to wait (25 s blocks, ZIP 218). */
+export function settlingText(blocks) {
+  const n = Math.max(1, Number(blocks) || 0);
+  return `Your balance is settling, about ${Math.max(1, Math.ceil((n * BLOCK_SECONDS) / 60))} min. New money needs 10 blocks before it can be sent again.`;
+}
+
+/** Above the sender's own day limit (design 2.2: $50 a day by default), the page asks them to type the recipient. */
+export const STEP_UP_CENTS = 5_000n;
+/** Whether this send needs the step-up: today's sends from this browser plus this one pass the limit. Unknown value: yes. */
+export function stepUpNeeded({ todayCents = 0n, thisCents = null, limitCents = STEP_UP_CENTS }) {
+  if (thisCents === null) return true;
+  return BigInt(todayCents) + BigInt(thisCents) > BigInt(limitCents);
+}
+
+/** Whether what the sender typed names the request's recipient: the handle (any case, @ optional), or the id with none. */
+export function stepUpMatches(typed, req) {
+  const t = String(typed ?? '').trim();
+  if (req.h) return normHandle(t)?.toLowerCase() === req.h.toLowerCase();
+  return normXId(t.replace(/^#/, '')) === req.to;
+}
+
+/** X compose intent replying to post `inReplyTo` (the sender's post: "Tell @bob in this thread"). Opened only by a tap. */
+export function composeReplyIntent(text, inReplyTo) {
+  return `https://x.com/intent/tweet?in_reply_to=${encodeURIComponent(inReplyTo)}&text=${encodeURIComponent(text)}`;
+}
+
+/** The top-up watch on /k ("Add to my ZecDrop balance"), from a scan of the fresh kept card: { state, text, done }. */
+export function topUpState(sum) {
+  const bal = BigInt(sum?.balanceZats ?? 0);
+  const spendable = BigInt(sum?.spendableZats ?? 0);
+  const unit = unitOf(sum?.network);
+  if (bal === 0n) return { state: 'waiting', text: isTestNetwork(sum?.network) ? 'Testnet: 10+ min after your wallet sends it.' : 'About a minute after your wallet sends it.', done: false };
+  if (spendable >= bal) return { state: 'funded', text: `${zatsToZec(bal)} ${unit} is in your balance.`, done: true };
+  return { state: 'seen', text: `${zatsToZec(bal)} ${unit} arrived. Ready to send in ${blocksWaitText(Math.max(1, Number(sum?.blocksToWait) || 1))}.`, done: false };
+}
+
+/** ZIP 321 request for an address with no amount (a top-up: any amount), `zcash:<address>`. */
+export function addressRequest(address) {
+  if (!/^[A-Za-z0-9]+$/.test(String(address ?? ''))) throw new Error('payment request: bad address');
+  return `zcash:${address}`;
+}

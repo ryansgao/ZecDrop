@@ -1,6 +1,8 @@
 // Web Worker that runs the claim engine (packages/engine, WASM): scan the card over gRPC-web, then build, prove and
 // broadcast the sweep. Proving takes tens of seconds of CPU, so it runs here, off the page's main thread.
-// Messages in:  { id, op: 'checkAddress' | 'scan' | 'passOnCard' | 'sweep' | 'status' | 'forget', ...args }
+// Messages in:  { id, op: 'checkAddress' | 'scan' | 'passOnCard' | 'sweep' | 'quote' | 'pay' | 'status' | 'forget', ...args }
+// quote / pay: a partial spend of the scanned card (packages/engine quotePayment / buildPayment; the confirm page /r):
+// outputs [{ address, zats }] in order, and a change address or null.
 // Messages out: { ready: true } once the WASM has loaded (js/engine.js starts its deadlines then), and per request
 // { id, progress } (any number), then { id, result } or { id, error }.
 import init, { broadcast, checkAddress, scanCard, txStatus } from '/lib/engine/zcard_engine.js';
@@ -30,6 +32,16 @@ self.onmessage = async ({ data: m }) => {
     }
     if (!wallet) throw new Error('scan the card first');
     if (m.op === 'passOnCard') return reply({ result: wallet.passOnCard(m.minConf) });
+    if (m.op === 'quote') return reply({ result: wallet.quotePayment(m.outputs, m.withChange, m.minConf) });
+    if (m.op === 'pay') {
+      const pay = wallet.buildPayment(m.outputs, m.change ?? null, m.minConf, progress);
+      // As for a sweep: the txid and expiry go out before the broadcast, so a lost answer still leaves them known.
+      progress({ stage: 'broadcasting', txid: pay.txid, targetHeight: pay.targetHeight, expiryHeight: pay.expiryHeight, feeZats: pay.feeZats });
+      await broadcast(m.endpoint, pay.rawHex);
+      progress({ stage: 'broadcast', txid: pay.txid });
+      const { rawHex, ...rest } = pay;
+      return reply({ result: rest });
+    }
     if (m.op === 'sweep') {
       const sweep = wallet.buildSweep(m.to, m.minConf, progress);
       // The txid and expiry go out before the broadcast: if its answer is lost, the page still knows what may be on
