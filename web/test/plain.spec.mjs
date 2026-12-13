@@ -659,9 +659,8 @@ test('a made card goes out of date when the form changes; Make card and leaving 
   // Copied: no more asking; Make card makes a fresh card for 0.07.
   await toStep(page, 2);
   await toStep(page, 3);
-  await page.locator('#bearer-result .step-3 details.fold > summary').click(); // testnet: the Zodl form is in Details
-  await page.locator('#copy-link').click();
-  await expect(page.locator('#copy-link')).toHaveText('Copied: send it privately');
+  await page.locator('#copy-bearer-here-2').click(); // testnet: the card link for this site is the step's Copy link
+  await expect(page.locator('#copy-bearer-here-2')).toHaveText('Copied');
   expect(await page.evaluate(() => {
     const e = new Event('beforeunload', { cancelable: true });
     dispatchEvent(e);
@@ -682,8 +681,7 @@ test('a funded card whose link was copied: Make card still asks before replacing
   await makeBearer(page, '0.05');
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'funded');
   await toStep(page, 3);
-  await page.locator('#bearer-result .step-3 details.fold > summary').click(); // testnet: the Zodl form is in Details
-  await page.locator('#copy-link').click();
+  await page.locator('#copy-bearer-here-2').click(); // testnet: the card link for this site is the step's Copy link
   const asked = [];
   page.once('dialog', (d) => {
     asked.push(d.message());
@@ -1160,7 +1158,7 @@ test('design Z2 recheck: an empty card offers only Check again (no claim choices
   expect(await ambers(page)).toEqual(['amount-recheck']);
 });
 
-test('design Z2 recheck: Send by message on testnet, step 3: the link for this site is the card link and the one amber button; the Zodl form stays, second and plain', async ({ page, baseURL }) => {
+test('design Z2 recheck: Send by message on testnet, step 3: the link for this site is the card link and the one amber button; no Copy for the Zodl form, which nothing opens on testnet (Z2 G4)', async ({ page, baseURL }) => {
   await makeBearer(page);
   const link = await page.locator('#bearer-link').inputValue();
   await toStep(page, 3);
@@ -1170,16 +1168,13 @@ test('design Z2 recheck: Send by message on testnet, step 3: the link for this s
   await expect(page.locator('#bearer-result .step-3 .ticket .row:visible')).toHaveCount(1);
   await expect(page.locator('#bearer-result .step-3 .ticket #bearer-here-row')).toBeVisible();
   await expect(page.locator('#bearer-link-row')).toBeHidden();
+  // Its Details has no Copy for the Zodl form either: nothing opens that form on testnet (design Z2 G4).
   await page.locator('#bearer-result .step-3 details.fold > summary').click();
-  await expect(page.locator('#bearer-result .step-3 details.fold #bearer-link-row')).toBeVisible();
-  await expect(page.locator('#bearer-zodl-name')).toBeVisible();
-  await expect(page.locator('#bearer-link-line')).toHaveText('For Zodl on mainnet. Nothing opens it on testnet yet.');
-  await expect(page.locator('#copy-link')).toHaveText('Copy');
+  await expect(page.locator('#bearer-link-row')).toBeHidden();
+  await expect(page.locator('#copy-link')).toBeHidden();
   await expect(page.locator('#bearer-result .step-3 .mirror .wl:visible')).toHaveCount(1); // the waiting row has its line
   await page.locator('#copy-bearer-here-2').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${baseURL}/c#${link.split('#')[1]}`);
-  await page.locator('#copy-link').click(); // D4: Copy link still hands out the gift.zodl.com form
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
 });
 
 test('design Z2 recheck: the step indicator sits at the right on every step, with or without Back; headlines wrap balanced, never a one-word last line', async ({ page }) => {

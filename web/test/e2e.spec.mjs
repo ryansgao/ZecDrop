@@ -1640,9 +1640,6 @@ test('Send by message (default): card made in the browser, plain gift.zodl.com l
   const link = await page.locator('#bearer-link').inputValue();
   expect(link).toMatch(/^https:\/\/gift\.zodl\.com\/#v=1&key=zgifttest1[02-9ac-hj-np-z]+&height=\d+&amount=0\.05$/);
   await toStep(page, 3);
-  await page.locator('#bearer-result .step-3 details.fold > summary').click(); // testnet: the Zodl form is in Details
-  await page.locator('#copy-link').click();
-  expect(await clipboard(page)).toBe(link);
   const scure = giftSecret(link, 't'); // 32 bytes, HRP zgifttest, decoded independently of packages/card
   const parsed = await wasmParse(page, link);
   expect(parsed.secretHex).toBe(scure.hex);
@@ -1651,11 +1648,11 @@ test('Send by message (default): card made in the browser, plain gift.zodl.com l
   await expect(page.locator('#bearer-address')).toHaveText(parsed.address);
   await expect(page.locator('#bearer-result .fund-amount')).toHaveText('0.0501');
   // The share button exists only where the browser has a share sheet. On testnet the step's primary is the copy of the
-  // link for this site (no Zodl build opens the card, H1-F4); Copy link (the gift.zodl.com form, D4) is a pill beside it.
+  // link for this site (no Zodl build opens the card, H1-F4); the gift.zodl.com form has no Copy there (design Z2 G4).
   const canShare = await page.evaluate(() => typeof navigator.share === 'function');
   expect(await page.locator('#share-link').isVisible()).toBe(canShare);
   await expect(page.locator('#bearer-actions #copy-bearer-here-2')).toHaveClass(/\bprimary\b/);
-  await expect(page.locator('#bearer-link-row #copy-link')).toHaveClass(/\bpill\b/);
+  await expect(page.locator('#bearer-link-row')).toBeHidden(); // no Copy for the Zodl form on testnet (design Z2 G4)
   await toStep(page, 2);
   await page.locator('#copy-bearer-address').click();
   expect(await clipboard(page)).toBe(parsed.address);

@@ -717,9 +717,10 @@ async function makeBearer(live) {
   setText('bearer-link-line', testnet ? 'For Zodl on mainnet. Nothing opens it on testnet yet.' : "Hidden here because it's the money.");
   if (testnet) {
     // Testnet (H1-F4): no Zodl build opens the card, so the link for this site is the card link and the step's one amber
-    // button. The gift.zodl.com form that Copy link and Share hand out (D4) stays, in the step's Details: nothing on
-    // testnet opens it, so it is not a row beside the card link (design Z2 recheck).
+    // button. The gift.zodl.com form gets no Copy at all: nothing on testnet opens it (design Z2 G4). Share, which hands
+    // out that form (D4), stays in the step's Details.
     $('bearer-result').querySelector('.step-3 details.fold').append($('bearer-link-row'));
+    show('bearer-link-row', false);
     $('copy-bearer-here-2').className = 'primary';
     $('copy-bearer-here-2').textContent = 'Copy link';
     $('bearer-actions').prepend($('copy-bearer-here-2'));
@@ -734,6 +735,7 @@ async function makeBearer(live) {
     $('share-link').className = 'pill';
     show('share-zodl-row', canShare);
   } else {
+    show('bearer-link-row', true);
     $('bearer-result').querySelector('.step-3 .ticket').prepend($('bearer-link-row'));
     $('bearer-link-row').after($('bearer-here-row'));
     $('copy-bearer-here-2').className = 'pill';
