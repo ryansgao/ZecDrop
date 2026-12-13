@@ -276,7 +276,7 @@ test('the "Fund it" step says what is true: the ask, then the missing amount, th
   const front = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(status).toHaveAttribute('data-state', 'waiting');
   await expect(ask).toBeVisible();
-  await expect(ask).toHaveText('Includes a 0.0001 fee reserve for the claim, so they get at least 0.05 testnet ZEC.');
+  await expect(ask).toHaveText("Includes 0.0001 for the claim's network fee, so they get at least 0.05 testnet ZEC.");
   await expect(page.locator('#bearer-result h1 .fund-amount')).toHaveText('0.0501');
   await expect(page.locator('#bearer-result .step-2 h1')).toHaveText('Pay 0.0501 testnet ZEC', { useInnerText: true });
   await expect(done).toBeHidden();

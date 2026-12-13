@@ -198,7 +198,7 @@ test('H1 fix 14/15: the /d pages use the site stylesheet, a <main> and the ZecDr
     `<meta http-equiv="refresh" content="0; url=${target}">`,
     '',
   ].join('\n'));
-  assert.ok(html.includes(`<h1>Opening your card…</h1>`));
+  assert.ok(html.includes(`<h1>Your card is ready</h1>`));
   assert.ok(html.includes(`<div class="actions"><a class="button primary" href="${target}">Open the card</a></div>`));
 
   const missing = await fetch(`${s.base}/d/AAAAAAAAAAAAAAAA`);

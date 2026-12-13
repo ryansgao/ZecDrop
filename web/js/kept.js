@@ -98,10 +98,11 @@ function row(r) {
   const li = document.createElement('li');
   li.dataset.link = r.f;
   const p = document.createElement('p');
-  // The amount leads when this browser knows it (rows kept the same day then differ); the date goes under it.
+  // The amount leads when this browser knows it (rows kept the same day then differ); else the row is titled "Card".
+  // The date is always the muted line under it, so every row reads the same way.
   const amount = keptAmountText(r);
-  p.textContent = amount || keptRowText(r);
-  const sub = [amount ? keptRowText(r) : '', r.local ? 'this browser only' : ''].filter(Boolean).join(' · ');
+  p.textContent = amount || 'Card';
+  const sub = [keptRowText(r), r.local ? 'this browser only' : ''].filter(Boolean).join(' · ');
   if (sub) {
     const l2 = document.createElement('span');
     l2.className = 'l2';

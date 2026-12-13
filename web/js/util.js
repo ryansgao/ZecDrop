@@ -68,13 +68,14 @@ export function parseSendFragment(hash) {
 }
 
 /**
- * Which send mode the page opens in. A bot link (#to= / #from=, FORMAT-v1 §6) is the X flow ("x"); anything else
- * opens in "Send by message" ("bearer"), the default for private channels.
+ * Which send mode the page opens in. A bot link (#to= / #from=, FORMAT-v1 §6) is the X flow ("x"), and so is #mode=x
+ * (the landing page's Send ZEC, which offers sending to an X account); anything else opens in "Send by message"
+ * ("bearer"), the default for private channels.
  */
 export function sendModeFor(hash) {
   try {
     const m = parseFragment(hash);
-    return m.has('to') || m.has('from') ? 'x' : 'bearer';
+    return m.has('to') || m.has('from') || m.get('mode') === 'x' ? 'x' : 'bearer';
   } catch {
     return 'bearer';
   }
@@ -152,7 +153,7 @@ export function unitOf(network) {
 }
 
 /** Send page: the recipient is the reclaim account too (a card to yourself; signing in fills the reclaim field). */
-export const RECLAIM_IS_RECIPIENT_TEXT = 'The take-back account is the person you\'re sending to. Sending to yourself? Empty "Take-back account".';
+export const RECLAIM_IS_RECIPIENT_TEXT = 'The take-back account is the person you\'re sending to. Sending to yourself? Clear the take-back account.';
 
 /** Send page, sender not signed in: what the claim page's From row will show (fromClaimText of the link's from=). */
 export function unsignedSenderLine(from) {
@@ -396,16 +397,17 @@ export function cardChainState({
       };
     }
     const confirmMin = Math.max(1, Math.ceil((Math.max(1, minConfirmations) * BLOCK_SECONDS) / 60));
-    const shows = isTestNetwork(network)
-      ? 'Test-network payments can take 10 minutes or more.'
-      : "A payment shows up about a minute after it's sent.";
-    // One sentence above the card (the heading already says it is empty); the timing of the claim goes in the waiting
-    // row inside the card (`waitLine`, design Z2).
+    // One time on the screen (design Z2 recheck 2: "10 minutes or more" above the card and "about 5 minutes after it
+    // shows up" in it read as two answers): the sentence above the card says what is there, the waiting row inside it
+    // how long a payment takes to arrive and be ready to claim (`waitLine`).
+    const ready = isTestNetwork(network)
+      ? 'On the test network a payment can take 10 minutes or more to arrive and be ready to claim.'
+      : `A payment is ready to claim about ${confirmMin + 1} minutes after it's sent.`;
     return {
       state: 'unfunded',
       text: 'Not there yet',
-      warn: `${stated ? `The link says ${stated} ${unit}.` : 'Nothing has arrived yet.'} ${shows}`,
-      waitLine: `It can be claimed about ${confirmMin} minutes after it shows up. Tap Check again then; if it stays empty, ask the sender.`,
+      warn: `${stated ? `The link says ${stated} ${unit}. ` : ''}Nothing has arrived yet.`,
+      waitLine: `${ready} Tap Check again then; if it stays empty, ask the sender.`,
     };
   }
   const wait = blocksToWait > 0 ? `in ${blocksWaitText(blocksToWait)}` : 'in a few minutes';

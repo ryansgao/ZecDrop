@@ -184,7 +184,7 @@ ${url ? `<meta property="og:url" content="${esc(url)}">\n` : ''}<meta name="twit
 <meta http-equiv="refresh" content="0; url=${esc(target)}">
 ${STYLESHEET}
 </head>
-${dropBody(`<h1>Opening your card…</h1>
+${dropBody(`<h1>Your card is ready</h1>
 <p class="sub">${esc(title)}.</p>
 <div class="actions"><a class="button primary" href="${esc(target)}">Open the card</a></div>`)}
 </html>

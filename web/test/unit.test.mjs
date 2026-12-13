@@ -199,6 +199,8 @@ test('send mode: bot links open in Post mode, everything else in Send by message
   assert.equal(sendModeFor(''), 'bearer');
   assert.equal(sendModeFor('#a=0.5'), 'bearer');
   assert.equal(sendModeFor('#garbage'), 'bearer');
+  assert.equal(sendModeFor('#mode=x'), 'x'); // the landing page's Send ZEC
+  assert.equal(sendModeFor('#mode=bearer'), 'bearer');
 });
 
 // Send by message: the link the page hands out, built by the same card WASM the page loads (packages/card/pkg).
@@ -639,9 +641,9 @@ test('empty card: claimed, not funded yet, and a server that is behind each say 
   const unfunded = cardChainState({ stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: FRESH, minConfirmations: 10, network: 'm' }, NOW);
   assert.equal(unfunded.state, 'unfunded');
   assert.equal(unfunded.text, 'Not there yet');
-  // Design Z2: one sentence above the card; when it can be claimed and the next step are the waiting row's line.
-  assert.equal(unfunded.warn, "The link says 0.05 ZEC. A payment shows up about a minute after it's sent.");
-  assert.equal(unfunded.waitLine, 'It can be claimed about 5 minutes after it shows up. Tap Check again then; if it stays empty, ask the sender.');
+  // Design Z2: one sentence above the card; one time, when it can be claimed, and the next step are the waiting row's line.
+  assert.equal(unfunded.warn, 'The link says 0.05 ZEC. Nothing has arrived yet.');
+  assert.equal(unfunded.waitLine, "A payment is ready to claim about 6 minutes after it's sent. Tap Check again then; if it stays empty, ask the sender.");
   assert.doesNotMatch(unfunded.warn, /already claimed|has left/);
   // A server whose newest block is old, or that is below the card's birthday, cannot see the money: not "empty".
   const stale = cardChainState({ balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 40 * 60 }, NOW);
@@ -1499,8 +1501,7 @@ test('signed-out sender line says what the claim page will show: "the link says"
 
 test('a card to yourself: the reclaim error names the field to empty and why, and the send page uses it', () => {
   const label = readFileSync(new URL('../send.html', import.meta.url), 'utf8').match(/<label for="from">([^<]+)<\/label>/)[1];
-  assert.ok(RECLAIM_IS_RECIPIENT_TEXT.includes(`"${label}"`), 'names the field by its label');
-  assert.match(RECLAIM_IS_RECIPIENT_TEXT, /\bEmpty\b/);
+  assert.ok(RECLAIM_IS_RECIPIENT_TEXT.includes(`Clear the ${label.toLowerCase()}.`), 'names the field by its label');
   assert.match(RECLAIM_IS_RECIPIENT_TEXT, /to yourself/);
   const send = readFileSync(new URL('../js/send.js', import.meta.url), 'utf8');
   assert.match(send, /fail\(RECLAIM_IS_RECIPIENT_TEXT, 'from'\)/); // shown under the take-back field
@@ -1649,11 +1650,12 @@ test('H1 fix 9: wait times on the test network say 10 minutes or more (mainnet k
   const NOW = 1_765_000_000_000;
   const args = { stated: '0.05', balanceZats: 0, spendableZats: 0, spentZats: 0, tip: 1000, birthday: 990, tipTime: NOW / 1000 - 30, minConfirmations: 10 };
   const tst = cardChainState({ ...args, network: 'testnet' }, NOW);
-  const t = tst.warn;
-  assert.match(t, T10);
-  assert.doesNotMatch(t, /about a minute/);
+  const t = tst.waitLine;
+  assert.match(t, /^On the test network a payment can take 10 minutes or more to arrive and be ready to claim\./);
+  assert.doesNotMatch(t, /about \d+ minutes/);
+  assert.doesNotMatch(tst.warn, /minute/); // one time on the screen (design Z2 recheck 2)
   assert.match(tst.waitLine, /Tap Check again then; if it stays empty, ask the sender\.$/);
-  assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).warn, /about a minute after it's sent/);
+  assert.match(cardChainState({ ...args, network: 'mainnet' }, NOW).waitLine, /about 6 minutes after it's sent/);
   // Claim page, a sent sweep before its first block (title «Waiting for the first block», watchTitleText).
   assert.equal(watchLineText({ kind: 'send', network: 't' }), 'On the test network this can take 10 minutes or more.');
   assert.equal(watchLineText({ kind: 'send', network: 't', sinceMs: Date.now() - 4 * 60_000 }),

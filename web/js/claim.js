@@ -159,6 +159,12 @@ function showBadLink(e) {
   badLinkTitle = "This link can't be opened";
   setText('title', badLinkTitle);
   setTextWithDetails('bad-link', BAD_LINK_TEXT, errorLine(e));
+  // The button first, its Technical details under it, as on every other screen.
+  const tech = $('bad-link').querySelector('details');
+  if (tech) {
+    tech.classList.add('fold');
+    tech.before($('bad-link-home'));
+  }
   show('bad-link', true);
 }
 
@@ -168,6 +174,7 @@ if (state.link) {
   // refuses to open; either way the amount shown after opening is the card's balance on the chain.
   setText('from', fromClaimText(l.from));
   setText('from-l2', l.from ? FROM_UNCHECKED : '');
+  show('from-row', !!l.from); // no sender named: no From row (a bold "Not shown" read like a fault)
   setText('amount-note', amountBeforeOpenText(l.amount, l.network));
   setText('amount-l2', amountBeforeOpenLine(l.amount));
   setText('network', NETWORK_NAME[l.network]);
@@ -180,6 +187,7 @@ if (state.link) {
     if (!who) return;
     setText('from', fromCheckedText(who));
     setText('from-l2', FROM_CHECKED);
+    show('from-row', true);
     $('from').classList.add('ok');
     $('from').dataset.checked = '1';
     state.checkedHandle = shownHandle(who.handle);
@@ -542,11 +550,20 @@ function showAmount(sum) {
   // Emptied by this page's own sweep: the result below says where the money went; no "ask the sender" warning.
   if (st.state === 'claimed' && minedSweep(sum)) Object.assign(st, { text: 'Moved out by your claim on this page.', warn: '' });
   show('claimed-kept', st.state === 'claimed' && !!st.warn && !!here.keepable); // the warning's "Your kept cards", as a link
-  setText(row, st.text);
+  // One amount story (design Z2 recheck 2): once it can move, the heading and the big number are what a claim gives
+  // (the engine's sweep, after the network fee), the same figure Send and Pass it on move; the balance and the fee are
+  // the line under it.
+  const bal = BigInt(sum.balanceZats);
+  const sweep = BigInt(sum.sweepZats ?? 0);
+  const gets = st.state === 'ready' && sweep > 0n && sweep < bal ? sweep : null;
+  const unit = unitOf(state.net);
+  setText(row, gets === null ? st.text
+    : `${st.text} The ${zatsToZec(bal - sweep)} ${unit} network fee comes out of the ${zatsToZec(bal)} on the card.`);
   if (st.waitLine) setText('empty-line', st.waitLine);
   $(row).dataset.zats = String(sum.balanceZats);
+  $(row).dataset.gets = gets === null ? '' : String(gets);
   $(row).dataset.state = st.state;
-  setDisplay(st.state === 'claimed' ? '0' : st.state === 'behind' ? '—' : zatsToZec(BigInt(sum.balanceZats)));
+  setDisplay(st.state === 'claimed' ? '0' : st.state === 'behind' ? '—' : zatsToZec(gets ?? bal));
   // An empty plain card: what the link says and how long a payment takes are the screen's sub-line.
   const emptyPlain = !state.link && st.state === 'unfunded';
   setText('opened-as', emptyPlain ? st.warn : state.plainSub ?? $('opened-as').textContent);
@@ -1863,7 +1880,7 @@ function paintTitle() {
   else if (vis('new-card')) t = 'Pass it on';
   else if (vis('opened')) {
     const st = $('opened-amount').dataset.state;
-    const z = $('opened-amount').dataset.zats;
+    const z = $('opened-amount').dataset.gets || $('opened-amount').dataset.zats;
     if (st === 'unfunded') t = 'Nothing on this card yet';
     else if (st === 'claimed') t = 'Already claimed';
     else if (st === 'behind' || st === 'checking' || !z || z === '0') t = 'Your card is open';
@@ -1873,7 +1890,30 @@ function paintTitle() {
   else return;
   if ($('title').textContent !== t) $('title').textContent = t;
 }
-new MutationObserver(() => { paintTitle(); paintBack(); placeBalance(); }).observe(document.querySelector('main'), {
-  subtree: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'data-zats', 'class'],
+/**
+ * Where the screen's amber button sits (design Z2 recheck 2: always under the ticket, never inside it): on an empty
+ * card, Check again leaves the ticket's row; once Pass it on has moved the money, the new card's Copy link is the
+ * screen's primary (handing the new link over is what is left to do).
+ */
+function placePrimary() {
+  const empty = $('opened-amount').dataset.state === 'unfunded';
+  const recheck = $('amount-recheck');
+  if (empty && recheck.parentElement.id === 'recheck-row') $('opened-ticket').after(recheck);
+  if (!empty && recheck.parentElement.id !== 'recheck-row') $('recheck-row').append(recheck);
+  const moved = !$('new-card').hidden && !$('tx').hidden;
+  const testnet = (state.net ?? state.link?.network) !== 'm';
+  const copy = testnet ? $('copy-new-here') : $('copy-new');
+  const home = testnet ? $('new-here-row') : $('new-link-row');
+  if (moved && copy.parentElement === home) {
+    $('new-card').after(copy);
+    copy.className = 'primary new-copy';
+  }
+  if (!moved && copy.parentElement !== home) {
+    home.append(copy);
+    copy.className = 'pill';
+  }
+}
+new MutationObserver(() => { paintTitle(); paintBack(); placeBalance(); placePrimary(); }).observe(document.querySelector('main'), {
+  subtree: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'data-zats', 'data-gets', 'class'],
 });
 paintTitle();

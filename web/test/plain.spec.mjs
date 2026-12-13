@@ -102,9 +102,9 @@ async function makeBearer(page, amount = '0.05') {
 test('Send by message: funding steps name no wallet the test network cannot use, and the take-back is this site\'s claim page with its link (item 3)', async ({ page, baseURL }) => {
   await makeBearer(page);
   const ask = page.locator('#bearer-result .fund-ask');
-  await expect(ask).toContainText('Includes a 0.0001 fee reserve for the claim');
+  await expect(ask).toContainText("Includes 0.0001 for the claim's network fee");
   await expect(ask).not.toContainText('Zodl');
-  await expect(page.locator('#bearer-result .testnet-line')).toHaveText('Pay from a testnet wallet. Store apps use mainnet only.');
+  await expect(page.locator('#bearer-result .step-2 .testnet-line')).toHaveText('Pay from a testnet wallet. Store apps use mainnet only.');
   const link = await page.locator('#bearer-link').inputValue();
   await expect(page.locator('#bearer-result')).toContainText('To take it back, open your copy on this site and use Send to my Zcash address.');
   await expect(page.locator('#bearer-result')).not.toContainText('redeeming the same link in your Zodl');
@@ -115,6 +115,7 @@ test('Post to @handle: the reclaim field\'s placeholder fits a phone and its hel
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto('/s');
   await page.locator('#mode-x').check();
+  await page.locator('#from-open').click(); // signed out, the take-back field opens on request (design Z2 recheck 2)
   await expect(page.locator('#from')).toHaveAttribute('placeholder', '@yourhandle');
   expect(await page.locator('#from').evaluate((el) => {
     const c = document.createElement('canvas').getContext('2d');
@@ -1072,6 +1073,9 @@ test('H1-F3: the share sheet for a testnet card (Send by message, and Pass it on
   const want = `I sent you testnet ZEC (no value). To claim it, change gift.zodl.com/ in the link to ${host}/c and open it in your browser.`;
   await makeBearer(page);
   await toStep(page, 3);
+  // On testnet Share sends the Zodl form, so it sits with that form in Details (design Z2 recheck 2).
+  await page.locator('#bearer-result .step-3 details.fold summary').click();
+  await expect(page.locator('#share-zodl-row')).toContainText(`they change gift.zodl.com/ in it to ${host}/c`);
   await page.locator('#share-link').click();
   let shared = await page.evaluate(() => window.__shared);
   expect(shared).toEqual([{ title: 'ZEC gift card', text: want, url: await page.locator('#bearer-link').inputValue() }]);
@@ -1100,7 +1104,7 @@ test('design Z2 recheck: an opened testnet card has one amber button, no Zodl st
   const newLink = `https://gift.zodl.com/#${bearerFragment('t', 5, '0.2499')}`;
   await stubEngine(page, { scan: [{ result: summary() }], passOnCard: [{ result: { link: newLink, address: cardWasm.parseLink(newLink).address, amount: '0.2499' } }] });
   await openBearerCard(page, 44);
-  await expect(page.locator('#title')).toHaveText('0.2501 testnet ZEC is yours');
+  await expect(page.locator('#title')).toHaveText('0.25 testnet ZEC is yours'); // what a claim gives, after the network fee
   expect(await ambers(page)).toEqual(['send-start']); // no Keep on a plain card: Send is the one amber button
   await expect(page.locator('#pass-start')).toBeVisible();
   await expect(page.locator('#copy-gift')).toBeHidden(); // no Zodl step on testnet (H1-F4)
@@ -1149,8 +1153,8 @@ test('design Z2 recheck: an empty card offers only Check again (no claim choices
   await stubEngine(page, { scan: [{ result: summary({ balanceZats: 0, spendableZats: 0, notes: 0, spendableNotes: 0, sweepZats: 0, feeZats: 0, passOnFaceZats: null }) }] });
   await openBearerCard(page, 45);
   await expect(page.locator('#title')).toHaveText('Nothing on this card yet');
-  await expect(page.locator('#opened-as')).toHaveText('The link says 0.25 testnet ZEC. Test-network payments can take 10 minutes or more.');
-  await expect(page.locator('#empty-line')).toHaveText('It can be claimed about 5 minutes after it shows up. Tap Check again then; if it stays empty, ask the sender.');
+  await expect(page.locator('#opened-as')).toHaveText('The link says 0.25 testnet ZEC. Nothing has arrived yet.');
+  await expect(page.locator('#empty-line')).toHaveText('On the test network a payment can take 10 minutes or more to arrive and be ready to claim. Tap Check again then; if it stays empty, ask the sender.');
   for (const id of ['#send-start', '#pass-start', '#keep-start', '#copy-gift', '#amount-row']) await expect(page.locator(id)).toBeHidden();
   expect(await ambers(page)).toEqual(['amount-recheck']);
 });
@@ -1177,7 +1181,7 @@ test('design Z2 recheck: Send by message on testnet, step 3: the link for this s
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
 });
 
-test('design Z2 recheck: the step indicator sits at the right on every step, with or without Back; headlines wrap only when the line is full', async ({ page }) => {
+test('design Z2 recheck: the step indicator sits at the right on every step, with or without Back; headlines wrap balanced, never a one-word last line', async ({ page }) => {
   await page.goto('/s#to=1234&a=0.05');
   await expect(page.locator('#height')).not.toHaveValue('');
   const rightGap = () => page.evaluate(() => {
@@ -1192,5 +1196,5 @@ test('design Z2 recheck: the step indicator sits at the right on every step, wit
   await waitMade(page, '#result');
   await expect(page.locator('#to-step-1')).toBeVisible(); // step 2: Back at the left
   expect(await rightGap()).toBe(0);
-  expect(await page.locator('h1').first().evaluate((el) => getComputedStyle(el).textWrap || getComputedStyle(el).textWrapMode)).toMatch(/^wrap/);
+  expect(await page.locator('h1').first().evaluate((el) => getComputedStyle(el).textWrap || getComputedStyle(el).textWrapMode)).toMatch(/balance/);
 });

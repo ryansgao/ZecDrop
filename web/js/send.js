@@ -85,6 +85,7 @@ const unitOf = (network) => (network === 'm' ? 'ZEC' : 'testnet ZEC');
 function showUnit(network) {
   for (const el of document.querySelectorAll('.unit-name')) el.textContent = unitOf(network);
   for (const el of document.querySelectorAll('.testnet-line')) el.hidden = network === 'm';
+  for (const el of document.querySelectorAll('.mainnet-line')) el.hidden = network !== 'm';
 }
 showUnit($('network').value);
 $('network').addEventListener('change', () => {
@@ -454,6 +455,27 @@ $('from').addEventListener('input', () => {
 $('from').addEventListener('change', lookupFrom);
 if ($('from').value) lookupFrom();
 
+/**
+ * One way to say who you are (design Z2 recheck 2): signing in makes the take-back account you, shown as a line with
+ * Change; the take-back field itself shows only when asked for (Take it back without signing in, Change), when it holds
+ * another account (a send link's from=, a value typed earlier), or when a form error is about it.
+ */
+let fromOpen = false;
+function drawFromField() {
+  const v = $('from').value.trim();
+  const own = !!sender && v === String(sender.x_id);
+  const field = fromOpen || (!!v && !own);
+  show('from-field', field);
+  show('from-open', !field);
+  $('from-open').textContent = own ? 'Change' : 'Take it back without signing in';
+}
+$('from-open').addEventListener('click', () => {
+  fromOpen = true;
+  drawFromField();
+  $('from').focus();
+});
+drawFromField();
+
 /** The link named a reclaim account other than the signed-in sender: say so, and use the sender's own account. */
 function fromNote() {
   const me = signedInId();
@@ -494,6 +516,7 @@ function setSender(s) {
     }
   }
   if (state.reclaim) lookupFrom(); // re-word "the account you are signed in with"
+  drawFromField();
   fromNote();
 }
 
@@ -584,7 +607,11 @@ $('sender-signout').addEventListener('click', async () => {
 
 /** Shows a form error under the part of the form it is about: the take-back field (`near` 'from'), else Make card. */
 function fail(msg, near = null) {
-  if (near === 'from') $('from-confirm-row').after($('form-error'));
+  if (near === 'from') {
+    fromOpen = true; // the error is about the take-back field: it shows
+    drawFromField();
+    $('from-confirm-row').after($('form-error'));
+  }
   else $('make').after($('form-error'));
   setText('form-error', msg);
   show('form-error', true);
@@ -699,7 +726,13 @@ async function makeBearer(live) {
     $('copy-link').className = 'pill';
     $('copy-link').textContent = 'Copy';
     $('bearer-link-row').append($('copy-link'));
-    $('share-link').className = 'secondary';
+    // Share hands out the same gift.zodl.com form (D4), so on testnet it sits with that form in Details and says what
+    // the friend does with it, instead of a second button under Copy link that looks alike (design Z2 recheck 2).
+    $('bearer-link-row').after($('share-zodl-row'));
+    setText('share-zodl-line', `Your share sheet sends the Zodl form with a note: to open it, they change gift.zodl.com/ in it to ${location.host}/c.`);
+    $('share-zodl-row').append($('share-link'));
+    $('share-link').className = 'pill';
+    show('share-zodl-row', canShare);
   } else {
     $('bearer-result').querySelector('.step-3 .ticket').prepend($('bearer-link-row'));
     $('bearer-link-row').after($('bearer-here-row'));
@@ -707,6 +740,8 @@ async function makeBearer(live) {
     $('copy-bearer-here-2').textContent = 'Copy';
     $('bearer-here-row').append($('copy-bearer-here-2'));
     $('copy-link').textContent = 'Copy link';
+    $('bearer-actions').append($('share-link'));
+    show('share-zodl-row', false);
     $('share-link').className = 'primary';
     // No share sheet: Copy link is the share step's one amber button, under the ticket (presentation only).
     if (canShare) {
@@ -1080,6 +1115,17 @@ function startFunding(section, card, { amount, network }) {
   $(section).querySelector('.fund-after-slot').append($('fund-after'));
   $(section).querySelector('.step-2 details.fold ul').prepend($('request-row')); // the pay screen keeps one secondary
   show('request-row', true);
+  // Store wallet apps are mainnet only (and Zodl iOS refuses zcash: links), so on testnet "Open in a wallet app" is a
+  // line in Details, not a button under the QR (design Z2 recheck 2: the same dead end as the testnet Zodl buttons).
+  if (network === 'm') {
+    $('fund-uri').className = 'button secondary';
+    $('fund-after').append($('fund-uri'));
+  } else {
+    $('fund-uri').className = '';
+    $('uri-row').append($('fund-uri'));
+    $('request-row').after($('uri-row'));
+  }
+  show('uri-row', network !== 'm');
   show('fund-warn', false);
   show('fund-check-error', false);
   show('fund-pay', true);

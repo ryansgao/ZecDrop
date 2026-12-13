@@ -51,7 +51,7 @@
         <div class="ticket-split"></div>
         <p class="label" id="from-you">From you</p>
         <div id="sender-signin" class="row" hidden>
-          <span class="v line ink">Sign in so they see it's from you.</span>
+          <span class="v line ink">Sign in so they see it's from you and you can take it back.</span>
           <button id="sender-signin-btn" class="pill" type="button">Sign in with X</button>
         </div>
         <div id="sender-mock" class="mock-box" hidden>
@@ -63,12 +63,13 @@
         </div>
         <p id="sender-session" class="row" hidden><span class="v">From <b id="sender-name"></b> <span class="okmark">✓</span></span> <button id="sender-signout" class="linkish" type="button">Sign out</button></p>
         <div id="sender-error" class="error" role="alert" hidden></div>
-        <div class="field">
+        <div class="field" id="from-field" hidden>
           <label for="from">Take-back account</label>
           <input id="from" inputmode="text" autocomplete="off" spellcheck="false" placeholder="@yourhandle">
         </div>
         <p class="line" id="from-help">This X account can take the money back until it's claimed. Leave empty for none.</p>
         <div id="from-info" class="info" hidden></div>
+        <div class="links"><button id="from-open" class="textlink" type="button">Take it back without signing in</button></div>
         <div id="from-note" class="alert note" hidden></div>
         <label id="from-confirm-row" class="check" hidden><input type="checkbox" id="from-confirm"><span>This is my own X account.</span></label>
       </div>
@@ -107,7 +108,7 @@
   <section id="bearer-result" hidden>
     <div class="step-2">
       <h1 tabindex="-1"><span class="h-pay">Pay <span class="fund-amount"></span> <span class="unit-name">testnet ZEC</span></span><span class="h-seen">Payment seen</span><span class="h-paid">Paid</span><span class="h-claimed">Already claimed</span></h1>
-      <p class="sub fund-ask">Includes a 0.0001 fee reserve for the claim, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
+      <p class="sub fund-ask">Includes 0.0001 for the claim's network fee, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
       <p class="sub fund-done" hidden></p>
       <p class="stale-note alert note" role="status" hidden></p>
       <div class="ticket pay">
@@ -145,10 +146,13 @@
       <details class="fold">
         <summary>Details</summary>
         <ul>
-          <li>They can paste it into Zodl → Redeem Gift Card (mainnet).</li>
-          <li>Tapping the link doesn't redeem it; it has to be pasted.</li>
+          <li class="testnet-line">They open it in their browser and claim it on this site. No app needed.</li>
+          <li class="testnet-line">No Zodl build opens test cards yet.</li>
+          <li class="mainnet-line">They can paste it into Zodl → Redeem Gift Card.</li>
+          <li class="mainnet-line">Tapping the link doesn't redeem it; it has to be pasted.</li>
           <li>To take it back, open your copy on this site and use Send to my Zcash address.</li>
         </ul>
+        <div class="row" id="share-zodl-row" hidden><span class="v">Share the Zodl form<span class="l2" id="share-zodl-line">Your share sheet sends the Zodl form with a note: to open it, they change gift.zodl.com/ in it to this site's /c.</span></span></div>
       </details>
     </div>
   </section>
@@ -156,7 +160,7 @@
   <section id="result" hidden>
     <div class="step-2">
       <h1 tabindex="-1"><span class="h-pay">Pay <b id="fund-amount" class="fund-amount"></b> <span class="unit-name">testnet ZEC</span></span><span class="h-seen">Payment seen</span><span class="h-paid">Paid</span><span class="h-claimed">Already claimed</span></h1>
-      <p class="sub fund-ask">Includes a 0.0001 fee reserve for the claim, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
+      <p class="sub fund-ask">Includes 0.0001 for the claim's network fee, so they get at least <span class="face-amount"></span> <span class="unit-name">testnet ZEC</span>.</p>
       <p class="sub fund-done" hidden></p>
       <p class="stale-note alert note" role="status" hidden></p>
       <div class="ticket pay">
@@ -232,6 +236,7 @@
     <a id="fund-uri" class="button secondary">Open in a wallet app</a>
   </div>
   <!-- Moved to the top of the shown result's step-2 Details by js/send.js: the pay screen keeps one secondary button. -->
+  <li id="uri-row" hidden></li>
   <li id="request-row" hidden><button id="copy-request" class="textlink" type="button">Copy payment request</button> <span class="l2">The address and amount in one, for a wallet that takes a payment request.</span></li>
   <input id="clip-fallback" readonly hidden>
   <p class="foot" id="testnet-banner">Test network: coins here (TAZ) have no value. Unaudited. <a href="https://github.com/ryansgao/ZecDrop" rel="noopener noreferrer">Source</a></p>

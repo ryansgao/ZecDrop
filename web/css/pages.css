@@ -34,7 +34,7 @@ header.top a.brand, header.top > a:first-child { font-size: 15px; font-weight: 7
 .banner.dev code { font-size: 12px; }
 
 /* ---- headline ---- */
-h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; } /* plain wrapping: balance (and pretty) broke lines early with room left on the line */
+h1 { font-size: 32px; line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin: 0; overflow-wrap: anywhere; text-wrap: balance; } /* balanced lines: no one-word last line ("… on / X") */
 @media (max-width: 480px) { h1 { font-size: 30px; } }
 .sub { font-size: 17px; line-height: 1.45; color: var(--muted); margin-top: 8px; }
 h1 + .ticket, .sub + .ticket, .sub + .inapp, .sub + .alert, h1 + .alert { margin-top: 24px; }
@@ -189,7 +189,8 @@ main:has(#fund-status[data-state=""]) .mirror .wl[data-s=""], main:has(#fund-sta
 .ticket > .x-only > * { margin: 0; }
 .ticket > .x-only > .ticket-split { margin: 8px 12px !important; }
 .ticket > .x-only:has(#sender-session:not([hidden])) #from-you { display: none; }
-.ticket > .x-only:has(#from-info:not([hidden])) #from-help { display: none; }
+.ticket > .x-only:has(#from-info:not([hidden])) #from-help, .ticket > .x-only:has(#from-field[hidden]) #from-help { display: none; }
+.ticket > .x-only > .links { margin: -4px 0 0; }
 .ticket > .x-only > .field > label { margin-bottom: 0; }
 #backup-block > * + * { margin-top: 8px; }
 #bearer-actions > #share-link.secondary { order: 1; }
@@ -269,7 +270,7 @@ main.send:has(#result:not([hidden])) #to-step-2b, main.send:has(#bearer-result:n
 /* Before any payment is seen, Skip to sharing is a text link; once it is seen, it is the primary "Next: share it". */
 #fund-after { display: flex; flex-direction: column; gap: 12px; margin-top: 24px; }
 main:has(#fund-pay[hidden]) #fund-after { display: none; }
-main:has(#fund-request[hidden]) #fund-uri, main:has(#fund-request[hidden]) #request-row { display: none; }
+main:has(#fund-request[hidden]) #fund-uri, main:has(#fund-request[hidden]) #request-row, main:has(#fund-request[hidden]) #uri-row { display: none; }
 #to-step-3 { order: 3; align-self: flex-start; }
 #to-step-3 .next-primary { display: none; }
 main:has(#fund-status[data-state="seen"]) #to-step-3, main:has(#fund-status[data-state="funded"]) #to-step-3,
@@ -485,3 +486,13 @@ main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #mock-signin { d
 main.claim:has(#tx:not([hidden])) #kept > .actions { margin-top: 0; } /* ticket → primary: 24 px, as everywhere */
 /* A link inside a line of text does not break (its underline split across two lines). */
 .line a, .sub a { white-space: nowrap; }
+/* Design Z2 recheck 2: the amber button sits under the ticket. An empty card's Check again and a passed-on card's Copy
+   link are moved there by js/claim.js (placePrimary). */
+#recheck-row:not(:has(#amount-recheck)) { display: none; }
+#opened > #amount-recheck { margin-top: 24px; }
+#here > .new-copy { margin-top: 24px; }
+#signin-why > * + * { margin-top: 8px; } /* its paragraphs in the fold's rhythm, not run together */
+.bad-link > .actions { margin-top: 24px; }
+.bad-link > details.fold { margin-top: 24px; }
+#from-open { font-size: 14px; }
+#from-row[hidden] + .row { margin-top: 0; } /* no sender row: the Amount row starts the ticket */
