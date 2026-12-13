@@ -1,8 +1,9 @@
 // Per-sender rate limit and daily caps. Serialisable so a restart does not reset a day's spend.
 //
 // "Spend" has two meanings and both are capped per UTC day:
-//   - X API money: pay-per-use reads (mention reads, user lookups) and writes (replies; a post with a URL is
-//     the expensive one). Costs are config, in micro-USD, because X's price list moves.
+//   - X API money: pay-per-use reads (mention reads, user reads) and writes (replies). Costs are config, in
+//     micro-USD, because X's price list moves. Defaults: notes/bot-x-facts-2026-12-13.md (X pricing page and
+//     changelog, checked 2026-12-12). Reads bill per resource returned, so an empty poll is charged nothing.
 //   - ZEC requested through send links: per sender and globally. The bot moves no ZEC; this caps how much
 //     value it advertises per day (abuse/visibility guard), as the design asks.
 const HOUR = 60 * 60 * 1000;
@@ -12,9 +13,20 @@ export const DEFAULT_LIMITS = Object.freeze({
   perSenderDailyZats: 100_000_000n, // 1 ZEC
   globalDailyZats: 2_000_000_000n, // 20 ZEC
   dailyBudgetMicroUsd: 5_000_000, // $5 / day of X API
-  replyCostMicroUsd: 200_000, // $0.20: X API post containing a URL (design.html, checked 2026-12-01)
-  readCostMicroUsd: 1_000, // $0.001 per post/user read
+  // Summoned reply with a link: $0.01 per X's announcement (changelog 2026-04-16: "summoned replies remain $0.01").
+  // The pricing table lists only "Post: Create (with URL) $0.200"; set BOT_REPLY_COST_USD=0.20 until a live reply
+  // settles it (design section 8, Q1).
+  replyCostMicroUsd: 10_000,
+  // "User: Read $0.010 per resource": a handle lookup, and each user object X includes with a mention page
+  // (expansions=author_id,in_reply_to_user_id; whether those bill is unpriced in the docs, so counted until a live
+  // check says otherwise).
+  userReadCostMicroUsd: 10_000,
+  // GET /2/users/{id}/mentions: $0.001 per post only when the bot account owns the developer app ("Owned Reads"),
+  // else "Posts: Read $0.005". Default is the higher one; X_BOT_OWNS_APP=1 picks the owned price.
+  mentionReadCostMicroUsd: 5_000,
 });
+
+export const OWNED_MENTION_READ_MICRO_USD = 1_000;
 
 const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
@@ -39,14 +51,32 @@ export class SpendGuard {
     }
   }
 
-  canRead() {
-    this.rollDay();
-    return this.spentMicroUsd + this.l.readCostMicroUsd <= this.l.dailyBudgetMicroUsd;
+  get limits() {
+    return this.l;
   }
 
-  chargeReads(n) {
+  canSpend(microUsd) {
     this.rollDay();
-    this.spentMicroUsd += n * this.l.readCostMicroUsd;
+    return this.spentMicroUsd + microUsd <= this.l.dailyBudgetMicroUsd;
+  }
+
+  /** Enough left for at least one mention read: else the bot does not poll at all. */
+  canRead() {
+    return this.canSpend(this.l.mentionReadCostMicroUsd);
+  }
+
+  charge(microUsd) {
+    this.rollDay();
+    this.spentMicroUsd += microUsd;
+  }
+
+  /** One mention page: posts returned + user objects X included with them. An empty page costs nothing. */
+  chargeMentionPage({ posts = 0, includedUsers = 0 } = {}) {
+    this.charge(posts * this.l.mentionReadCostMicroUsd + includedUsers * this.l.userReadCostMicroUsd);
+  }
+
+  chargeUserRead() {
+    this.charge(this.l.userReadCostMicroUsd);
   }
 
   /** @returns {{ok:true}|{ok:false, reason:string}} */

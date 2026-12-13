@@ -1,19 +1,36 @@
-// X client interface used by the bot, with a mock and a real (X API v2, pay-per-use) implementation.
+// X client interface used by the bot, with a mock, a real (X API v2, pay-per-use) and a dry-run implementation.
 //
-//   getMentions({ sinceId })  -> { posts: Post[], newestId: string|null }
-//   lookupUserByUsername(u)   -> { id, username } | null
+//   getMentions({ sinceId, bootstrap }) -> { posts: Post[], newestId: string|null, includedUsers: number }
+//   lookupUserByUsername(u)   -> { id, username } | null          (null = X says no such user)
 //   createReply({ inReplyToPostId, text, excludeReplyUserIds, replySettings }) -> { id }
-//   Post = { id, text, author_id, in_reply_to_user_id|null, display_text_range|null }
+//   Post = { id, text, author_id, in_reply_to_user_id|null, display_text_range|null, replied_to_post_id|null,
+//            mention_ids: { [lowercased username]: numeric id } }   (from X's entities.mentions, when X gives ids)
 //
-// Real endpoints (docs.x.com, checked 2026-12-04):
-//   GET  /2/users/{id}/mentions   since_id, max_results 5..100, expansions, post.fields; meta.newest_id/next_token
+// Real endpoints (docs.x.com, checked 2026-12-13):
+//   GET  /2/users/{id}/mentions   since_id, max_results 5..100, pagination_token, expansions, post.fields;
+//        meta.newest_id/next_token. author_id and in_reply_to_user_id are expansions in the current docs (not
+//        post.fields values), so they are asked for as expansions; the user objects X then includes may bill as user
+//        reads (unpriced; counted by the bot's budget, settled by the live check). entities.mentions[] items carry
+//        optional id + username.
 //   GET  /2/users/by/username/{username}
+//   GET  /2/users/me
 //   POST /2/tweets  { text, reply: { in_reply_to_tweet_id, exclude_reply_user_ids[] }, reply_settings }
-//        reply_settings ∈ following | mentionedUsers | subscribers | verified. Needs a user-context token (tweet.write).
-// The docs now call the field list `post.fields` and put author_id / in_reply_to_user_id under `expansions`;
-// older clients used `tweet.fields`. Both spellings of the response fields are normalised below.
+//        reply_settings in following | mentionedUsers | subscribers | verified. Needs a user-context token (tweet.write).
+// Older clients used `tweet.fields` / `referenced_tweets`; X_FIELDS_PARAM switches the name, both response spellings
+// are read.
 
 const ID_RE = /^[1-9][0-9]{0,19}$/;
+const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+export const MENTION_EXPANSIONS = 'author_id,in_reply_to_user_id';
+export const MENTION_FIELDS = 'created_at,display_text_range,conversation_id,entities';
+
+function mentionIds(p) {
+  const out = {};
+  for (const m of p?.entities?.mentions ?? []) {
+    if (typeof m?.username === 'string' && HANDLE_RE.test(m.username) && ID_RE.test(m?.id ?? '')) out[m.username.toLowerCase()] = m.id;
+  }
+  return out;
+}
 
 function normalisePost(p) {
   if (!p || typeof p.id !== 'string' || !ID_RE.test(p.id) || typeof p.text !== 'string') return null;
@@ -25,7 +42,17 @@ function normalisePost(p) {
     in_reply_to_user_id: ID_RE.test(p.in_reply_to_user_id ?? '') ? p.in_reply_to_user_id : null,
     display_text_range: Array.isArray(p.display_text_range) ? p.display_text_range : null,
     replied_to_post_id: refs.find((r) => r.type === 'replied_to')?.id ?? null,
+    mention_ids: mentionIds(p),
   };
+}
+
+/** An X API error: the status, and for 429 when X says the window resets (epoch ms). Never X's body. */
+export class XApiError extends Error {
+  constructor(what, status, retryAt = null) {
+    super(`${what}: HTTP ${status}`);
+    this.status = status;
+    this.retryAt = retryAt;
+  }
 }
 
 export class MockXClient {
@@ -42,7 +69,7 @@ export class MockXClient {
     this.calls.push({ op: 'getMentions', sinceId });
     const posts = this.mentions.filter((p) => !sinceId || BigInt(p.id) > BigInt(sinceId));
     const newestId = posts.reduce((m, p) => (m === null || BigInt(p.id) > BigInt(m) ? p.id : m), null);
-    return { posts, newestId };
+    return { posts, newestId, includedUsers: 0 };
   }
   async lookupUserByUsername(username) {
     this.calls.push({ op: 'lookup', username });
@@ -57,19 +84,19 @@ export class MockXClient {
 }
 
 export class RealXClient {
-  constructor({ userToken, botUserId, fetch = globalThis.fetch, base = 'https://api.x.com', fieldsParam = 'post.fields', maxPages = 5, timeoutMs = 10_000 }) {
-    if (!userToken) throw new Error('userToken required');
+  #auth;
+  constructor({ auth, botUserId, fetch = globalThis.fetch, base = 'https://api.x.com', fieldsParam = 'post.fields', maxPages = 5, timeoutMs = 10_000 }) {
+    if (!auth || typeof auth.token !== 'function') throw new Error('auth required');
     if (!ID_RE.test(botUserId)) throw new Error('botUserId must be the numeric X id');
-    // Token kept in a closure-private field; never logged, never in errors.
-    this.#token = userToken;
+    // Tokens stay inside the auth object's private fields; never logged, never in errors.
+    this.#auth = auth;
     Object.assign(this, { botUserId, fetch, base, fieldsParam, maxPages, timeoutMs });
   }
-  #token;
 
-  async #req(method, path, body) {
+  async #send(method, path, body) {
     const res = await this.fetch(`${this.base}${path}`, {
       method,
-      headers: { authorization: `Bearer ${this.#token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      headers: { authorization: `Bearer ${await this.#auth.token()}`, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(this.timeoutMs),
     });
@@ -79,39 +106,62 @@ export class RealXClient {
     } catch {
       /* non-JSON */
     }
-    return { status: res.status, ok: res.ok, json: j };
+    const reset = Number(res.headers?.get?.('x-rate-limit-reset'));
+    return { status: res.status, ok: res.ok, json: j, retryAt: Number.isFinite(reset) && reset > 0 ? reset * 1000 : null, headers: res.headers };
   }
 
-  async getMentions({ sinceId } = {}) {
+  /** One retry after a 401, with a refreshed token (the access token may have been revoked or expired early). */
+  async req(method, path, body) {
+    let r = await this.#send(method, path, body);
+    if (r.status === 401) {
+      await this.#auth.invalidate();
+      r = await this.#send(method, path, body);
+    }
+    return r;
+  }
+
+  #fail(what, r) {
+    return new XApiError(what, r.status, r.status === 429 ? r.retryAt : null);
+  }
+
+  /** Query for one mention page; the live check uses the same one. */
+  mentionQuery({ sinceId, maxResults = 100, next } = {}) {
+    const q = new URLSearchParams({ max_results: String(maxResults), expansions: MENTION_EXPANSIONS, [this.fieldsParam]: MENTION_FIELDS });
+    if (sinceId) q.set('since_id', sinceId);
+    if (next) q.set('pagination_token', next);
+    return `/2/users/${this.botUserId}/mentions?${q}`;
+  }
+
+  /**
+   * bootstrap: first run with no since_id. Only newest_id is needed, so one page of 5 (the minimum) is read rather than
+   * up to 500 old mentions billed at $0.001-0.005 each.
+   */
+  async getMentions({ sinceId, bootstrap = false } = {}) {
     const posts = [];
     let newestId = null;
+    let includedUsers = 0;
     let next = null;
-    for (let page = 0; page < this.maxPages; page++) {
-      const q = new URLSearchParams({
-        max_results: '100',
-        expansions: 'author_id,in_reply_to_user_id',
-        [this.fieldsParam]: 'created_at,display_text_range,conversation_id',
-      });
-      if (sinceId) q.set('since_id', sinceId);
-      if (next) q.set('pagination_token', next);
-      const r = await this.#req('GET', `/2/users/${this.botUserId}/mentions?${q}`);
-      if (!r.ok) throw new Error(`mentions: HTTP ${r.status}`);
+    const pages = bootstrap ? 1 : this.maxPages;
+    for (let page = 0; page < pages; page++) {
+      const r = await this.req('GET', this.mentionQuery({ sinceId, maxResults: bootstrap ? 5 : 100, next }));
+      if (!r.ok) throw this.#fail('mentions', r);
       for (const p of r.json?.data ?? []) {
         const n = normalisePost(p);
         if (n) posts.push(n);
       }
+      includedUsers += Array.isArray(r.json?.includes?.users) ? r.json.includes.users.length : 0;
       if (page === 0) newestId = r.json?.meta?.newest_id ?? null;
       next = r.json?.meta?.next_token;
       if (!next) break;
     }
-    return { posts, newestId };
+    return { posts, newestId, includedUsers };
   }
 
   async lookupUserByUsername(username) {
-    if (!/^[A-Za-z0-9_]{1,15}$/.test(username)) return null;
-    const r = await this.#req('GET', `/2/users/by/username/${username}`);
+    if (!HANDLE_RE.test(username)) return null;
+    const r = await this.req('GET', `/2/users/by/username/${username}`);
     if (r.status === 404 || (r.ok && !r.json?.data)) return null;
-    if (!r.ok) throw new Error(`user lookup: HTTP ${r.status}`);
+    if (!r.ok) throw this.#fail('user lookup', r);
     const { id, username: u } = r.json.data;
     return ID_RE.test(id ?? '') ? { id, username: u } : null;
   }
@@ -119,8 +169,29 @@ export class RealXClient {
   async createReply({ inReplyToPostId, text, excludeReplyUserIds = [], replySettings }) {
     const body = { text, reply: { in_reply_to_tweet_id: inReplyToPostId, exclude_reply_user_ids: excludeReplyUserIds } };
     if (replySettings) body.reply_settings = replySettings;
-    const r = await this.#req('POST', '/2/tweets', body);
-    if (!r.ok) throw new Error(`create post: HTTP ${r.status}`);
+    const r = await this.req('POST', '/2/tweets', body);
+    if (!r.ok) throw this.#fail('create post', r);
     return { id: r.json?.data?.id };
+  }
+}
+
+/**
+ * DRY RUN: real X reads (mentions, lookups) through `inner`, but createReply only reports what it would post.
+ * Nothing is ever POSTed to /2/tweets.
+ */
+export class DryRunXClient {
+  constructor(inner, { print = (e) => console.log(JSON.stringify(e)) } = {}) {
+    Object.assign(this, { inner, print, wouldPost: [] });
+  }
+  getMentions(o) {
+    return this.inner.getMentions(o);
+  }
+  lookupUserByUsername(u) {
+    return this.inner.lookupUserByUsername(u);
+  }
+  async createReply(req) {
+    this.wouldPost.push(req);
+    this.print({ t: new Date().toISOString(), svc: 'bot', event: 'dry_run_would_reply', ...req });
+    return { id: null };
   }
 }

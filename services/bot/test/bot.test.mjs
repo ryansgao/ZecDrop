@@ -7,12 +7,13 @@ import { createBot } from '../src/bot.js';
 import { SpendGuard } from '../src/limits.js';
 import { buildSendLink } from '../src/reply.js';
 import { FileState, MemoryState } from '../src/state.js';
+import { StaticAuth } from '../src/auth.js';
 import { MockXClient, RealXClient } from '../src/xclient.js';
 
 const BOT = '100';
 const SENDER = '200';
 const ALICE = '201';
-const REPLY_RE = /^Tap to make a sealed \d+(\.\d{1,8})? ZEC card\. The card key is made on your device; this bot never sees it\. https:\/\/zec\.example\/s#to=\d+&a=\d+(\.\d{1,8})?&from=\d+$/;
+const REPLY_RE = /^Send ZEC · ZecDrop: \d+(\.\d{1,8})? testnet ZEC\. Only the X account you pick can open it\. The card key is made on your device; this bot never sees it\. https:\/\/zec\.example\/s#(to=\d+|h=[A-Za-z0-9_]{1,15})&a=\d+(\.\d{1,8})?&from=\d+$/;
 
 function setup({ limits = {}, now = () => Date.UTC(2026, 11, 4, 12), mentions = [] } = {}) {
   const client = new MockXClient({ users: [{ id: '300', username: 'carol' }], mentions });
@@ -106,7 +107,7 @@ test('bot never includes anything secret: the X token never reaches replies, sta
     return Response.json({}, { status: 404 });
   };
   const logs = [];
-  const client = new RealXClient({ userToken: TOKEN, botUserId: BOT, fetch });
+  const client = new RealXClient({ auth: new StaticAuth(TOKEN), botUserId: BOT, fetch });
   const dir = mkdtempSync(join(tmpdir(), 'bot-'));
   try {
     const state = new FileState(join(dir, 'state.json'));
@@ -140,12 +141,12 @@ test('per-sender rate limit and per-sender daily ZEC cap', async () => {
 });
 
 test('daily API spend cap stops replies and then polling', async () => {
-  const { bot, client, guard } = setup({ limits: { dailyBudgetMicroUsd: 450_000, replyCostMicroUsd: 200_000, readCostMicroUsd: 1_000, perSenderPerHour: 99 } });
+  const { bot, client, guard } = setup({ limits: { dailyBudgetMicroUsd: 450_000, replyCostMicroUsd: 200_000, mentionReadCostMicroUsd: 1_000, perSenderPerHour: 99 } });
   assert.equal((await bot.handleMention(mention('@zecdrop 0.01'))).action, 'replied');
   assert.equal((await bot.handleMention(mention('@zecdrop 0.01', { author_id: '201', in_reply_to_user_id: '202' }))).action, 'replied');
   assert.equal((await bot.handleMention(mention('@zecdrop 0.01', { author_id: '203' }))).reason, 'api_budget_exhausted');
   assert.equal(client.posted.length, 2);
-  guard.chargeReads(50);
+  guard.charge(50_000);
   assert.deepEqual(await bot.pollOnce(), []);
   assert.ok(!client.calls.some((c) => c.op === 'getMentions'));
 });
@@ -205,7 +206,7 @@ test('RealXClient: endpoint paths, query, auth header, post body', async () => {
     if (u.pathname === '/2/tweets') return Response.json({ data: { id: '77' } }, { status: 201 });
     return Response.json({}, { status: 404 });
   };
-  const c = new RealXClient({ userToken: 'tok', botUserId: BOT, fetch });
+  const c = new RealXClient({ auth: new StaticAuth('tok'), botUserId: BOT, fetch });
   const m = await c.getMentions({ sinceId: '10' });
   assert.equal(m.newestId, '12');
   assert.deepEqual(m.posts.map((p) => [p.id, p.author_id, p.in_reply_to_user_id, p.replied_to_post_id]), [['11', '5', null, '9'], ['12', '6', '7', null]]);
