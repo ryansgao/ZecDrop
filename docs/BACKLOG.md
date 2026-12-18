@@ -125,8 +125,10 @@ The no-app claim path in the browser is the main path; Zodl is a nice-to-have fo
 
 ## Deferred by rule
 
-- Mainnet: near/mpc maintainers' sign-off on CKD-as-IBE (asked 2026-12-13: https://github.com/near/mpc/issues/5630), then lock the gate (no full-access key, no upgrade), per-card
+- Mainnet: near/mpc maintainers' sign-off on CKD-as-IBE (asked 2026-12-13: https://github.com/near/mpc/issues/5630; answered 2026-12-17 by SimonRastikian (near/mpc contributor): "What you’re building should probably be fine (this statement is not backed by a formal proof what so ever)"; they guarantee CKD with the sig hashed is a VRF, the same derivation path always gives the same secret, and the construction is supported indefinitely; a post-quantum CKD is expected "in Q1" (written 2026-12-17, so Q1 2027) and they advise targeting it or migrating once it ships. Not answered: whether anything other than the gate can obtain `sig`, which domain to pin, which parts of the call stay fixed. The owner thanked them and closed the issue the same day; informal, not a proof, so the owner decides), then lock the gate (no full-access key, no upgrade), per-card
   caps. Project rule; ask the owner before any real-money step.
+- Post-quantum CKD: near/mpc expects a PQ CKD "in Q1" (2027) and advises targeting it or migrating once it ships (#5630, 2026-12-17). A new seal version (`v=2`) next to `v=1`; cards already sealed under `v=1` keep opening through the current construction, which they say stays supported.
+- Domain 2 or 6 and which parts of the `request_app_private_key` call stay fixed: asked in #5630, not answered; pin them before mainnet (ask again then).
 - Before mainnet, from the G2 review (each confirmed, none exploitable on testnet today; all wait on the mainnet work above):
   - **Bind an attestation to its gate account.** The signed message carries the network letter but no gate, so one
     attestor key gives authority on every gate configured with it. Put the gate account (`env::current_account_id()`

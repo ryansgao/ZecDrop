@@ -14,7 +14,7 @@ show the X sign-in. Nothing here holds money.
 | What | Value |
 |---|---|
 | MPC signer | `v1.signer-prod.testnet` (contract version 3.19.0) |
-| CKD domain | **2** (provisional: domains 2 and 6 both exist; upstream examples use 2; the near/mpc maintainers have not been asked yet) |
+| CKD domain | **2** (provisional: domains 2 and 6 both exist; upstream examples use 2; asked in near/mpc#5630 on 2026-12-13; the 2026-12-17 answer did not say which domain to pin) |
 | MPK, domain 2 | `bls12381g2:xeYho48G2Sr9oJz4gw9sLGZGspeeKpHZvMDAwWvoNTRnVMFJH96GxX98TT2MRhTtsot1wcGR1Ti2Xh8PCsbYJ2enbLNdJXDvTYSK8aTE3nJ5NZXU7Kt1F6mFtReWs5pR4kj` (live `public_key({"domain_id":2})`), hex `a18ae5dd…3efb84`, the constant in FORMAT-v1 section 3.1 and `NEAR_CKD.testnet.domains[2]` |
 | Gate contract | `zcard-gate-fd10ef.testnet` |
 | Gate code (current) | `contracts/gate` with `set_attestor_public_key`, built with `cargo near build non-reproducible-wasm`: 128,127 bytes, sha256 `a05b63e943c7447b61acc6ad735fe7a8f1a60a6d2c29c33517af5b4d51d38250` (base58 `Bny4LzXk7jdCRjsitKnBxgNXLfTZrDi6MWz1HTSGiQoq`, the on-chain code hash). Redeployed over the first code without an init call; the state layout did not change |
@@ -116,7 +116,8 @@ and costs that sender the gas.
   pages' own pinned key network. The browser pages run end to end only against the relayer's mock backend (a local msk
   standing in for gate + MPC); not yet in a browser against this gate.
 - **Final constants.** `GATE` and the domain become FORMAT v1 constants only after the near/mpc maintainers answer
-  (domain 2 or 6, and whether this use of CKD is sound). Until then, cards sealed to this test gate are testnet-only.
+  (domain 2 or 6, and whether this use of CKD is sound). 2026-12-17 (#5630): soundness "should probably be fine", no formal
+  proof; the domain question was not answered. Until then, cards sealed to this test gate are testnet-only.
 - **Locking** the gate (above), and mainnet.
 - **Strict signature check.** NEAR's `ed25519_verify` host function uses ed25519-dalek `verify`, not
   `verify_strict`. It accepts some non-canonical encodings that FORMAT-v1 section 4 says to refuse. Forging still

@@ -41,7 +41,8 @@ If you need a fact not here, read the primary source (ZIP text, crate source) �
 
 - Identity-based encryption to `x/<numeric X id>` using **NEAR MPC confidential key derivation** (`v1.signer`,
   `request_app_private_key`, deposit 1 yoctoNEAR; derived key = msk·H(pk‖app_id); app_id binds the calling contract,
-  so the gate contract account can never change). **Do not ship to mainnet until the near/mpc maintainers confirm this use is sound.**
+  so the gate contract account can never change). **Do not ship to mainnet until the near/mpc maintainers confirm this use is sound.** Their 2026-12-17 answer (#5630):
+  "should probably be fine", explicitly without a formal proof; post-quantum CKD expected "in Q1" (2027). Mainnet is the owner's call.
 - Seal 32 opaque bytes; version the blob (`v=1`). Two envelopes per card: recipient id and sender id.
 - No new cryptography beyond this composition. No hand-rolled curve or hash code: use audited crates.
 
