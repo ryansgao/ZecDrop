@@ -124,5 +124,7 @@ Good to know:
 - Only the Discord account you picked can open the card. You can take the money back until they do: open the same card
   yourself, signed in as the sender.
 - Some servers hide messages from apps people bring themselves. ZecDrop tells you before you pay; use a DM there.
+- On a phone, stay on the payment page until it says **Paid** (up to two minutes). Nobody has tried this on a real phone inside
+  Discord's app yet: if the page misbehaves there, open it in Safari or Chrome, and tell us.
 - No message after a minute? Tap **Post it** in ZecDrop's reply, or send your friend the card's link from the page.
 - ZecDrop cannot read or write in your chats. It sees your command and your Discord account number and name.

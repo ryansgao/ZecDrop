@@ -38,6 +38,8 @@ Decisions made while building it:
   link before they pay: ZecDrop's private reply is gone after Discord restarts, and the link is also how to take money back.
 - A send may spend up to five kept cards at once, opened newest first and only as many as it needs. Before, only the one
   largest card counted, so someone who had been sent 0.01 several times could not send 0.01 on.
+- The site keeps an "empty" label on a kept card, on the owner's word, so all their devices agree (`docs/KEEP.md`). Before, only
+  the browser that spent it knew. Seen live both ways on 2026-12-26.
 - Switching off has two steps, the bot and the Pay links already handed out (`deploy/README.md`).
 - The access token Discord hands over at sign-in is used once and dropped, not revoked: revoking could take the person's
   own install of the app with it.
@@ -53,6 +55,7 @@ Decisions made while building it:
 | "Use External Apps" off (role, channel, or between the Pay link and the payment) | only as the server's owner, who keeps every permission: the message stayed public. The refusal and "this chat hides my messages" are tested in code only |
 | Claiming | yes, twice: signed out -> Sign in with Discord -> opened through the live gate and NEAR's key network -> the amount in 13 s -> kept with the Discord account |
 | Taking the money back as the sender | yes (2026-12-26): the card opened as "the sender" in 17 s, the money went back into the sender's balance |
+| On a phone | partly (2026-12-26): Safari's engine (WebKit 26) at iPhone 15 size, a profile with nothing stored, two CPU cores: 0.06 paid from two kept cards, balance after 23 s, paid after 90 s, message in the chat. **Not on a real phone, and not inside Discord's own app**: how its browser hands over the page, and what happens when someone switches back to the chat while it pays, is unknown |
 | A second person | no: the message named a placeholder account, and the claimed cards were made for the testing account. Whether the named person gets a notification is not known |
 | Paying from a kept balance | yes (2026-12-26): two kept cards of 0.01008 paid one 0.01 send together; balance shown after 22 s, paid after 51 s, the message in the chat 5 s later |
 | Test money into a Discord account's balance (`docs/TRY.md`) | yes (2026-12-26): add to balance -> send a plain card to that address -> "in your balance" after about 4 min |
