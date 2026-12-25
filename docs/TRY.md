@@ -9,6 +9,8 @@ money is test ZEC (TAZ), worth nothing, and the site cannot move real money. Abo
 
 Site: **https://zecdrop.ships.sh** · Send: `/s` · Open: `/c` · Your kept cards: `/k`
 
+On Discord instead of X? See **[ZecDrop on Discord](#zecdrop-on-discord)** at the end: it is shorter.
+
 ## What you need
 
 - An X account. X's screen asks for read access (it lists the posts and accounts you can view); ZecDrop reads only
@@ -99,3 +101,29 @@ Send it to the person who shared this guide.
 - A whole room on one network (one Wi-Fi) counts as one visitor for the network reads: 60 a minute, and 60 new short
   links an hour. With many send pages open at once the page may say the server is busy; wait a minute.
 - These limits stop one account from using up the site's test budget; they are on purpose.
+
+## ZecDrop on Discord
+
+Send test ZEC to someone in any Discord chat you are both in: a server (nobody has to add ZecDrop to it), a group or a
+DM. About 15 minutes, most of it waiting for the test network.
+
+1. **Add ZecDrop to your account:**
+   https://discord.com/oauth2/authorize?client_id=1585944937084616808 and, if it asks
+   where, choose **Add to My Apps**.
+2. **Put some test money in your balance.** On https://zecdrop.ships.sh/k tap **Sign in with Discord**, then **Add to my
+   ZecDrop balance**, then **Copy address**. In a second tab open your test-money link, tap **Send to my Zcash address**,
+   paste the address and tap **Send it there**. Back in the first tab, wait until it says **Added**: about 5 minutes. (Have a Zcash testnet
+   wallet? Skip this and pay from it in step 4.)
+3. **In the chat, type `/zec send`**, pick your friend from the list, and give the amount: `0.01`. ZecDrop's reply is
+   visible to you alone.
+4. Tap **Pay**. On the page, sign in with Discord if it asks, check who gets it, and tap **Send**. Keep the page open.
+5. About a minute later a message naming your friend appears in the chat. They tap **Open it**, sign in with Discord, and
+   the money is theirs: keep it, pass it on or send it to a wallet.
+
+Good to know:
+
+- Only the Discord account you picked can open the card. You can take the money back until they do: open the same card
+  yourself, signed in as the sender.
+- Some servers hide messages from apps people bring themselves. ZecDrop tells you before you pay; use a DM there.
+- No message after a minute? Tap **Post it** in ZecDrop's reply, or send your friend the card's link from the page.
+- ZecDrop cannot read or write in your chats. It sees your command and your Discord account number and name.

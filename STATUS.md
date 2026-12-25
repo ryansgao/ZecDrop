@@ -36,6 +36,8 @@ Decisions made while building it:
 - Apps and the sender are refused as recipients. `/s` links stay X only.
 - A Pay link Discord refused to deliver does not count against the sender's limits. The pay page gives the sender the card's
   link before they pay: ZecDrop's private reply is gone after Discord restarts, and the link is also how to take money back.
+- A send may spend up to five kept cards at once, opened newest first and only as many as it needs. Before, only the one
+  largest card counted, so someone who had been sent 0.01 several times could not send 0.01 on.
 - Switching off has two steps, the bot and the Pay links already handed out (`deploy/README.md`).
 - The access token Discord hands over at sign-in is used once and dropped, not revoked: revoking could take the person's
   own install of the app with it.
@@ -52,7 +54,7 @@ Decisions made while building it:
 | Claiming | yes, twice: signed out -> Sign in with Discord -> opened through the live gate and NEAR's key network -> the amount in 13 s -> kept with the Discord account |
 | Taking the money back as the sender | page and wording in the browser tests; not live on Discord |
 | A second person | no: the message named a placeholder account, and the claimed cards were made for the testing account. Whether the named person gets a notification is not known |
-| Paying from a kept balance | browser tests only (the live balance was just short) |
+| Paying from a kept balance | partly (2026-12-26): the live site's engine spent two 0.05 cards in one real payment (46 s, tx `4dce8856…`); the page around it in browser tests only |
 
 One independent review (2026-12-25) found no way to open someone else's card and no leak, and six reliability gaps, all fixed
 the same day with a test each: a bot that could go deaf while looking healthy, a sender losing the way back to a paid card,
