@@ -1497,12 +1497,14 @@ export function keptAmountText({ z, n }) {
 
 /**
  * A kept-cards row's two lines (design Z2 G7): the amount and then when it was kept, or, when this browser does not know
- * the amount, when it was kept and then where the amount shows. Never a bare "Card". { title, sub }.
+ * the amount, when it was kept and then where the amount shows. Never a bare "Card". One this browser emptied
+ * (`emptied`) says so first: its old amount is no longer money. { title, sub }.
  */
-export function keptRowLines({ t, n, z, local = false }) {
+export function keptRowLines({ t, n, z, local = false, emptied = false }) {
   const amount = keptAmountText({ z, n });
   const when = keptRowText({ t, n });
   const only = local ? ' · this browser only' : '';
+  if (emptied) return { title: 'Empty now', sub: `${amount ? `Held ${amount} · ` : ''}${when}${only}` };
   return amount ? { title: amount, sub: `${when}${only}` } : { title: when, sub: `Amount shows when you open it${only}` };
 }
 

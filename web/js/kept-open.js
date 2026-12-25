@@ -49,7 +49,7 @@ export function keptLink(f) {
 export async function keptCards(xId, network) {
   const j = await postJSON('/api/attestor/keeps/list', {});
   if (normAccount(j.x_id) !== xId || !Array.isArray(j.keeps)) throw new Error('the site answered for another account');
-  const emptied = readJson('localStorage', KEPT_EMPTIED, {});
+  const emptied = emptiedKept();
   const local = readJson('localStorage', KEPT_LIST, []).filter?.((e) => e?.x === xId && typeof e.f === 'string') ?? [];
   const amountOf = new Map(local.map((e) => [e.f, e.z]));
   const rows = [];
@@ -65,7 +65,10 @@ export async function keptCards(xId, network) {
   return rows.sort((a, b) => b.t - a.t);
 }
 
-/** Remembers that a kept card was emptied by a send from this browser (it is not opened again for a balance). */
+/** The kept cards this browser knows it emptied: { fragment: time }. */
+export const emptiedKept = () => readJson('localStorage', KEPT_EMPTIED, {}) ?? {};
+
+/** Remembers that a kept card was emptied by a send from this browser (not opened again for a balance; /k says so). */
 export function markKeptEmptied(f) {
   try {
     const m = readJson('localStorage', KEPT_EMPTIED, {});

@@ -1883,6 +1883,8 @@ test('design Z2 G7: a kept-list row leads with the amount and the time, never a 
     assert.deepEqual(keptRowLines({ t, n: 't', z: '5000000' }), { title: '0.05 testnet ZEC', sub: 'Kept 12 Dec 2026, 12:05' });
     assert.deepEqual(keptRowLines({ t, n: 't', z: '5000000', local: true }), { title: '0.05 testnet ZEC', sub: 'Kept 12 Dec 2026, 12:05 · this browser only' });
     assert.deepEqual(keptRowLines({ t, n: 't' }), { title: 'Kept 12 Dec 2026, 12:05', sub: 'Amount shows when you open it' });
+    assert.deepEqual(keptRowLines({ t, n: 't', z: '5000000', emptied: true }), { title: 'Empty now', sub: 'Held 0.05 testnet ZEC · Kept 12 Dec 2026, 12:05' });
+    assert.deepEqual(keptRowLines({ t, n: 't', emptied: true }), { title: 'Empty now', sub: 'Kept 12 Dec 2026, 12:05' });
     assert.deepEqual(keptRowLines({ n: 'r', local: true }), { title: 'Kept earlier · regtest', sub: 'Amount shows when you open it · this browser only' });
   } finally {
     if (tz === undefined) delete process.env.TZ;

@@ -9,7 +9,7 @@ import { markSignedIn, setPlatform } from './common.js'; // H1 review, own line:
 import { isKeptCard, keptRowLines, noBreakName, normXId, accountText, normAccount, oauthErrorText, oauthStartPath, platformOf, sendSignInReturn } from './util.js';
 import { copyText, flash, loadCardModule } from './common.js'; // top-up (design 3.3), own lines: keep merges small
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
-import { cardBirthday, listKept, makeKeptCard } from './kept-open.js';
+import { cardBirthday, emptiedKept, listKept, makeKeptCard } from './kept-open.js';
 import { drawQr } from './qr-draw.js';
 import { addressRequest, errorLine, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, topUpState } from './util.js';
 
@@ -94,7 +94,9 @@ async function refresh() {
     const link = keptLink(e.f);
     if (link && !seen.has(e.f)) (seen.add(e.f), rows.push({ f: e.f, t: e.t, n: link.network, z: e.z, local: true }));
   }
-  rows.sort((a, b) => (b.t ?? 0) - (a.t ?? 0));
+  const emptied = emptiedKept();
+  for (const r of rows) r.emptied = Object.hasOwn(emptied, r.f);
+  rows.sort((a, b) => a.emptied - b.emptied || (b.t ?? 0) - (a.t ?? 0)); // newest first, the empty ones last
   const ul = $('list');
   ul.replaceChildren(...rows.map(row));
   show('list', rows.length > 0);

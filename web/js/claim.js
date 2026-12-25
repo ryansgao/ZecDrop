@@ -23,6 +23,7 @@ import {
 } from './util.js';
 import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
+import { markKeptEmptied } from './kept-open.js';
 import { isKeptCard, keepErrorText, keepId, keptText, keptTitleText } from './util.js'; // BACKLOG D4, own line for the same reason
 import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
 import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
@@ -1061,6 +1062,7 @@ function showSent(c, confirmed) {
     for (const n of ['scan', 'prove', 'send']) step(n, 'done');
     here.sent = [c];
     here.movedEarlier = false; // this page now knows where the money went
+    if (state.link && isKeptCard(state.link)) markKeptEmptied(state.frag); // /k and the balance stop counting it
     // The send (or keep) is in a block: no pass-on into the new card can be any more (it spent the same money).
     if (c.kind === 'send' || c.kind === 'keep') sendReplacesNewCard(true);
   }

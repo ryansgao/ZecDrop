@@ -661,6 +661,11 @@ test('several small kept cards: together they cover a send no single one does, p
   expect(pays[0].outputs[0].zats).toBe(1_010_000);
   expect(pays[0].change).toMatch(/^utest1/);
   expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('zecdrop-kept-emptied') || '{}')).length)).toBe(2);
+  // Their list says so: the change and the untouched card first, then the two spent ones, never as money.
+  await page.goto('/k');
+  await expect(page.locator('#list li')).toHaveCount(4);
+  await expect(page.locator('#list li').nth(1)).not.toContainText('Empty now');
+  for (const i of [2, 3]) await expect(page.locator('#list li p').nth(i)).toHaveText(/^Empty now/);
   expect(problems).toEqual([]);
 });
 

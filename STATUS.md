@@ -52,9 +52,10 @@ Decisions made while building it:
 | Sending in a DM | the private reply only, not paid through |
 | "Use External Apps" off (role, channel, or between the Pay link and the payment) | only as the server's owner, who keeps every permission: the message stayed public. The refusal and "this chat hides my messages" are tested in code only |
 | Claiming | yes, twice: signed out -> Sign in with Discord -> opened through the live gate and NEAR's key network -> the amount in 13 s -> kept with the Discord account |
-| Taking the money back as the sender | page and wording in the browser tests; not live on Discord |
+| Taking the money back as the sender | yes (2026-12-26): the card opened as "the sender" in 17 s, the money went back into the sender's balance |
 | A second person | no: the message named a placeholder account, and the claimed cards were made for the testing account. Whether the named person gets a notification is not known |
-| Paying from a kept balance | partly (2026-12-26): the live site's engine spent two 0.05 cards in one real payment (46 s, tx `4dce8856…`); the page around it in browser tests only |
+| Paying from a kept balance | yes (2026-12-26): two kept cards of 0.01008 paid one 0.01 send together; balance shown after 22 s, paid after 51 s, the message in the chat 5 s later |
+| Test money into a Discord account's balance (`docs/TRY.md`) | yes (2026-12-26): add to balance -> send a plain card to that address -> "in your balance" after about 4 min |
 
 One independent review (2026-12-25) found no way to open someone else's card and no leak, and six reliability gaps, all fixed
 the same day with a test each: a bot that could go deaf while looking healthy, a sender losing the way back to a paid card,
