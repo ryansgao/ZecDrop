@@ -2232,6 +2232,7 @@ async function sendWithTip(page, { tip, delayMs = 0 }) {
     return route.fulfill({ status: 200, contentType: 'application/grpc-web+proto', body: tipFrame(tip) }).catch(() => {});
   });
   await page.goto('/s');
+  await expect(page.locator('#height')).not.toHaveValue(''); // the page's script has run: its clock estimate or the tip is in
   return answered;
 }
 
@@ -3403,6 +3404,23 @@ test('keep it with my X account (D4): kept for 1234 only, listed and opened with
   await expect(reclaim.locator('#here-actions')).toBeHidden();
   expect(chain.sweeps).toHaveLength(1);
   expect(chain.balances.get(keptAddress)).toBe(5_000_000);
+
+  // Spent somewhere this site did not see: the device that opens it next reads that on the chain, and the browser that
+  // kept it, which remembers 0.05, then lists it as empty too.
+  const laptop = await context.newPage();
+  await laptop.goto('/k');
+  await laptop.evaluate(() => fetch('/api/attestor/session/mock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ x_access_token: 'mock:1234', full: true }) }));
+  await laptop.reload();
+  await expect(laptop.locator('#list li p')).toHaveText(/^0\.05 testnet ZEC/);
+  chain.balances.set(keptAddress, 0);
+  chain.spent.set(keptAddress, { txid: 'ee'.repeat(32), height: TIP + 5, zats: 5_000_000 });
+  await k.goto('/k');
+  const labelled = k.waitForResponse((r) => r.url().endsWith('/keeps/empty'));
+  await k.locator('#list li button').click();
+  await expect(k.locator('#opened-amount')).toHaveAttribute('data-state', 'claimed', { timeout: 30_000 });
+  expect((await labelled).status()).toBe(200);
+  await laptop.reload();
+  await expect(laptop.locator('#list li p')).toHaveText(/^Empty nowHeld 0\.05 testnet ZEC/);
   await fresh.close();
   await other.close();
 });

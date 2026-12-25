@@ -23,7 +23,7 @@ import {
 } from './util.js';
 import { FEE_RESERVE_ZATS, zecToZats } from './util.js'; // own line: keeps merges with other branches small
 import { KEY_STILL_WAITING, keyWaitKind, keyWaitText } from './util.js'; // own line: keeps merges with other branches small
-import { markKeptEmptied } from './kept-open.js';
+import { labelKept } from './kept-open.js';
 import { isKeptCard, keepErrorText, keepId, keptText, keptTitleText } from './util.js'; // BACKLOG D4, own line for the same reason
 import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
 import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
@@ -594,6 +594,13 @@ function showAmount(sum) {
   // (design Z2 G6: each thing said once).
   setText(row, gets === null ? st.text : `${st.text} The ${zatsToZec(bal - sweep)} ${unit} network fee is already taken off.`);
   if (st.waitLine) setText('empty-line', st.waitLine);
+  // A kept card: the account's list (/k) and balance learn from this reading of the chain that it is empty, or that one
+  // listed as empty holds money again.
+  const empty = st.state === 'claimed';
+  if (state.link && state.xId && isKeptCard(state.link) && (empty || bal > 0n) && empty !== !!state.listedEmpty) {
+    state.listedEmpty = empty;
+    labelKept(state.frag, empty);
+  }
   $(row).dataset.zats = String(sum.balanceZats);
   $(row).dataset.gets = gets === null ? '' : String(gets);
   $(row).dataset.state = st.state;
@@ -1062,7 +1069,6 @@ function showSent(c, confirmed) {
     for (const n of ['scan', 'prove', 'send']) step(n, 'done');
     here.sent = [c];
     here.movedEarlier = false; // this page now knows where the money went
-    if (state.link && isKeptCard(state.link)) markKeptEmptied(state.frag); // /k and the balance stop counting it
     // The send (or keep) is in a block: no pass-on into the new card can be any more (it spent the same money).
     if (c.kind === 'send' || c.kind === 'keep') sendReplacesNewCard(true);
   }
@@ -1761,6 +1767,7 @@ function takeOpenKept() {
     // storage blocked: nothing was set either
   }
   const age = Date.now() - m?.t;
+  if (m?.f === state.frag) state.listedEmpty = m.empty === true;
   return !!m && m.f === state.frag && age >= 0 && age < 120_000;
 }
 

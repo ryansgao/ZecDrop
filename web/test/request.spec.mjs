@@ -99,6 +99,9 @@ async function signed(request, o = {}) {
   return { p, ...(await r.json()) };
 }
 
+/** How many of the account's kept cards the site lists as empty (every device sees these). */
+const emptyCount = (page) => page.evaluate(async () => (await (await fetch('/api/attestor/keeps/list', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json()).keeps.filter((e) => e.empty).length);
+
 /** Mock X sign-in on the /r page (a full 30-day session, with the handle). */
 async function signInHere(page, xId = '1234', handle = 'alice') {
   await page.locator('#signin-btn').click();
@@ -554,9 +557,9 @@ test('Check the card on a card that holds the money: Sent, and nothing is paid',
 });
 
 test('a broadcast the network refuses or rate-limits: nothing moved, the balance stays, and Send tries again into the same card', async ({ context, page, baseURL, request }) => {
-  await topUp(context, baseURL);
+  await topUp(context, baseURL, '4420');
   for (const broadcastError of ['server: transaction rejected: tx-expiring-soon', 'server: SendTransaction: local_rate_limited']) {
-    const r = await signed(request);
+    const r = await signed(request, { from: '4420' });
     const p = await context.newPage();
     const problems = guard(p, baseURL);
     await chainConfig(p);
@@ -564,7 +567,7 @@ test('a broadcast the network refuses or rate-limits: nothing moved, the balance
     await p.goto(r.path);
     if (await p.locator('#open-balance').isVisible()) await p.locator('#open-balance').click();
     await expect(p.locator('#send')).toBeEnabled({ timeout: 30_000 });
-    const emptied = () => p.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('zecdrop-kept-emptied') || '{}')).length);
+    const emptied = () => emptyCount(p);
     const emptiedBefore = await emptied();
     await p.locator('#send').click();
     await expect(p.locator('#error')).toContainText('Nothing moved', { timeout: 30_000 });
@@ -660,11 +663,20 @@ test('several small kept cards: together they cover a send no single one does, p
   expect(pays).toHaveLength(1);
   expect(pays[0].outputs[0].zats).toBe(1_010_000);
   expect(pays[0].change).toMatch(/^utest1/);
-  expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('zecdrop-kept-emptied') || '{}')).length)).toBe(2);
+  await expect.poll(() => emptyCount(page)).toBe(2);
   // Their list says so: the change and the untouched card first, then the two spent ones, never as money.
   await page.goto('/k');
   await expect(page.locator('#list li')).toHaveCount(4);
   await expect(page.locator('#list li').nth(1)).not.toContainText('Empty now');
+  for (const i of [2, 3]) await expect(page.locator('#list li p').nth(i)).toHaveText(/^Empty now/);
+  // Another device of the account that remembers these cards with their amounts, and spent nothing itself: the same.
+  await page.evaluate(() => {
+    const list = JSON.parse(localStorage.getItem('zecdrop-kept'));
+    localStorage.clear();
+    localStorage.setItem('zecdrop-kept', JSON.stringify(list));
+  });
+  await page.reload();
+  await expect(page.locator('#list li')).toHaveCount(4);
   for (const i of [2, 3]) await expect(page.locator('#list li p').nth(i)).toHaveText(/^Empty now/);
   expect(problems).toEqual([]);
 });
@@ -700,15 +712,15 @@ test('new money still settling in one kept card, settled money in an older one: 
 });
 
 test('spending a kept card that also holds newer, unsettled money does not hide it from the balance', async ({ context, page, baseURL, request }) => {
-  await topUp(context, baseURL);
-  const r = await signed(request);
+  await topUp(context, baseURL, '4421');
+  const r = await signed(request, { from: '4421' });
   await chainConfig(page);
   await stubEngine(page, { kept: [scan({ balanceZats: 6_000_000, spendableZats: 5_000_000, pendingZats: 1_000_000, notes: 2, spendableNotes: 1, blocksToWait: 4 })] });
   await page.goto(r.path);
   await expect(page.locator('#send')).toBeEnabled({ timeout: 30_000 });
   await page.locator('#send').click();
   await expect(page.locator('main')).toHaveAttribute('data-face', 'sent', { timeout: 30_000 });
-  const emptied = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('zecdrop-kept-emptied') || '{}')).length);
+  const emptied = await emptyCount(page);
   expect(emptied).toBe(0);
 });
 

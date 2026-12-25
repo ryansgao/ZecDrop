@@ -29,7 +29,7 @@ import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, ma
 import { BOT_REQUEST_KEYS, DISCORD_REQUEST_KEYS } from './bot-constants.js';
 import { DEV_SERVER } from './dev-flag.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
-import { cardBirthday, keptCards, listKept, makeKeptCard, markKeptEmptied, openKept, openSealed } from './kept-open.js';
+import { cardBirthday, keptCards, labelKept, listKept, makeKeptCard, openKept, openSealed } from './kept-open.js';
 import { drawQr } from './qr-draw.js';
 import {
   accountText, botKeysFor, centsText, composeReplyIntent, dropId, engineErrorKind, errorLine, FEE_RESERVE_ZATS, fetchJSON, FUNDED_CONFIRMATIONS, fundingCheckErrorText,
@@ -517,7 +517,7 @@ async function openBalance() {
       held = card;
       read++;
       if (BigInt(card.sum.spendableZats) + BigInt(card.sum.pendingZats) === 0n) {
-        if (BigInt(card.sum.spentZats ?? 0) > 0n) markKeptEmptied(row.f);
+        if (BigInt(card.sum.spentZats ?? 0) > 0n) labelKept(row.f, true);
         continue;
       }
       opened.push(card);
@@ -880,11 +880,11 @@ async function markSent(rec) {
 }
 
 /**
- * The opened kept cards were spent: not opened again for a balance in this browser, except one that also holds money under
+ * The opened kept cards were spent: not opened again for a balance, except one that also holds money under
  * 10 confirmations, which the payment could not spend (the engine spends only settled notes) and which stays there.
  */
 function keptSpent() {
-  for (const c of bal.opened ?? []) if (BigInt(c.sum.pendingZats) === 0n) markKeptEmptied(c.row.f);
+  for (const c of bal.opened ?? []) if (BigInt(c.sum.pendingZats) === 0n) labelKept(c.row.f, true);
 }
 
 /** Pays from the opened kept cards in the Web Worker, in one transaction: to the card (and change), proved and sent from this browser. */

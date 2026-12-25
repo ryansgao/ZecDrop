@@ -138,6 +138,50 @@ test('keep and list: only a full session of that id; another id sees nothing of 
   assert.equal(s.keeps.size, 1);
 });
 
+test('empty label: only on the account\'s own card, on every device, kept over a restart; "holds money again" waits an hour; nothing else changes', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keeps-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'keeps.jsonl');
+  const key = randomBytes(32);
+  const clock = { t: T0 };
+  const keeps = new KeepStore({ path, key, now: () => clock.t });
+  const s = await start({ keeps, keepLimits: { perIp: { limit: 6, windowMs: DAY } } });
+  t.after(s.close);
+  const alice = await session(s, '1234');
+  const phone = await session(s, '1234');
+  const mallory = await session(s, '9999');
+  const [a, b] = [kept(), kept()];
+  for (const l of [a, b]) assert.equal((await keep(s, alice, { link: l })).status, 200); // 2 of 6 writes
+  const label = async (cookie, body) => {
+    const r = await post(s, '/keeps/empty', body, { cookie });
+    return [r.status, await r.json()];
+  };
+  const id = keepId(a);
+  assert.deepEqual(await label(alice, { id, empty: true }), [200, { id, x_id: '1234', empty: true }]);
+  assert.deepEqual(await label(alice, { id, empty: true }), [200, { id, x_id: '1234', empty: true }]); // a repeat writes nothing
+  const empties = async (cookie) => Object.fromEntries((await list(s, cookie)).body.keeps.map((e) => [e.id, e.empty]));
+  assert.deepEqual(await empties(phone), { [id]: T0, [keepId(b)]: undefined });
+  // Another account learns nothing and changes nothing; malformed bodies and no session are refused.
+  assert.deepEqual(await label(mallory, { id, empty: false }), [404, { error: 'keep_not_found' }]);
+  for (const bad of [{ id }, { id, empty: 1 }, { id: 'x', empty: true }, { id, empty: true, key: 'k' }]) assert.equal((await label(alice, bad))[0], 400);
+  assert.equal((await label(undefined, { id, empty: true }))[0], 401);
+  // A page that reads the chain before the payment is in a block still sees the money: the label holds for an hour.
+  assert.deepEqual(await label(phone, { id, empty: false }), [200, { id, x_id: '1234', empty: true }]);
+  assert.deepEqual(new KeepStore({ path, key }).list('1234').find((e) => e.id === id).empty, T0);
+  clock.t += 60 * 60 * 1000;
+  assert.deepEqual(await label(phone, { id, empty: false }), [200, { id, x_id: '1234', empty: false }]);
+  assert.deepEqual(await empties(alice), { [id]: undefined, [keepId(b)]: undefined });
+  const logs = [];
+  const again = new KeepStore({ path, key, log: (e) => logs.push(e) });
+  assert.deepEqual([again.size, again.list('1234').some((e) => e.empty), logs], [2, false, []]);
+  // Writes count toward the address's hour (4 used: 2 cards, 2 changes); past it a change is refused, a repeat is not.
+  assert.equal((await label(alice, { id, empty: true }))[0], 200);
+  assert.equal((await label(alice, { id: keepId(b), empty: true }))[0], 200);
+  clock.t += 60 * 60 * 1000;
+  assert.deepEqual(await label(alice, { id, empty: false }), [429, { error: 'keep_rate_limited' }]);
+  assert.equal((await label(alice, { id, empty: true }))[0], 200);
+});
+
 test('no secret is ever accepted: any body field besides link, or a link carrying a key, is refused and nothing is stored', async (t) => {
   const logs = [];
   const s = await start({ log: (e) => logs.push(e) });
@@ -427,13 +471,13 @@ test('X sign-in for the kept-cards page (signin=full) gives a full session that 
   assert.equal((await post(s, '/session/mock', { x_access_token: 'mock:1', full: true })).status, 403);
 });
 
-test('no keep store configured: /keeps and /keeps/list are plain 404s', async (t) => {
+test('no keep store configured: the /keeps routes are plain 404s', async (t) => {
   const att = createAttestor({ mode: 'mock', signingKey: ed25519.utils.randomSecretKey() });
   const server = att.server();
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
-  for (const p of ['/keeps', '/keeps/list']) {
+  for (const p of ['/keeps', '/keeps/list', '/keeps/empty']) {
     assert.equal((await fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' }, body: '{}' })).status, 404);
   }
 });

@@ -1497,7 +1497,7 @@ export function keptAmountText({ z, n }) {
 
 /**
  * A kept-cards row's two lines (design Z2 G7): the amount and then when it was kept, or, when this browser does not know
- * the amount, when it was kept and then where the amount shows. Never a bare "Card". One this browser emptied
+ * the amount, when it was kept and then where the amount shows. Never a bare "Card". One known to be empty
  * (`emptied`) says so first: its old amount is no longer money. { title, sub }.
  */
 export function keptRowLines({ t, n, z, local = false, emptied = false }) {

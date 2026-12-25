@@ -215,9 +215,13 @@ owner    = hex(HMAC-SHA256(keep key, utf8("zecdrop-keep-owner-v1") || 0x00 || ut
   account that opened the card and `id` is its own hash of the fragment. Any other key (`key=`, `s=`, `a`, …) or body
   field is refused (400 `bad_keep`); a fragment is at most 300 characters. Write-once: the same fragment for the same
   account returns the same id; any other reuse is 409 `keep_id_taken`.
-- **List:** `POST /api/attestor/keeps/list {}` → `{ x_id, keeps: [{ id, link: fragment, t }] }`, the session's own
+- **List:** `POST /api/attestor/keeps/list {}` → `{ x_id, keeps: [{ id, link: fragment, t, empty? }] }`, the session's own
   cards, newest first. The kept-cards page `/k` shows them and opens one at `/c#<fragment>`.
-- **Stored:** `keeps.jsonl`, one JSON line `{ id, o: owner, f: fragment, t }` per card (unix ms), append-only, never
+- **Empty label:** `POST /api/attestor/keeps/empty { id, empty: true|false }` → `{ id, x_id, empty }`, on the session's own
+  card only (404 `keep_not_found`). The owner's page says a card was spent, so every device lists it as empty (`empty` =
+  since when, unix ms) and leaves it out of the balance. A label, not a proof: the card still opens, and the page that
+  opens it reads the chain. `false` is ignored for the label's first hour (the spending payment may not be mined yet).
+- **Stored:** `keeps.jsonl`, one JSON line `{ id, o: owner, f: fragment, t }` per card (unix ms) and `{ id, o: owner, e }` per change of its empty label (0 = not empty), append-only, never
   rewritten, no expiry. The keep key is its own file (`keeps-key.json`, 32 random bytes), not derived from the attestor
   key. Bounds and failure codes: `docs/KEEP.md`.
 - The claim page recognises a kept card by its shape (`v=2`, no `s`, `a`, `from` or `p`) and does not offer Keep on it.

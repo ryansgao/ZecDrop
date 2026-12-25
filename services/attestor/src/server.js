@@ -29,7 +29,8 @@
 //   GET  /d/<id>                                            -> HTML: link-preview tags + a same-site refresh to /c#<link>
 // Kept cards (BACKLOG D4, src/keeps.js), when a keep store is configured; same-origin only, a full session of the id only:
 //   POST /keeps { link: <v=2&n=&h=&r= fragment> }          -> { id, x_id, count }   (kept under HMAC(keep key, session id))
-//   POST /keeps/list {}                                     -> { x_id, keeps: [{ id, link, t }] }   (that id's only)
+//   POST /keeps/list {}                                     -> { x_id, keeps: [{ id, link, t, empty? }] }   (that id's only)
+//   POST /keeps/empty { id, empty: true|false }              -> { id, x_id, empty }   (a label on that id's own card)
 // One-tap requests (FORMAT-v1 6.1, src/requests.js), when a request store and the bot's public key are configured:
 //   GET  /requests/<post id>?e=<expiry unix s>              -> { post_id, status: "open"|"expired" }
 //                                                              | { post_id, status: "sent", card, path: "/d/<card>" }
@@ -63,7 +64,7 @@ import { NETWORKS, computeIdentity, isAccountId, platformOf } from './identity.j
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropBusyPage, dropId, dropMissingPage, dropPage } from './drops.js';
 import { DISCORD_API_BASE, DISCORD_AUTHORIZE_URL, DISCORD_HEADERS, DISCORD_SCOPE, discordMe } from './discord.js';
-import { KEEP_DEFAULTS, canonicalKeep, keepPlatform } from './keeps.js';
+import { KEEP_DEFAULTS, KEEP_ID_RE, canonicalKeep, keepPlatform } from './keeps.js';
 import { REQUEST_DEFAULTS, REQUEST_TTL_SEC, parseRequest, verifyRequest } from './requests.js';
 import { RateLimiter } from './ratelimit.js';
 import { signSenderProof } from './sender.js';
@@ -398,7 +399,7 @@ export function createAttestor({
   }
 
   /**
-   * POST /keeps and /keeps/list (src/keeps.js): a full session's own kept cards. The id is always the session's, never
+   * POST /keeps, /keeps/list and /keeps/empty (src/keeps.js): a full session's own kept cards. The id is always the session's, never
    * the request's; a sender session (the send page's one-hour sign-in) is refused, as for /session/attest.
    */
   async function keepRoute(path, req) {
@@ -412,6 +413,13 @@ export function createAttestor({
     if (path === '/keeps/list') {
       if (Object.keys(b).length) throw new HttpError(400, 'bad_request');
       return { x_id: s.xId, keeps: keeps.list(s.xId) };
+    }
+    if (path === '/keeps/empty') {
+      if (Object.keys(b).sort().join() !== 'empty,id' || typeof b.empty !== 'boolean' || !KEEP_ID_RE.test(b.id)) throw new HttpError(400, 'bad_request');
+      const { empty } = keeps.setEmpty(s.xId, b.id, b.empty, () => {
+        if (!keepIpLimiter.hit(ip)) throw new HttpError(429, 'keep_rate_limited');
+      });
+      return { id: b.id, x_id: s.xId, empty };
     }
     // Exactly { link }: nothing else is accepted, so no field can carry a card secret in (see src/keeps.js).
     const fields = Object.keys(b);
@@ -688,7 +696,7 @@ export function createAttestor({
         const { body, cookie } = await sessionRoute(url.pathname, req);
         return sendJson(res, 200, body, cookie ? { 'set-cookie': cookie } : {}); // no CORS headers: same-origin only
       }
-      if (keeps && req.method === 'POST' && (url.pathname === '/keeps' || url.pathname === '/keeps/list')) {
+      if (keeps && req.method === 'POST' && ['/keeps', '/keeps/list', '/keeps/empty'].includes(url.pathname)) {
         return sendJson(res, 200, await keepRoute(url.pathname, req)); // no CORS headers: same-origin only
       }
       if (drops && req.method === 'POST' && url.pathname === '/drops') return sendJson(res, 200, await putDrop(req));

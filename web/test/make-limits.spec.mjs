@@ -36,6 +36,12 @@ async function stall(page, match) {
   };
 }
 
+/**
+ * Stops the page's clock (after clock.install): from here only fastForward moves it. Without this it also runs in real
+ * time, and on a busy machine the seconds a test takes between two steps used up the "just under the limit" margins.
+ */
+const freeze = async (page) => page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
+
 /** Counts the page's requests to each /api/ path. */
 function apiCount(page) {
   const n = {};
@@ -88,6 +94,7 @@ test('send page: a sender proof past its own limit is named; it then finishes on
   await postModeSignedIn(page, '1234');
   const proof = await stall(page, '**/api/attestor/session/sender');
 
+  await freeze(page);
   await page.locator('#make').click();
   await expect.poll(() => proof.held.length).toBe(1);
   await page.clock.fastForward(MAKE_REQUEST_WAIT_MS - 1_000);
@@ -107,6 +114,7 @@ test('send page: a sender proof past its own limit is named; it then finishes on
   await expect(page.locator('#result')).toBeHidden();
   expect(n['/api/attestor/drops'] ?? 0).toBe(0); // the stopped make stored no short link
 
+  await page.clock.resume();
   // Retry: a new card, its own proof (the late one signed another card's hash), one short link in all.
   await page.locator('#make').click();
   await waitMade(page, '#result');
@@ -129,6 +137,7 @@ test('send page: a card module that never loads is named after its own limit; it
   await page.locator('#amount').fill('0.05');
   await expect(page.locator('#height')).not.toHaveValue('');
 
+  await freeze(page);
   await page.locator('#make').click();
   await expect.poll(() => wasm.held.length).toBe(1);
   await page.clock.fastForward(CARD_MODULE_WAIT_MS - 1_000);
@@ -138,6 +147,7 @@ test('send page: a card module that never loads is named after its own limit; it
 
   // The module arriving after the page said it stopped must not show a card made by that tap.
   const said = await page.locator('#form-error').textContent();
+  await page.clock.resume();
   await wasm.answer(await wasm.go());
   await wasm.free();
   await page.waitForTimeout(1_500);
@@ -163,6 +173,7 @@ test('send page: several slow steps, each within its own limit, end at the whole
   const wasm = await stall(page, '**/lib/card/zcard_bg.wasm');
   const proof = await stall(page, '**/api/attestor/session/sender');
 
+  await freeze(page);
   await page.locator('#make').click();
   await expect.poll(() => lookup.held.length).toBeGreaterThan(0);
   await page.clock.fastForward(MAKE_REQUEST_WAIT_MS - 1_000);
@@ -181,6 +192,7 @@ test('send page: several slow steps, each within its own limit, end at the whole
   await expectStopped(page, '#result', MAKE_SLOW_TEXT);
   const said = await page.locator('#form-error').textContent();
 
+  await page.clock.resume();
   // The proof now finishes on the server and its answer reaches the page, which no longer acts on it.
   await proof.free();
   const late = await proof.go();

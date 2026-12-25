@@ -82,20 +82,23 @@ test('a slow key release: past 15 s the page says it is still working (keep the 
   const sealed = await makeCard(page);
   const claim = await page.context().newPage();
   const problems = guard(claim, baseURL);
-  await claim.clock.install(); // time runs normally; fastForward jumps it, so the test does not wait 15 s
+  await claim.clock.install(); // fastForward jumps it, so the test does not wait 15 s
   let release;
   const held = new Promise((r) => (release = r));
   const bodies = await claimRoute(claim, () => held);
   await claim.goto(sealed);
+  await expect(claim.locator('#signin-btn')).toBeVisible();
+  await claim.clock.pauseAt((await claim.evaluate(() => Date.now())) + 5_000); // only fastForward moves it now: a busy machine uses up no margin
   await signIn(claim, '1234');
   await expect.poll(() => bodies.length).toBe(1);
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'active');
-  await claim.clock.fastForward(13_000);
+  await claim.clock.fastForward(14_000);
   await expect(claim.locator('#progress')).toBeHidden();
-  await claim.clock.fastForward(3_000);
+  await claim.clock.fastForward(2_000);
   await expect(claim.locator('#progress')).toHaveText(STILL_WAITING);
   await expect(claim.locator('#ostep-key')).toHaveAttribute('data-state', 'active');
   await expect(claim.locator('#mock-go')).toBeDisabled(); // no second claim while this one is pending
+  await claim.clock.resume();
   release();
   await expect(claim.locator('#opened')).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(claim.locator('#progress')).toBeHidden();

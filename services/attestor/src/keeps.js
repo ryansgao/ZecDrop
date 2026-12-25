@@ -17,6 +17,11 @@
 // Unlike drops.jsonl, keeps.jsonl is never rewritten: a line that does not parse or match its id is skipped and logged,
 // and stays in the file for an operator to look at. Nothing here deletes a kept card.
 //
+// Emptied cards: the owner's pages say when a kept card was spent (or holds money again), so that every device of the
+// account lists it as empty and does not open it for a balance. It is the owner's own word, a label and nothing more: the
+// card stays listed and opens as before, and the page that opens it reads the chain and corrects the label. A change is
+// one more line, `{ id, o: owner, e: <unix ms it was emptied, or 0> }`; the last one counts.
+//
 //   id    = base64url(first 12 bytes of SHA-256(utf8("zecdrop-keep-v1") || 0x00 || utf8(fragment)))   16 characters
 //   owner = hex(HMAC-SHA256(keep key, utf8("zecdrop-keep-owner-v1") || 0x00 || utf8(<numeric X id>)))
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -37,6 +42,9 @@ export const KEEP_DEFAULTS = Object.freeze({
   perIp: { limit: 60, windowMs: 60 * 60 * 1000 },
   perOwnerDay: { limit: 50, windowMs: 24 * 60 * 60 * 1000 },
   perDay: { limit: 2_000, windowMs: 24 * 60 * 60 * 1000 },
+  // How long an "empty" label holds against a page that still sees the money: the payment that spent the card may not be
+  // in a block yet, and it can be mined for up to 120 blocks (50 min).
+  emptyHoldMs: 60 * 60 * 1000,
 });
 /** Share of maxEntries at which the store logs `keeps_high_water` (on load, and once when a write reaches it). */
 export const KEEP_HIGH_WATER = 0.8;
@@ -141,6 +149,7 @@ export class KeepStore {
       for (const line of text.split('\n')) {
         if (!line.trim()) continue;
         const e = KeepStore.#entry(line);
+        if (this.#label(line)) continue;
         if (e && !this.map.has(e.id)) this.#add(e.id, e);
         else if (!e) skipped += 1;
       }
@@ -162,8 +171,35 @@ export class KeepStore {
     }
   }
 
+  /** A stored "emptied" line of a card already loaded, applied: whether `line` was one. */
+  #label(line) {
+    try {
+      const o = JSON.parse(line);
+      const card = this.map.get(o?.id);
+      if (!card || o.f !== undefined || o.o !== card.owner || !Number.isSafeInteger(o.e) || o.e < 0) return false;
+      card.empty = o.e;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** One line to the file, before what it says counts. */
+  #append(o) {
+    if (!this.path) return;
+    try {
+      appendFileSync(this.path, (this.torn ? '\n' : '') + JSON.stringify(o) + '\n', { mode: 0o600 });
+    } catch (err) {
+      // A write that failed part-way (disk full, an I/O error) may have left part of a line: the next write starts a
+      // new line, so that part is the only line lost, never the next, acknowledged card (at worst a blank line).
+      this.torn = true;
+      throw err;
+    }
+    this.torn = false;
+  }
+
   #add(id, e) {
-    this.map.set(id, { owner: e.owner, fragment: e.fragment, t: e.t });
+    this.map.set(id, { owner: e.owner, fragment: e.fragment, t: e.t, empty: 0 });
     const ids = this.owners.get(e.owner) ?? [];
     ids.push(id);
     this.owners.set(e.owner, ids);
@@ -178,14 +214,31 @@ export class KeepStore {
     return this.owners.get(ownerTag(this.key, xId))?.length ?? 0;
   }
 
-  /** The cards `xId` keeps, newest first: [{ id, link, t }] (link = the canonical fragment). Re-checked against ids. */
+  /** The cards `xId` keeps, newest first: [{ id, link, t, empty? }] (link = the canonical fragment; empty = since
+   *  when it is, unix ms). Re-checked against ids. */
   list(xId) {
     const out = [];
     for (const id of this.owners.get(ownerTag(this.key, xId)) ?? []) {
       const e = this.map.get(id);
-      if (e && keepId(e.fragment) === id) out.push({ id, link: e.fragment, t: e.t });
+      if (e && keepId(e.fragment) === id) out.push({ id, link: e.fragment, t: e.t, ...(e.empty ? { empty: e.empty } : {}) });
     }
     return out.sort((a, b) => b.t - a.t);
+  }
+
+  /**
+   * Labels a card `xId` keeps as empty, or as holding money again (refused quietly while the label is younger than
+   * emptyHoldMs). Returns { empty, changed }: what the store now says. 404 for a card this account does not keep.
+   * `mayWrite()` runs only before a line is written (the caller's limit; it throws).
+   */
+  setEmpty(xId, id, empty, mayWrite = () => {}) {
+    const e = this.map.get(id);
+    if (!e || e.owner !== ownerTag(this.key, xId)) throw new HttpError(404, 'keep_not_found');
+    if (!!e.empty === empty || (!empty && this.now() - e.empty < KEEP_DEFAULTS.emptyHoldMs)) return { empty: !!e.empty, changed: false };
+    mayWrite();
+    const at = empty ? this.now() : 0;
+    this.#append({ id, o: e.owner, e: at });
+    e.empty = at;
+    return { empty, changed: true };
   }
 
   /** Whether `xId` already keeps this canonical fragment here (a put of it would be a repeat). */
@@ -210,17 +263,7 @@ export class KeepStore {
     if (this.map.size >= this.maxEntries) throw new HttpError(507, 'store_full');
     const e = { owner, fragment, t: this.now() };
     // Written before it counts as kept: the page moves money into the card only after this answers.
-    if (this.path) {
-      try {
-        appendFileSync(this.path, (this.torn ? '\n' : '') + JSON.stringify({ id, o: owner, f: fragment, t: e.t }) + '\n', { mode: 0o600 });
-      } catch (err) {
-        // A write that failed part-way (disk full, an I/O error) may have left part of a line: the next write starts a
-        // new line, so that part is the only line lost, never the next, acknowledged card (at worst a blank line).
-        this.torn = true;
-        throw err;
-      }
-      this.torn = false;
-    }
+    this.#append({ id, o: owner, f: fragment, t: e.t });
     this.#add(id, e);
     // Nothing expires here (docs/KEEP.md Bounds): an operator hears well before the store refuses every keep.
     if (this.size === this.highWater) this.log({ event: 'keeps_high_water', n: this.size, max: this.maxEntries });

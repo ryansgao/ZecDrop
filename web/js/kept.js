@@ -9,7 +9,7 @@ import { markSignedIn, setPlatform } from './common.js'; // H1 review, own line:
 import { isKeptCard, keptRowLines, noBreakName, normXId, accountText, normAccount, oauthErrorText, oauthStartPath, platformOf, sendSignInReturn } from './util.js';
 import { copyText, flash, loadCardModule } from './common.js'; // top-up (design 3.3), own lines: keep merges small
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
-import { cardBirthday, emptiedKept, listKept, makeKeptCard } from './kept-open.js';
+import { cardBirthday, emptyKept, listKept, makeKeptCard } from './kept-open.js';
 import { drawQr } from './qr-draw.js';
 import { addressRequest, errorLine, FUNDED_CONFIRMATIONS, fundingCheckErrorText, fundingCheckStops, topUpState } from './util.js';
 
@@ -94,8 +94,8 @@ async function refresh() {
     const link = keptLink(e.f);
     if (link && !seen.has(e.f)) (seen.add(e.f), rows.push({ f: e.f, t: e.t, n: link.network, z: e.z, local: true }));
   }
-  const emptied = emptiedKept();
-  for (const r of rows) r.emptied = Object.hasOwn(emptied, r.f);
+  const isEmpty = emptyKept(server);
+  for (const r of rows) r.emptied = isEmpty(r.f);
   rows.sort((a, b) => a.emptied - b.emptied || (b.t ?? 0) - (a.t ?? 0)); // newest first, the empty ones last
   const ul = $('list');
   ul.replaceChildren(...rows.map(row));
@@ -122,7 +122,7 @@ function row(r) {
   // The tap that opens it: the claim page reads this (same tab, same origin) and opens the card with no second tap.
   b.addEventListener('click', () => {
     try {
-      sessionStorage.setItem(OPEN_KEPT, JSON.stringify({ f: r.f, t: Date.now() }));
+      sessionStorage.setItem(OPEN_KEPT, JSON.stringify({ f: r.f, t: Date.now(), ...(r.emptied ? { empty: true } : {}) }));
     } catch {
       // storage blocked: the claim page then offers "Open the card as …", one more tap
     }

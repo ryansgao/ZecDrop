@@ -718,6 +718,7 @@ test('the session read fails (502, 429, or no answer): a sender with no sign of 
   for (const status of [502, 429]) {
     await page.unroute(/\/api\/attestor\/session$/).catch(() => {});
     await page.route(/\/api\/attestor\/session$/, (r) => r.fulfill({ status, json: { error: status === 429 ? 'rate_limited' : 'bad_gateway' } }));
+    await page.goto('about:blank'); // a real page load: only the part after # differs from the round before, and /s reloads itself then
     await page.goto(`/s#to=1234&a=0.0${status === 502 ? 5 : 6}`);
     await expect(page.locator('#height')).not.toHaveValue('');
     await expect(page.locator('#sender-signin')).toBeVisible();
@@ -728,6 +729,7 @@ test('the session read fails (502, 429, or no answer): a sender with no sign of 
     expect(new URLSearchParams((await page.locator('#sealed').inputValue()).split('#')[1]).get('p')).toBeNull();
   }
   // Back from X sign-in, the read fails: Make card stops, naming a busy site too.
+  await page.goto('about:blank');
   await page.goto('/s#signed_in=1');
   await page.locator('#mode-x').check();
   await page.locator('#to').fill('1234');

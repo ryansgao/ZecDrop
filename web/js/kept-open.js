@@ -43,20 +43,20 @@ export function keptLink(f) {
 
 /**
  * The account's kept cards on `network`, newest first: the site's list (a full session of that account), merged with
- * this browser's copies, without the ones this browser knows it emptied. [{ f, t, z, link, local }]. Throws with
+ * this browser's copies, without the ones known to be empty. [{ f, t, z, link, local }]. Throws with
  * `.status` 401 when the session has ended.
  */
 export async function keptCards(xId, network) {
   const j = await postJSON('/api/attestor/keeps/list', {});
   if (normAccount(j.x_id) !== xId || !Array.isArray(j.keeps)) throw new Error('the site answered for another account');
-  const emptied = emptiedKept();
+  const isEmpty = emptyKept(j.keeps);
   const local = readJson('localStorage', KEPT_LIST, []).filter?.((e) => e?.x === xId && typeof e.f === 'string') ?? [];
   const amountOf = new Map(local.map((e) => [e.f, e.z]));
   const rows = [];
   const seen = new Set();
   const add = (f, t, local) => {
     const link = keptLink(f);
-    if (!link || link.network !== network || seen.has(f) || Object.hasOwn(emptied, f)) return;
+    if (!link || link.network !== network || seen.has(f) || isEmpty(f)) return;
     seen.add(f);
     rows.push({ f, t: Number.isSafeInteger(t) ? t : 0, z: amountOf.get(f), link, local });
   };
@@ -65,17 +65,38 @@ export async function keptCards(xId, network) {
   return rows.sort((a, b) => b.t - a.t);
 }
 
-/** The kept cards this browser knows it emptied: { fragment: time }. */
-export const emptiedKept = () => readJson('localStorage', KEPT_EMPTIED, {}) ?? {};
+/**
+ * Whether a kept card (its fragment) is known to be empty, given the site's list `keeps`: the site keeps that label for
+ * the account, so every device agrees. This browser holds only labels the site has not taken yet (it did not answer, or
+ * it does not hold the card), and sends them again here.
+ */
+export function emptyKept(keeps) {
+  const waiting = readJson('localStorage', KEPT_EMPTIED, {});
+  const site = new Map(keeps.map((e) => [e?.link, !!e?.empty]));
+  for (const f of Object.keys(waiting)) if (site.has(f)) labelKept(f, true);
+  return (f) => site.get(f) === true || Object.hasOwn(waiting, f);
+}
 
-/** Remembers that a kept card was emptied by a send from this browser (not opened again for a balance; /k says so). */
-export function markKeptEmptied(f) {
+/**
+ * Labels a kept card empty after a payment or a scan showed it is (not opened again for a balance; /k says so on every
+ * device), or, with `empty` false, holding money again. Never throws and never holds a payment up.
+ */
+export async function labelKept(f, empty) {
+  const waiting = (change) => {
+    try {
+      const m = readJson('localStorage', KEPT_EMPTIED, {});
+      change(m);
+      localStorage.setItem(KEPT_EMPTIED, JSON.stringify(Object.fromEntries(Object.entries(m).slice(-200))));
+    } catch {
+      // storage blocked: the site's label is the one that counts
+    }
+  };
+  waiting((m) => (empty ? (m[f] = Date.now()) : delete m[f]));
   try {
-    const m = readJson('localStorage', KEPT_EMPTIED, {});
-    m[f] = Date.now();
-    localStorage.setItem(KEPT_EMPTIED, JSON.stringify(Object.fromEntries(Object.entries(m).slice(-200))));
+    await postJSON('/api/attestor/keeps/empty', { id: await keepId(f), empty });
+    if (empty) waiting((m) => delete m[f]);
   } catch {
-    // storage blocked: the card is opened again next time and found empty, which costs one key release
+    // no answer, or a card only this browser lists: the label stays here
   }
 }
 
