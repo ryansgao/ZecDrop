@@ -34,8 +34,29 @@ Decisions made while building it:
 - In a server that hides messages from apps people bring themselves, the bot says so before anyone pays. If the setting
   changes between paying and posting, the sender gets the card's link to pass on.
 - Apps and the sender are refused as recipients. `/s` links stay X only.
+- A Pay link Discord refused to deliver does not count against the sender's limits. The pay page gives the sender the card's
+  link before they pay: ZecDrop's private reply is gone after Discord restarts, and the link is also how to take money back.
+- Switching off has two steps, the bot and the Pay links already handed out (`deploy/README.md`).
 - The access token Discord hands over at sign-in is used once and dropped, not revoked: revoking could take the person's
   own install of the app with it.
+
+**Discord: checked live (2026-12-25, test network, the deployed site and bot, one Discord account that owns the test server).**
+
+| Step | Seen live |
+|---|---|
+| Sending in a server that has not added ZecDrop | yes, three times: private reply -> Pay -> sign in -> paid from a wallet -> the public message by itself, 2 to 6 s after the page saw the money |
+| Bot restarted between the Pay link and the payment | yes: nothing is posted by itself, "Post it" posts it. Before the payment "Post it" says it is not paid yet |
+| Sending where an admin added ZecDrop | yes: the install asks for "Create commands" only; the send works the same |
+| Sending in a DM | the private reply only, not paid through |
+| "Use External Apps" off (role, channel, or between the Pay link and the payment) | only as the server's owner, who keeps every permission: the message stayed public. The refusal and "this chat hides my messages" are tested in code only |
+| Claiming | yes, twice: signed out -> Sign in with Discord -> opened through the live gate and NEAR's key network -> the amount in 13 s -> kept with the Discord account |
+| Taking the money back as the sender | page and wording in the browser tests; not live on Discord |
+| A second person | no: the message named a placeholder account, and the claimed cards were made for the testing account. Whether the named person gets a notification is not known |
+| Paying from a kept balance | browser tests only (the live balance was just short) |
+
+One independent review (2026-12-25) found no way to open someone else's card and no leak, and six reliability gaps, all fixed
+the same day with a test each: a bot that could go deaf while looking healthy, a sender losing the way back to a paid card,
+undelivered replies using up the limit, a signed-out page asking for ever, the off switch, a restart in the middle of a post.
 
 **The engine knows NU8 on the main network (2026-12-25).** From height 3,685,000, set in our code until the pinned
 crates carry it (`packages/engine/src/lib.rs`, `MAINNET_NU8`; a test fails when they do). The main network stays off.
