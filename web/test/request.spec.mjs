@@ -3,7 +3,10 @@
 // the request's status and the price, the dev relayer releases kept-card keys. The chain is a scripted stand-in for the
 // engine's Web Worker (as fund.spec.mjs), so every balance state is exact; what it records is what would be proved and
 // broadcast.
-import { expect, test } from '@playwright/test';
+import { expect as expect5s, test } from '@playwright/test';
+
+// Opening the balance takes up to five key releases: longer than the usual 5 s on a busy machine.
+const expect = expect5s.configure({ timeout: 20_000 });
 
 /** Fails the test on any CSP violation, page error, or request that leaves our origin. */
 function guard(page, origin) {
@@ -30,22 +33,30 @@ const funded = (zats) => scan({ balanceZats: zats, spendableZats: zats, notes: 1
 
 /**
  * Replaces the engine's Web Worker with a stand-in. A card link with an amount is the recipient's card (`card`: list of
- * summaries, the last repeats; window.__card can be replaced mid-test); one without is a kept card (`kept`). `quote`
+ * summaries, the last repeats; window.__card can be replaced mid-test); one without is a kept card (`kept`, in the order
+ * of the scans; or `each`: what each card holds, in the order they are first scanned, the others empty). `quote`
  * answers the fee by withChange; `pay` sends progress (proving, broadcasting with `txid`) and answers. Calls go to
  * window.__engineCalls.
  */
-async function stubEngine(page, { kept = [scan()], card = [scan()], fees = { change: 3000, noChange: 2000 }, txid = 'ab'.repeat(32), payError = null, broadcastError = null } = {}) {
-  await page.addInitScript(({ kept, card, fees, txid, payError, broadcastError }) => {
+async function stubEngine(page, { kept = [scan()], each = null, card = [scan()], fees = { change: 3000, noChange: 2000 }, txid = 'ab'.repeat(32), payError = null, broadcastError = null } = {}) {
+  await page.addInitScript(({ kept, each, empty, card, fees, txid, payError, broadcastError }) => {
     window.__engineCalls = [];
     window.__card = card;
     const n = { kept: 0, card: 0 };
+    const seen = [];
+    const holds = (link) => {
+      if (!seen.includes(link)) seen.push(link);
+      return each ? each[seen.indexOf(link)] ?? empty : kept.at(-1);
+    };
     window.Worker = class {
       constructor() {
         setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
       }
       postMessage(m) {
-        window.__engineCalls.push({ op: m.op, link: m.link, outputs: m.outputs, change: m.change, withChange: m.withChange, txid: m.txid, minConf: m.minConf });
+        window.__engineCalls.push({ op: m.op, link: m.link, links: m.links, outputs: m.outputs, change: m.change, withChange: m.withChange, txid: m.txid, minConf: m.minConf });
         const send = (data) => setTimeout(() => this.onmessage?.({ data: { id: m.id, ...data } }), 5);
+        if (m.op === 'scan' && m.links) return send({ result: m.links.map(holds) });
+        if (m.op === 'scan' && each && !/[#&]amount=/.test(m.link)) return send({ result: holds(m.link) });
         if (m.op === 'scan') {
           const which = /[#&]amount=/.test(m.link) ? 'card' : 'kept';
           const list = which === 'kept' ? kept : window.__card;
@@ -69,7 +80,7 @@ async function stubEngine(page, { kept = [scan()], card = [scan()], fees = { cha
       }
       terminate() {}
     };
-  }, { kept, card, fees, txid, payError, broadcastError });
+  }, { kept, each, empty: scan(), card, fees, txid, payError, broadcastError });
 }
 
 /** /api/config with a light-wallet server, fast polls and a short quote hold. */
@@ -357,7 +368,7 @@ test('short balance: the kept part goes now, the gap is paid straight into @bob\
   const problems = guard(page, baseURL);
   await chainConfig(page);
   // The kept card holds 0.02; @bob's card then sees 0.01998 (the balance's part) and later the whole 0.0501.
-  await stubEngine(page, { kept: [funded(2_000_000)], card: [scan()] });
+  await stubEngine(page, { each: [funded(2_000_000)], card: [scan()] });
   await page.goto(r.path);
   await expect(page.locator('#title')).toHaveText('Send 0.05 testnet ZEC to @bob');
   await expect(page.locator('#amount-l2')).toContainText('About $36.25.');
@@ -414,7 +425,7 @@ test('settling balance: new money under 10 confirmations says how long, and offe
   await chainConfig(page);
   await stubEngine(page, { kept: [scan({ balanceZats: 5_000_000, pendingZats: 5_000_000, notes: 1, blocksToWait: 9 })] });
   await page.goto(r.path);
-  await expect(page.locator('#plan-note')).toHaveText('Your balance is settling, about 4 min. New money needs 10 blocks before it can be sent again.');
+  await expect(page.locator('#plan-note')).toHaveText('Your balance is settling, about 4 min. New money needs 10 blocks before it can be sent again.', { timeout: 30_000 });
   await expect(page.locator('#send')).toBeDisabled();
   await page.locator('#wallet-instead').click();
   await expect(page.locator('#from-main')).toHaveText('Any Zcash wallet');
@@ -579,7 +590,7 @@ test('short balance, the broadcast answer lost: the QR for the rest is shown, an
   await topUp(context, baseURL);
   const r = await signed(request, { a: '0.05', u: 'zec' });
   await chainConfig(page);
-  await stubEngine(page, { kept: [funded(2_000_000)], card: [scan()], broadcastError: `server: SendTransaction: connection reset` });
+  await stubEngine(page, { each: [funded(2_000_000)], card: [scan()], broadcastError: `server: SendTransaction: connection reset` });
   await page.goto(r.path);
   await page.locator('#send').click();
   await expect(page.locator('main')).toHaveAttribute('data-face', 'pay', { timeout: 30_000 });
@@ -624,6 +635,63 @@ test('a USD request whose price is slow: the balance waits for it, and an older 
   await page.goto(r.path);
   await expect(page.locator('#from-main')).toHaveText('Your balance', { timeout: 30_000 });
   await expect(page.locator('#from-l2')).toContainText('0.05 testnet ZEC');
+});
+
+test('several small kept cards: together they cover a send no single one does, paid in one payment, then all count as spent', async ({ context, page, baseURL, request }) => {
+  // The account's own three cards (no other test's), each what someone who was sent 0.01 keeps.
+  for (let i = 0; i < 3; i++) await topUp(context, baseURL, '4410');
+  const r = await signed(request, { from: '4410', a: '0.01', u: 'zec' });
+  const problems = guard(page, baseURL);
+  await chainConfig(page);
+  await stubEngine(page, { each: [funded(1_008_000), funded(1_008_000), funded(1_008_000)] });
+  await page.goto(r.path);
+  await expect(page.locator('#from-main')).toHaveText('Your balance', { timeout: 30_000 });
+  await expect(page.locator('#from-l2')).toHaveText('0.02016 testnet ZEC ($14.62), from 2 kept cards together');
+  await page.locator('#send').click();
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'sent', { timeout: 30_000 });
+  const calls = await page.evaluate(() => window.__engineCalls);
+  // The third card stays closed; the two are read again together at the tap, and one payment spends both.
+  const single = calls.filter((c) => c.op === 'scan' && c.link).map((c) => c.link);
+  expect(new Set(single).size).toBe(2);
+  const joint = calls.filter((c) => c.op === 'scan' && c.links);
+  expect(joint).toHaveLength(2);
+  for (const c of joint) expect([...c.links].sort()).toEqual([...new Set(single)].sort());
+  const pays = calls.filter((c) => c.op === 'pay');
+  expect(pays).toHaveLength(1);
+  expect(pays[0].outputs[0].zats).toBe(1_010_000);
+  expect(pays[0].change).toMatch(/^utest1/);
+  expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('zecdrop-kept-emptied') || '{}')).length)).toBe(2);
+  expect(problems).toEqual([]);
+});
+
+test('kept cards opened together: at most five, the page says how many it left out; one that cannot be opened hides no other', async ({ context, page, baseURL, request }) => {
+  for (let i = 0; i < 7; i++) await topUp(context, baseURL, '4411');
+  const r = await signed(request, { from: '4411', a: '0.06', u: 'zec' });
+  await chainConfig(page);
+  await stubEngine(page, { each: Array(7).fill(funded(1_008_000)) });
+  let n = 0;
+  let go;
+  const held = new Promise((f) => (go = f));
+  await page.route('**/api/attestor/session/attest', async (route) => (++n === 3 && (await held), n === 2 ? route.fulfill({ status: 500, json: { error: 'test_failure' } }) : route.continue()));
+  await page.goto(r.path);
+  await expect(page.locator('#from-l2')).toHaveText('0.01008 testnet ZEC so far. Opening your next kept card…', { timeout: 30_000 });
+  go();
+  await expect(page.locator('#from-main')).toHaveText('Your balance and a wallet', { timeout: 30_000 });
+  // Five tried, one of them refused: four cards of 0.01008 less the fee.
+  expect(n).toBe(5);
+  await expect(page.locator('#from-l2')).toContainText('0.0403 testnet ZEC from your balance');
+  await expect(page.locator('#plan-note')).toContainText("3 more of your kept cards aren't counted here.");
+});
+
+test('new money still settling in one kept card, settled money in an older one: the older one pays now', async ({ context, page, baseURL, request }) => {
+  await topUp(context, baseURL, '4412');
+  await topUp(context, baseURL, '4412');
+  const r = await signed(request, { from: '4412' });
+  await chainConfig(page);
+  await stubEngine(page, { each: [scan({ balanceZats: 5_000_000, pendingZats: 5_000_000, notes: 1, blocksToWait: 9 }), funded(3_000_000)] });
+  await page.goto(r.path);
+  await expect(page.locator('#from-l2')).toHaveText('0.03 testnet ZEC ($21.75)', { timeout: 30_000 });
+  await expect(page.locator('#send')).toBeEnabled();
 });
 
 test('spending a kept card that also holds newer, unsettled money does not hide it from the balance', async ({ context, page, baseURL, request }) => {

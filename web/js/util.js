@@ -1800,9 +1800,15 @@ export function priceMoved(first, now) {
   return d * 100n > a;
 }
 
+/** The balance of kept cards scanned together (engine summaries): settled and unsettled money, the longest wait, the tip. */
+export function joinSummaries(list) {
+  const add = (k) => list.reduce((n, s) => n + BigInt(s[k] ?? 0), 0n);
+  return { spendableZats: add('spendableZats'), pendingZats: add('pendingZats'), blocksToWait: Math.max(...list.map((s) => Number(s.blocksToWait) || 0)), tip: list[0].tip };
+}
+
 /**
- * How the sender's kept balance pays a request (design 3.1, 3.2), from a scan of the kept card and the two fees the
- * engine quotes for this card's notes: `feeChange` (to @bob + a change card) and `feeNoChange` (to @bob only). All BigInt
+ * How the sender's kept balance pays a request (design 3.1, 3.2), from a scan of the kept cards and the two fees the
+ * engine quotes for these cards' notes: `feeChange` (to @bob + a change card) and `feeNoChange` (to @bob only). All BigInt
  * zats; `want` is @bob's output (face + reserve). Returns { kind, keptZats, gapZats, changeZats }:
  *  - 'covered': the balance pays it all; change goes to a fresh kept card (changeZats, 0 allowed). When the balance
  *    covers @bob with no change output but not with one (a 1,000-zat band), @bob's output takes the rest (keptZats >

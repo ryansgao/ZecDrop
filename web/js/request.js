@@ -33,7 +33,7 @@ import { cardBirthday, keptCards, listKept, makeKeptCard, markKeptEmptied, openK
 import { drawQr } from './qr-draw.js';
 import {
   accountText, botKeysFor, centsText, composeReplyIntent, dropId, engineErrorKind, errorLine, FEE_RESERVE_ZATS, fetchJSON, FUNDED_CONFIRMATIONS, fundingCheckErrorText,
-  fundingCheckStops, fundingState, inXViewer, isHandleOf, keptPlan, oauthErrorText, oauthStartPath, parseBotRequest, paymentRequest, platformOf,
+  fundingCheckStops, fundingState, inXViewer, isHandleOf, joinSummaries, keptPlan, oauthErrorText, oauthStartPath, parseBotRequest, paymentRequest, platformOf,
   priceMoved, priceText, priceUnits, progressLine, replyText, REQUEST_WAIT_MS, requestFallbackLink, requestName, requestPathId,
   sendSignInReturn, settlingText, siteFailCode, stepUpMatches, stepUpNeeded, toHex,
   unitOf, usdCents, usdToZats, verifyBotRequest, zatsToCents, zatsToZec, zecToZats,
@@ -44,7 +44,7 @@ show('dev-banner', config.mode === 'mock');
 const HOLD_MS = config.quoteHoldMs || 60_000; // design 3.4: a quote is held 60 s, then refreshed
 const POLL_MS = config.confirmPollMs || 25_000;
 const SETTLE_MS = 1500; // after the figure on the button changes, a tap that was already on its way does not count
-const MAX_OPENS = 3; // kept cards opened per visit, newest first (each is one key release)
+const MAX_OPENS = 5; // kept cards opened per visit, newest first (each is one key release, of an account's 24 a day)
 const STASH = 'zecdrop-request-pending'; // the request across the X sign-in (this tab)
 // Design 2.2 and 4.4: the balance opens on load once per request in this browser (not per tab: X's iPhone app opens a
 // new viewer on every tap, and each open is a key release counted against the sender's hour and day); later visits
@@ -379,7 +379,7 @@ const isUsd = req?.u === 'usd';
 const price = { units: null, at: 0, first: null, timer: null, failed: false, loading: null };
 let holdUntil = 0;
 // The kept balance: phase idle (not opened: the tap opens it) | opening | ready | none | error.
-const bal = { phase: 'idle', opened: null, sum: null, feeChange: 0n, feeNoChange: 0n, error: '' };
+const bal = { phase: 'idle', opened: null, unopened: 0, soFar: 0n, sum: null, feeChange: 0n, feeNoChange: 0n, error: '' };
 let engine = null;
 let busy = false;
 let shownPlan = null; // the plan the page last showed: the tap pays only that
@@ -470,7 +470,11 @@ function step(id, state) {
   show('steps', true);
 }
 
-/** Opens the sender's kept balance: the newest kept cards, one at a time, until one covers the request. */
+/**
+ * Opens the sender's kept balance: the newest kept cards, until one covers the request, or all opened so far do together
+ * (a payment can spend several cards at once). Someone who was sent 0.01 a few times can then send 0.01: no single card
+ * covers that and the fees.
+ */
 async function openBalance() {
   if (config.lightwalletd === false) {
     // No light-wallet server on this site: a balance cannot be read or spent here, so a wallet pays (design 3.2).
@@ -479,6 +483,7 @@ async function openBalance() {
     return render();
   }
   bal.phase = 'opening';
+  bal.soFar = 0n;
   bal.error = '';
   render();
   step('rstep-key', 'active');
@@ -494,23 +499,47 @@ async function openBalance() {
     engine ??= createEngine(config.engineDeadlines || {});
     // A USD amount needs its price to know which card covers it: without it the first card with anything would do.
     if (isUsd && !price.units && price.loading) await price.loading;
-    let best = null;
+    const opened = [];
+    let used = null;
+    let read = 0;
+    let failed = null;
+    let held = null; // the engine holds the last card it scanned
     for (const row of rows.slice(0, MAX_OPENS)) {
-      const opened = await openKept(row, req.from, config, cards);
-      const sum = await engine.call('scan', { link: opened.gift, endpoint, minConf: FUNDED_CONFIRMATIONS });
-      const total = BigInt(sum.spendableZats) + BigInt(sum.pendingZats);
-      if (!best || total > best.total) best = { row, ...opened, sum, total };
-      best.last = best.row === row; // the engine holds the last card it scanned
+      let card;
+      try {
+        card = { row, ...(await openKept(row, req.from, config, cards)) };
+      } catch (e) {
+        if (e.code === 'no_session' || e.code === 'other_account') throw e;
+        failed = e; // one card that can't be opened now does not hide the others
+        continue;
+      }
+      await scanKept([card]);
+      held = card;
+      read++;
+      if (BigInt(card.sum.spendableZats) + BigInt(card.sum.pendingZats) === 0n) {
+        if (BigInt(card.sum.spentZats ?? 0) > 0n) markKeptEmptied(row.f);
+        continue;
+      }
+      opened.push(card);
+      // Settled money for the card, and as much as its fee reserve again for this payment's own fee (quoted below).
       const want = faceZats();
-      if (want !== null ? total >= want + FEE_RESERVE_ZATS : total > 0n) break; // the youngest card that covers it
-      if (total === 0n && BigInt(sum.spentZats ?? 0) > 0n) markKeptEmptied(row.f);
+      const need = want === null ? 1n : want + 2n * FEE_RESERVE_ZATS;
+      const covers = (list) => joinSummaries(list.map((c) => c.sum)).spendableZats >= need;
+      if (covers([card])) used = [card];
+      else if (covers(opened)) used = opened;
+      if (used) break;
+      bal.soFar += BigInt(card.sum.spendableZats) + BigInt(card.sum.pendingZats);
+      render();
     }
-    if (!best || best.total === 0n) {
+    used ??= opened;
+    if (!used.length && failed) throw failed;
+    bal.unopened = rows.length - read;
+    if (!used.length) {
       bal.phase = 'none';
     } else {
-      if (!best.last) best.sum = await engine.call('scan', { link: best.gift, endpoint, minConf: FUNDED_CONFIRMATIONS });
-      bal.opened = best;
-      await quoteFees(best.sum);
+      const sum = used.length === 1 && used[0] === held ? joinSummaries([held.sum]) : await scanKept(used);
+      bal.opened = used;
+      await quoteFees(sum);
       bal.phase = 'ready';
     }
     step('rstep-key', 'done');
@@ -524,13 +553,21 @@ async function openBalance() {
   render();
 }
 
+/** Scans opened kept cards, together when there are several (one tip, so that one payment can spend them all). */
+async function scanKept(list) {
+  const at = { endpoint, minConf: FUNDED_CONFIRMATIONS };
+  const sums = list.length === 1 ? [await engine.call('scan', { link: list[0].gift, ...at })] : await engine.call('scan', { links: list.map((c) => c.gift), ...at });
+  list.forEach((c, i) => (c.sum = sums[i]));
+  return joinSummaries(sums);
+}
+
 function engineLine(e) {
   const m = errorLine(e);
   if (/^(server|chain):/.test(m) || /not answering/.test(m)) return "Couldn't reach the Zcash network just now.";
   return m;
 }
 
-/** The two fees the engine quotes for the opened card's notes: to the card with a change card, and without one. */
+/** The two fees the engine quotes for the opened cards' notes: to the card with a change card, and without one. */
 async function quoteFees(sum) {
   bal.sum = sum;
   if (BigInt(sum.spendableZats) === 0n) {
@@ -538,7 +575,7 @@ async function quoteFees(sum) {
     bal.feeNoChange = 0n;
     return;
   }
-  const out = [{ address: bal.opened.address, zats: 1 }];
+  const out = [{ address: bal.opened[0].address, zats: 1 }];
   const withChange = await engine.call('quote', { outputs: out, withChange: true, minConf: FUNDED_CONFIRMATIONS });
   const without = await engine.call('quote', { outputs: out, withChange: false, minConf: FUNDED_CONFIRMATIONS });
   bal.feeChange = BigInt(withChange.feeZats);
@@ -590,14 +627,14 @@ function render() {
   let feeL2 = '';
   let note = '';
   if (bal.phase === 'idle') fromL2 = 'Not opened yet.';
-  else if (bal.phase === 'opening') fromL2 = 'Opening it…';
+  else if (bal.phase === 'opening') fromL2 = bal.soFar > 0n ? `${zatsToZec(bal.soFar)} ${unit} so far. Opening your next kept card…` : 'Opening it…';
   else if (bal.phase === 'error') {
     from = 'Any Zcash wallet';
     fromL2 = `Couldn't open your balance: ${bal.error}`;
   }
   if (plan) {
     if (plan.kind === 'covered') {
-      fromL2 = `${balZec} ${unit}${usdOf(BigInt(bal.sum.spendableZats)) ? ` (${usdOf(BigInt(bal.sum.spendableZats))})` : ''}`;
+      fromL2 = `${balZec} ${unit}${usdOf(BigInt(bal.sum.spendableZats)) ? ` (${usdOf(BigInt(bal.sum.spendableZats))})` : ''}${bal.opened.length > 1 ? `, from ${bal.opened.length} kept cards together` : ''}`;
       const f = plan.changeZats === null ? BigInt(bal.sum.spendableZats) - plan.keptZats : bal.feeChange;
       fee = `${zatsToZec(f)} ${unit}`;
       feeL2 = usdOf(f);
@@ -608,7 +645,7 @@ function render() {
     } else if (plan.kind === 'short') {
       from = 'Your balance and a wallet';
       fromL2 = `${zatsToZec(plan.keptZats)} ${unit} from your balance, ${zatsToZec(plan.gapZats)} from any Zcash wallet.`;
-      note = `You have ${zatsToZec(plan.keptZats)} ${unit}${usdOf(plan.keptZats) ? ` (${usdOf(plan.keptZats)})` : ''} to send. Pay the other ${zatsToZec(plan.gapZats)} ${unit}${usdOf(plan.gapZats) ? ` (${usdOf(plan.gapZats)})` : ''} from any Zcash wallet, straight into their card.`;
+      note = `You have ${zatsToZec(plan.keptZats)} ${unit}${usdOf(plan.keptZats) ? ` (${usdOf(plan.keptZats)})` : ''} to send. Pay the other ${zatsToZec(plan.gapZats)} ${unit}${usdOf(plan.gapZats) ? ` (${usdOf(plan.gapZats)})` : ''} from any Zcash wallet, straight into their card.${bal.unopened ? ` ${bal.unopened} more of your kept cards ${bal.unopened === 1 ? "isn't" : "aren't"} counted here.` : ''}`;
       fee = `${zatsToZec(bal.feeNoChange)} ${unit}`;
       feeL2 = "Plus your wallet's own fee for the rest.";
     } else {
@@ -727,7 +764,7 @@ async function send() {
     step('rstep-build', 'active');
     setText('progress', 'Checking your balance…');
     show('progress', true);
-    await quoteFees(await engine.call('scan', { link: bal.opened.gift, endpoint, minConf: FUNDED_CONFIRMATIONS }));
+    await quoteFees(await scanKept(bal.opened));
     plan = keptPlan({ spendable: bal.sum.spendableZats, pending: bal.sum.pendingZats, want, feeChange: bal.feeChange, feeNoChange: bal.feeNoChange });
     if (plan.kind !== shownPlan?.kind || plan.keptZats !== shownPlan?.keptZats) {
       busy = false;
@@ -843,14 +880,14 @@ async function markSent(rec) {
 }
 
 /**
- * The opened kept card was spent: not opened again for a balance in this browser, unless it also holds money under 10
- * confirmations, which the payment could not spend (the engine spends only settled notes) and which stays there.
+ * The opened kept cards were spent: not opened again for a balance in this browser, except one that also holds money under
+ * 10 confirmations, which the payment could not spend (the engine spends only settled notes) and which stays there.
  */
 function keptSpent() {
-  if (bal.opened && BigInt(bal.sum?.pendingZats ?? 0) === 0n) markKeptEmptied(bal.opened.row.f);
+  for (const c of bal.opened ?? []) if (BigInt(c.sum.pendingZats) === 0n) markKeptEmptied(c.row.f);
 }
 
-/** Pays from the opened kept card in the Web Worker: to the card (and change), proved and sent from this browser. */
+/** Pays from the opened kept cards in the Web Worker, in one transaction: to the card (and change), proved and sent from this browser. */
 async function payFromBalance(rec, plan) {
   if (rec.txid) return; // this tab already handed a payment to the network: never a second one
   step('rstep-build', 'active');

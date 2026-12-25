@@ -1894,7 +1894,7 @@ test('design Z2 G7: a kept-list row leads with the amount and the time, never a 
 
 // ---- one-tap requests: the confirm page /r ----
 import {
-  botKeysFor, botRequestMessage, centsText, composeReplyIntent, keptPlan, parseBotRequest, priceMoved, priceText, priceUnits, requestFallbackLink,
+  botKeysFor, botRequestMessage, centsText, composeReplyIntent, joinSummaries, keptPlan, parseBotRequest, priceMoved, priceText, priceUnits, requestFallbackLink,
   requestName, requestPathId, settlingText, stepUpMatches, stepUpNeeded, topUpState, addressRequest, usdCents, usdToZats, verifyBotRequest, zatsToCents,
 } from '../js/util.js';
 import { BOT_REQUEST_KEYS } from '../js/bot-constants.js';
@@ -1979,6 +1979,12 @@ test('one-tap /r: how a send is paid from the kept balance (covered, settling, s
   assert.deepEqual(plan(0n), { kind: 'none', keptZats: 0n, gapZats: 1_010_000n, changeZats: null });
   assert.deepEqual(plan(1500n), { kind: 'none', keptZats: 0n, gapZats: 1_010_000n, changeZats: null }); // dust below the fee
   assert.match(settlingText(9), /^Your balance is settling, about 4 min\. New money needs 10 blocks/);
+});
+
+test('one-tap /r: kept cards scanned together count as one balance', () => {
+  const a = { spendableZats: 1_008_000, pendingZats: 0, blocksToWait: 0, tip: 9 };
+  assert.deepEqual(joinSummaries([a, { spendableZats: 0, pendingZats: 5, blocksToWait: 7, tip: 9 }, a]), { spendableZats: 2_016_000n, pendingZats: 5n, blocksToWait: 7, tip: 9 });
+  assert.deepEqual(joinSummaries([a]), { spendableZats: 1_008_000n, pendingZats: 0n, blocksToWait: 0, tip: 9 });
 });
 
 test('one-tap /r: step-up past the sender\'s $50 a day, the reply intent, the top-up watch', () => {
