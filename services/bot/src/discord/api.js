@@ -7,14 +7,14 @@ const HEADERS = { 'content-type': 'application/json', 'user-agent': 'DiscordBot 
 /** The /zec command: usable by whoever added the app, in servers and in DMs and group chats between people. */
 export const COMMANDS = Object.freeze([{
   name: 'zec',
-  description: 'Send test ZEC to someone in this chat',
+  description: 'Send testnet ZEC to someone in this chat',
   type: 1,
   integration_types: [0, 1], // a server that added the app, and people who added it to themselves
   contexts: [0, 2], // servers, and DMs or groups between people; not the DM with the bot (the recipient is not there)
   options: [{
     type: 1,
     name: 'send',
-    description: 'Send test ZEC to someone in this chat',
+    description: 'Send testnet ZEC to someone in this chat',
     options: [
       { type: 6, name: 'to', description: 'Who gets it', required: true },
       { type: 3, name: 'amount', description: 'In ZEC, like 0.01, or in dollars, like $5', required: true, max_length: 32 },

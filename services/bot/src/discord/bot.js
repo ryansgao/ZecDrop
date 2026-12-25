@@ -104,7 +104,7 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
     guard.commitReply(from, amt);
     guard.commitRequest(from, r.p, r.e);
     state.save(guard);
-    const what = amt.unit === 'usd' ? `$${amt.amount} of test ZEC` : `${amt.amount} test ZEC`;
+    const what = amt.unit === 'usd' ? `$${amt.amount} of testnet ZEC` : `${amt.amount} testnet ZEC`;
     await privately(i, `Send ${what} to <@${target.id}>. Pay on the page and keep it open: once the money is seen, I tell them here. If that takes over 15 minutes, tap Post it.`,
       row(button(5, 'Pay', { url: buildRequestLink({ host, fragment, postId: r.p }) }), postButton(r)));
     log({ event: 'request', id: r.p, chat });
@@ -161,7 +161,7 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
     let msg;
     try {
       msg = await api.followUp(token, {
-        content: `<@${to}>, <@${r.from.slice(1)}> sent you test ZEC. Only you can open it: sign in with Discord.`,
+        content: `<@${to}>, <@${r.from.slice(1)}> sent you testnet ZEC. Only you can open it: sign in with Discord.`,
         components: row(button(5, 'Open it', { url: `https://${host}/d/${card}` })),
         allowed_mentions: { users: [to] },
       });

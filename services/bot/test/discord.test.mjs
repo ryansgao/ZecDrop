@@ -85,7 +85,7 @@ test('the chat is told once the money is seen: names the recipient, pings only t
   await r.tick(4);
   const [msg, ...more] = r.publics();
   assert.equal(more.length, 0);
-  assert.match(msg.data.content, new RegExp(`^<@${BOB}>, <@${ANN}> sent you test ZEC`));
+  assert.match(msg.data.content, new RegExp(`^<@${BOB}>, <@${ANN}> sent you testnet ZEC`));
   assert.doesNotMatch(msg.data.content, /0\.01/);
   assert.deepEqual(msg.data.allowed_mentions, { users: [BOB] });
   assert.equal(msg.data.components[0].components[0].url, `https://zec.example/d/${CARD}`);

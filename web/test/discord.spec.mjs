@@ -119,6 +119,15 @@ test('paid from a wallet: the site hears "paid" once the money is in a block, no
   await noX(page);
   await page.reload();
   await expect(page.locator('main')).toHaveAttribute('data-face', 'sent');
+  // The sender taps the message's button in their own chat: told it is theirs, not that they were sent money.
+  await page.goto((await r.status()).path);
+  await expect(page.locator('#title')).toHaveText('You sent this card');
+  await expect(page.locator('#session-open')).toHaveText('Open it to take the money back');
+  await expect(page.locator('#who')).toContainText('you can take the money back until they claim it');
+  await noX(page);
+  await page.locator('#signout-btn').click();
+  await expect(page.locator('#title')).toHaveText('@ann.a sent you ZEC');
+  await expect(page.locator('#who-mine')).toBeHidden();
   expect(problems).toEqual([]);
 
   // The recipient, from the message's button: /d/<card>.

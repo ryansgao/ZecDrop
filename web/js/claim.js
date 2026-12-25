@@ -197,6 +197,8 @@ if (state.link) {
     $('from').classList.add('ok');
     $('from').dataset.checked = '1';
     state.checkedHandle = shownHandle(who.handle);
+    state.checkedId = who.xId;
+    paintMine();
     paintTitle();
     setText('fields-note', senderCheckedNote(who, l.version, !!l.sender));
   });
@@ -1291,16 +1293,26 @@ function showSession(s, { offerOpen }) {
   if (s) {
     const name = s.handle ? `@${s.handle}` : noBreakName(accountText(s.x_id));
     setText('session-name', name);
-    setText('session-open', `Open the card as ${name}`);
   }
+  paintMine();
   const offer = !!s && offerOpen && !isOpened();
   show('session', !!s);
   show('session-open', offer);
   if (offer) show('signin', false);
 }
 
+/** Whether the signed-in account is the card's checked sender, who holds a copy to take the money back with. */
+const isMine = () => !!state.session && state.checkedId === state.session.x_id && !!state.link?.sender;
+
+/** The sender looking at their own card (on Discord its button sits in their own chat): what opening it is for. */
+function paintMine() {
+  show('who-mine', isMine());
+  if (state.session) setText('session-open', isMine() ? 'Open it to take the money back' : `Open the card as ${$('session-name').textContent}`);
+}
+
 function signedOut() {
   state.session = null;
+  paintMine();
   markSignedIn(false);
   show('session', false);
   if (!isOpened()) show('signin', true);
@@ -1944,7 +1956,7 @@ function paintTitle() {
     else if (st === 'behind' || st === 'checking' || st === 'failed' || !z || z === '0') t = 'Your card is open';
     else t = `${zatsToZec(BigInt(z))} ${unit} is yours`;
   } else if (state.wrongXId && vis('claim-error') && $('claim-error').classList.contains('as-sub')) t = 'Wrong X account';
-  else if (vis('card')) t = state.checkedHandle ? `@${state.checkedHandle} sent you ZEC` : 'Someone sent you ZEC';
+  else if (vis('card')) t = isMine() ? 'You sent this card' : state.checkedHandle ? `@${state.checkedHandle} sent you ZEC` : 'Someone sent you ZEC';
   else return;
   t = platformWords(t, linkPlatform());
   if ($('title').textContent !== t) $('title').textContent = t;
