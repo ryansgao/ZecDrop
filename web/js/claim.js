@@ -832,7 +832,6 @@ async function claimHere(kind, to) {
         if (e.keep) refusal = e.message; // the site's or the sign-in's answer; an engine error keeps its own words
         throw e;
       }
-      showKept(here.keepCard);
       to = here.keepCard.address;
     }
     step('prove', 'active');
@@ -841,14 +840,20 @@ async function claimHere(kind, to) {
       if (p.stage === 'broadcasting' && p.txid) {
         attempt = { txid: p.txid, targetHeight: p.targetHeight, expiryHeight: p.expiryHeight, valueZats: p.valueZats, kind, at: Date.now() };
         here.sent.push(attempt);
-        if (kind === 'keep') listKept(here.keepCard, p.valueZats);
+        if (kind === 'keep') {
+          showKept(here.keepCard); // not before: the page says "Done" from here on (it said so for the whole proof)
+          listKept(here.keepCard, p.valueZats);
+        }
       }
       onEngineProgress(p);
     });
     step('send', 'done');
     attempt ??= { txid: sweep.txid, targetHeight: sweep.targetHeight, expiryHeight: sweep.expiryHeight, valueZats: sweep.valueZats, kind, at: Date.now() };
     if (!here.sent.includes(attempt)) here.sent.push(attempt);
-    if (kind === 'keep') listKept(here.keepCard, attempt.valueZats);
+    if (kind === 'keep') {
+      showKept(here.keepCard);
+      listKept(here.keepCard, attempt.valueZats);
+    }
     showSent(attempt, false);
     $('tx').dataset.wasmMb = String(sweep.wasmMemoryMb ?? '');
     show('new-saved-row', false);
