@@ -16,6 +16,11 @@ Mainnet is not part of this round.
 
 ## Now
 
+**On hold since 2026-12-25: the @zecdrop X account and the extension's first run on real X.** The owner is widening the
+product to other platforms, Discord perhaps first, where a bot needs neither. Lifted when the first platform is picked:
+X first brings both back. "The daily check passed" never meant a quick open: an old card's amount takes long to show
+(BACKLOG C4).
+
 **One-tap bot flow live on the site, bot still off (2026-12-13, BACKLOG E1).** `@zecdrop send @bob $10` -> the bot replies with a signed `/r/<post id>` link -> the sender taps Send on our page -> the browser pays @bob's sealed card from the sender's kept balance (change to a fresh kept card) or by QR. The API host serves `/price/zec-usd` and `/requests/<post id>` and pins the bot's testnet request key; the pages pin the same key. The bot service stays off until the owner's @zecdrop account and its developer app exist (`services/bot/README.md`, "Going live").
 
 **H1 objective fixes live (2026-12-12, main `c8b44c7`, API host and pages; BACKLOG H1-F).** Plain wording and a next step on
