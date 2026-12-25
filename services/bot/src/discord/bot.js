@@ -85,8 +85,10 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
     if (target.bot) return privately(i, "That's an app, and apps can't claim. Pick a person.");
     // In a server that did not add ZecDrop and that keeps such apps private, nobody but the sender would ever see the
     // message: say so before any money is sent.
-    const inServer = i.context === 0 && !i.authorizing_integration_owners?.['0'];
-    if (inServer && !(BigInt(i.member?.permissions ?? 0) & USE_EXTERNAL_APPS)) {
+    const chat = i.context !== 0 ? 'dm' : i.authorizing_integration_owners?.['0'] ? 'server_with_app' : 'server_without_app';
+    const mayShow = chat !== 'server_without_app' || (BigInt(i.member?.permissions ?? 0) & USE_EXTERNAL_APPS) !== 0n;
+    if (!mayShow) {
+      log({ event: 'refused_hidden', chat });
       return privately(i, `This server hides messages from apps people bring themselves, so <@${target.id}> wouldn't see it here. Use \`/zec send\` in a DM with them.`);
     }
     const amt = readCommandAmount(opts.amount, bounds);
@@ -105,7 +107,7 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
     const what = amt.unit === 'usd' ? `$${amt.amount} of test ZEC` : `${amt.amount} test ZEC`;
     await privately(i, `Send ${what} to <@${target.id}>. Pay on the page and keep it open: once the money is seen, I tell them here. If that takes over 15 minutes, tap Post it.`,
       row(button(5, 'Pay', { url: buildRequestLink({ host, fragment, postId: r.p }) }), postButton(r)));
-    log({ event: 'request', id: r.p });
+    log({ event: 'request', id: r.p, chat });
     watch(r, i.token).catch((e) => log({ event: 'error', id: r.p, message: String(e?.message || e) }));
   }
 
