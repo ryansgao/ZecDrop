@@ -1,5 +1,5 @@
 export { SealError, type SealErrorCode } from './errors.ts';
-export { networkCode, canonicalXId, type Network, type NetworkCode, type NetworkName } from './network.ts';
+export { networkCode, canonicalAccountId, canonicalXId, splitAccountId, type Network, type NetworkCode, type NetworkName, type Platform } from './network.ts';
 export {
   ENVELOPE_VERSION,
   ENVELOPE_VERSION_META,
@@ -27,7 +27,7 @@ export {
 } from './envelope.ts';
 export { buildSealedLink, parseSealedLink, linkMeta, sealedLinkFields, SENDER_PROOF_RE, type SealedLink, type SealedLinkInput } from './link.ts';
 export {
-  X_HANDLE_RE, senderProofDigest, senderProofMessage, senderProofParam, verifySenderProof, type SenderProof,
+  DISCORD_HANDLE_RE, X_HANDLE_RE, senderProofDigest, senderProofMessage, senderProofParam, verifySenderProof, type SenderProof,
 } from './sender.ts';
 export { APP_BLOB_VERSION, appKeypair, sealToAppKey, openWithAppKey, type AppKeypair } from './appkey.ts';
 export {

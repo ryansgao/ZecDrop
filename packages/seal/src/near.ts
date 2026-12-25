@@ -237,7 +237,7 @@ export type AttestMode = 'mock' | 'real';
  */
 export function nearAttestationMessage(identity: string, appPk144: Uint8Array | string, expiry: number, mode: AttestMode = 'real'): Uint8Array {
   if (mode !== 'mock' && mode !== 'real') throw new SealError('bad-input', 'attestation mode must be mock or real');
-  if (typeof identity !== 'string' || !/^zcard:v1:[mtr]:x:[0-9a-f]{64}$/.test(identity))
+  if (typeof identity !== 'string' || !/^zcard:v1:[mtr]:[xd]:[0-9a-f]{64}$/.test(identity))
     throw new SealError('bad-input', 'identity must be a zcard:v1 identity string');
   const pk = asBytes(appPk144, 144, 'app_pk');
   if (!Number.isSafeInteger(expiry) || expiry < 0) throw new SealError('bad-input', 'expiry must be unix seconds');

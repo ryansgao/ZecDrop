@@ -292,6 +292,35 @@ Without every key, the container logs one `config_error` line naming what is mis
 restarting it with growing delays until the profile is turned off or the keys are in). Turning it off:
 `docker compose -f deploy/compose.yml -p zecdrop --profile bot stop bot` and remove `bot` from `COMPOSE_PROFILES`.
 
+## The Discord bot (off until enabled)
+
+`compose.yml` has a fifth container, `discord` (`services/bot/bin/discord.mjs`), in the Compose profile `discord`: `/zec send
+@bob 0.01` for anyone who added the app to their Discord account. It holds one outbound WebSocket, needs no port, reads no chat
+and holds no money. Discord sign-in on the pages is the attestor's (`/oauth/discord/*`).
+
+In the Discord developer portal: a public app, installable by users, with
+`https://<site>/api/attestor/oauth/discord/callback` as an OAuth2 redirect. No privileged intents.
+
+| `deploy/.env` | Meaning |
+|---|---|
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | the app's id (also the bot's) and OAuth2 secret (attestor) |
+| `DISCORD_REQUEST_PUBKEY` | the Discord bot key's public half; the same hex is pinned in `web/js/bot-constants.js` |
+| `COMPOSE_PROFILES=discord` | turns the bot on (`bot,discord` for both) |
+
+Files, in `deploy/secrets/discord/` (owner uid 1000, mode 0600): `bot-token` and `request-key.pem` (its own key, never the X
+bot's: neither can sign in the other's name). State (answered requests, limit counters) is in the `zecdrop-discord-data`
+volume.
+
+```bash
+docker run --rm -v "$PWD/services/bot:/b:ro" -v "$PWD/deploy/secrets/discord:/s" node:24-slim \
+  sh -c 'node /b/bin/request-keygen.mjs /s/request-key.pem; chown -R 1000:1000 /s; chmod 700 /s; chmod 600 /s/*'
+docker compose -f deploy/compose.yml -p zecdrop up -d --build            # attestor and, with the profile, the bot
+docker compose -f deploy/compose.yml -p zecdrop logs -f discord          # start, then gateway_ready
+```
+
+Off: `docker compose -f deploy/compose.yml -p zecdrop stop discord` and take `discord` out of `COMPOSE_PROFILES`. Cards
+already sent keep opening; the attestor and the pages do not need the bot.
+
 ## Moving to another domain
 
 The site's address is one setting per system. The pages use whatever origin serves them, sealed links do not bind the

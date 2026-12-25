@@ -6,7 +6,7 @@ import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 
 export const NETWORKS = Object.freeze(['m', 't', 'r']);
 export const SALT_LEN = 16;
-export const IDENTITY_RE = /^zcard:v1:[mtr]:x:[0-9a-f]{64}$/;
+export const IDENTITY_RE = /^zcard:v1:[mtr]:[xd]:[0-9a-f]{64}$/;
 export const X_ID_RE = /^[1-9][0-9]{0,19}$/;
 export const U64_MAX = 2n ** 64n - 1n;
 

@@ -1,8 +1,8 @@
 // Short links (BACKLOG A3/A4, FORMAT-v1 section 2.2, docs/SHORT-LINKS.md): https://<site>/d/<id> stands for one v=2
-// sealed link. The server keeps only the link's public fields (the envelopes, n, h, a, from, p): nothing here can open
+// sealed link. The server keeps only the link's public fields (the envelopes, n, i, h, a, from, p): nothing here can open
 // a card, which still needs the recipient's X sign-in and the key network.
 //   id = base64url(first 12 bytes of SHA-256(utf8("zecdrop-drop-v1") || 0x00 || utf8(fragment)))   16 characters
-// where `fragment` is the link's canonical fragment (keys in the builder's order v, n, h, r, s, a, from, p). The id is
+// where `fragment` is the link's canonical fragment (keys in the builder's order v, n, i, h, r, s, a, from, p). The id is
 // the content's own hash, so a stored copy that was changed no longer matches its id and is not served; whatever the
 // server returns, the claim page still opens only what the envelopes' AEAD accepts (A1).
 // GET /d/<id> answers HTML with the link-preview tags X reads (it never runs scripts) and a same-site refresh to
@@ -14,8 +14,8 @@ import { equalBytes } from '@noble/curves/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { HttpError } from './http.js';
-import { isXId } from './identity.js';
-import { HANDLE_RE, senderProofMessage } from './sender.js';
+import { isAccountId, isHandle, platformOf } from './identity.js';
+import { senderProofMessage } from './sender.js';
 
 export const DROP_ID_RE = /^[A-Za-z0-9_-]{16}$/;
 /** Longest fragment stored: a v=2 link with both envelopes, a 15-character `from` and a sender proof is ~680. */
@@ -31,13 +31,14 @@ export const DROP_DEFAULTS = Object.freeze({
   readPerIp: { limit: 600, windowMs: 60 * 1000 },
 });
 
-const KEYS = ['v', 'n', 'h', 'r', 's', 'a', 'from', 'p'];
+const KEYS = ['v', 'n', 'i', 'h', 'r', 's', 'a', 'from', 'p'];
 const NETWORKS = ['t', 'r']; // mainnet sealed cards are refused everywhere (no gate yet)
 export const HEIGHT_RE = /^(0|[1-9][0-9]{0,9})$/;
 const AMOUNT_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/;
 const FROM_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const FROM_D_RE = /^[A-Za-z0-9._-]{1,64}$/; // a Discord card's sender (i=d): usernames may hold dots
 const ENV_RE = /^[A-Za-z0-9_-]{247}$/; // 185 bytes, base64url without padding
-const PROOF_RE = /^([1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{86})$/;
+const PROOF_RE = /^(d?[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{86})$/;
 const ENVELOPE_VERSION_META = 0x02;
 const G2 = bls12_381.G2.Point;
 
@@ -78,10 +79,11 @@ export function canonicalDrop(raw) {
   }
   const link = Object.fromEntries(m);
   if (link.v !== '2' || !NETWORKS.includes(link.n) || !HEIGHT_RE.test(link.h ?? '')) throw bad();
+  if (link.i !== undefined && link.i !== 'd') throw bad(); // i=d: a Discord card; absent = X
   checkEnvelope(link.r);
   if (link.s !== undefined) checkEnvelope(link.s);
   if (link.a !== undefined && !AMOUNT_RE.test(link.a)) throw bad();
-  if (link.from !== undefined && !FROM_RE.test(link.from)) throw bad();
+  if (link.from !== undefined && !(link.i === 'd' ? FROM_D_RE : FROM_RE).test(link.from)) throw bad();
   if (link.p !== undefined && !PROOF_RE.test(link.p)) throw bad();
   const parts = [];
   for (const k of KEYS.slice(0, -1)) if (link[k] !== undefined) parts.push(`${k}=${link[k]}`);
@@ -104,7 +106,9 @@ export function checkedDropSender(drop, publicKey, mode) {
   try {
     const { link, fields } = drop;
     const m = link.p !== undefined ? PROOF_RE.exec(link.p) : null;
-    if (!m || link.n !== 't' || !HANDLE_RE.test(link.from ?? '') || !isXId(m[1])) return null;
+    const platform = link.i ?? 'x';
+    // The proof is by an account of the card's own platform (packages/seal verifySenderProof).
+    if (!m || link.n !== 't' || !isHandle(platform, link.from) || !isAccountId(m[1]) || platformOf(m[1]) !== platform) return null;
     const iat = Number(m[2]);
     const sig = new Uint8Array(Buffer.from(m[3], 'base64url'));
     if (!Number.isSafeInteger(iat) || sig.length !== 64 || Buffer.from(sig).toString('base64url') !== m[3]) return null;
@@ -117,14 +121,17 @@ export function checkedDropSender(drop, publicKey, mode) {
 
 
 /**
- * The preview's words. A verified sender proof binds the link to the sender's X sign-in, so then the title names them;
+ * The preview's words. A verified sender proof binds the link to the sender's X (or Discord) sign-in, so then the title names them;
  * with no verified proof the preview names no sender at all (a link's `from` is just text anyone can write). The amount
  * is left out: the post already hides it, and a stated amount is only what the link says until the card opens.
  */
+const accountWord = (link) => (link.i === 'd' ? 'Discord account' : 'X account');
+
 export function dropPreview(link, sender) {
   const who = sender ? `@${sender.handle.toLowerCase()}` : null;
+  const account = accountWord(link);
   // "sent ZEC to one X account", not "sent you": the crawler and anyone who sees the post read this title.
-  const title = who ? `${who} sent ZEC to one X account` : 'ZEC for one X account';
+  const title = who ? `${who} sent ZEC to one ${account}` : `ZEC for one ${account}`;
   // A link with a take-back copy (s) has a second reader: the account the sender chose for it. Nothing in the link proves
   // that account is the sender's own (a sender proof binds the copy's bytes, not whose it is), so it is not said (G2).
   const description = link.s !== undefined
@@ -140,7 +147,7 @@ export function dropPreview(link, sender) {
  */
 export function dropPageLine(link, sender) {
   const zec = link.a !== undefined && AMOUNT_RE.test(link.a) ? `${link.a} ${link.n === 'm' ? 'ZEC' : 'testnet ZEC'}` : 'ZEC';
-  return sender ? `@${sender.handle.toLowerCase()} sent ${zec} to one X account` : `${zec} for one X account`;
+  return sender ? `@${sender.handle.toLowerCase()} sent ${zec} to one ${accountWord(link)}` : `${zec} for one ${accountWord(link)}`;
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);

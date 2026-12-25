@@ -27,13 +27,13 @@
       <div class="row kv" id="from-row"><span class="k label">From</span><span class="v r"><span id="from">Not shown</span><span class="l2" id="from-l2"></span></span></div>
       <div class="row kv"><span class="k label">Amount</span><span class="v r"><span id="amount-note">Shown when it opens</span><span class="l2" id="amount-l2"></span></span></div>
       <div class="ticket-split"></div>
-      <section id="inapp" class="inapp" hidden>
+      <section id="inapp" class="inapp" data-x-only hidden>
         <p><span class="inapp-sealed">In X's viewer, X may ask you to log in again. If a step stalls here, open the link in Safari.</span><span class="inapp-plain">You can claim it here in X's viewer. This page's link is the money: if you open it in Safari, paste it there and nowhere else.</span><span id="inapp-zodl" hidden></span><span id="inapp-here" hidden></span><span id="inapp-keep" hidden></span></p>
         <a id="open-safari" class="button" hidden>Open in Safari</a>
         <button id="copy-page" class="textlink" type="button">Copy link for Safari</button>
         <span id="copy-page-note" hidden>Copied. Paste it in Safari or Chrome.</span>
       </section>
-      <p class="line" id="signin-note">X may ask you to log in. ZecDrop reads only your account number. It can't post, DM or follow.</p>
+      <p class="line" id="signin-note" data-discord="Discord may ask you to log in. ZecDrop reads only your account number and username. It can't read or write messages.">X may ask you to log in. ZecDrop reads only your account number. It can't post, DM or follow.</p>
       <div id="session" class="row" hidden><span class="v line ink">Signed in as <b id="session-name"></b></span><button id="signout-btn" class="linkish" type="button">Not you? Sign out</button></div>
       <ol id="open-steps" class="steps" hidden>
         <li id="ostep-signin">Checking your sign-in</li>
@@ -60,8 +60,8 @@
       <div class="fold-body">
         <p id="fields-note">Anyone can write any sender or amount into a link. The amount is read from the Zcash network once it opens.</p>
         <div id="signin-why">
-          <p>X shows its standard read-only permission screen. ZecDrop reads your account number once, then gives the permission back. It can't post, read your messages, or follow anyone.</p>
-          <p id="signin-inapp" hidden>X's viewer doesn't share the X app's login, so X asks you to sign in once in this window.</p>
+          <p data-discord="Discord shows its permission screen: your username, nothing else. ZecDrop reads it once with your account number. It can't read your messages or servers, or post.">X shows its standard read-only permission screen. ZecDrop reads your account number once, then gives the permission back. It can't post, read your messages, or follow anyone.</p>
+          <p id="signin-inapp" data-x-only hidden>X's viewer doesn't share the X app's login, so X asks you to sign in once in this window.</p>
           <p>This browser then stays signed in to ZecDrop for 30 days. Signing out anywhere ends it.</p>
         </div>
         <p>Cards are unlocked by NEAR's key network; the key goes only to this browser.</p>

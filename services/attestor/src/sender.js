@@ -1,4 +1,5 @@
-// Sender proof (FORMAT-v1 section 2, key p; BACKLOG A2): "whoever made this card was signed in with X as id N, handle H".
+// Sender proof (FORMAT-v1 section 2, key p; BACKLOG A2): "whoever made this card was signed in with X as id N, handle H"
+// (or with Discord: x_id is then `d<id>`, src/identity.js).
 //   msg = utf8("zecdrop-sender-v1:<mode>") || 0x00 || utf8(x_id) || 0x00 || utf8(handle) || 0x00 || u64_be(iat) || card_hash[32]
 // card_hash = SHA-256 of the link's keys without p (packages/seal senderProofDigest), computed by the sender's page: the
 // attestor never sees the envelopes. It signs only its own session's id and handle, so a proof can name no one else.
@@ -7,14 +8,12 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { attestationTag } from './attestation.js';
-import { isXId } from './identity.js';
-
-export const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+import { isAccountId, isHandle, platformOf } from './identity.js';
 
 export function senderProofMessage(xId, handle, iat, cardHash, mode) {
   attestationTag(mode); // mode must be mock or real
-  if (!isXId(xId)) throw new Error('bad x id');
-  if (typeof handle !== 'string' || !HANDLE_RE.test(handle)) throw new Error('bad handle');
+  if (!isAccountId(xId)) throw new Error('bad x id');
+  if (!isHandle(platformOf(xId), handle)) throw new Error('bad handle');
   if (!Number.isSafeInteger(iat) || iat < 0) throw new Error('iat must be unix seconds');
   if (!(cardHash instanceof Uint8Array) || cardHash.length !== 32) throw new Error('card_hash must be 32 bytes');
   const t = new Uint8Array(8);

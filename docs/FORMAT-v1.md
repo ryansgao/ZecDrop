@@ -1,4 +1,4 @@
-# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12), the G2 review (rev 7, 2026-12-12), the send link's handle hint (rev 8, 2026-12-12) and the bot's signed request (rev 9, 2026-12-13)
+# Sealed card format, version 1 (draft, 2026-12-04, rev 2), the v=2 link (rev 3, 2026-12-11), the sender proof (rev 4, 2026-12-11), the short link (rev 5, 2026-12-12), kept cards (rev 6, 2026-12-12), the G2 review (rev 7, 2026-12-12), the send link's handle hint (rev 8, 2026-12-12), the bot's signed request (rev 9, 2026-12-13) and Discord accounts (rev 10, 2026-12-25)
 
 The one contract every part of this repo shares. Change it only by bumping `v`, or (rev 4) by an optional key that is
 never needed to open a card.
@@ -11,10 +11,28 @@ never needed to open a card.
 | Sealed link | send page, Post to @handle | `https://<host>/c#v=2&n=t&h=…&r=…[&s=…][&a=…][&from=…][&p=…]` (`v=1` links still open) | 2, 2.1, 3 |
 | Short link | send page, Post to @handle, when the site stores the sealed link | `https://<host>/d/<16-character id>` | 2.2 |
 | Kept card | claim page, Keep it with my X account | a sealed `v=2` link with only `r`: `https://<host>/c#v=2&n=t&h=…&r=…`, also kept by the site | 2.3 |
-| Signed request (rev 9; built, not deployed) | the reply bot, with a request key | `https://<host>/r/<post id>#v=1&n=t&p=…&from=…&to=…[&h=…]&a=…&u=…&e=…&sig=…` | 6.1 |
+| Signed request (rev 9) | the reply bot, with a request key; the Discord bot (rev 10) | `https://<host>/r/<post id>#v=1&n=t&p=…&from=…&to=…[&h=…]&a=…&u=…&e=…&sig=…` | 6.1 |
 
 Testnet sealed cards are opened through the NEAR gate and the claim relayer (sections 3.1, 4); regtest cards through
 the mock key service (section 4); mainnet sealed cards are refused (no gate).
+
+Rev 10 (2026-12-25) adds **Discord accounts**; every X link, envelope and signature keeps its bytes.
+- **Account id.** Wherever this document says "numeric X id" outside an envelope (sessions, attestation requests, limits,
+  kept cards, proofs, signed requests), the value is an *account id*: a bare canonical decimal is an X account, `d`
+  followed by a canonical decimal (at most 2^64-1) a Discord one. X id `5678` and Discord id `d5678` are different accounts.
+- **Identity** (section 3): `zcard:v1:<n>:d:` + hex(SHA-256(utf8(<numeric Discord id, no d>) || salt)) for a Discord
+  account; the same 77 characters, `d` where an X card has `x`. The tag is inside what the attestor signs and what the
+  key network derives from, so no X sign-in opens a Discord card, whatever its number.
+- **Sealed link** (section 2): one optional key `i=d`, right after `n`, only in `v=2`, bound by `meta` like the others
+  (`"v=2&n=<n>&i=d&h=<h>…"`); absent means X, and `i=x` is refused. All of a card's envelopes are for one platform.
+- **Sender proof** (2.1): the id in `p` is an account id and its platform must be the link's; a Discord `handle` is
+  `[a-z0-9._]{2,32}`. The signed message has the account id with its `d`.
+- **Sign-in** (5): `GET /oauth/discord/start` and `/oauth/discord/callback`, scope `identify`, the same parameters, state
+  cookie and session as X's (`x_id` carries the account id). Discord's token is used for one `GET /users/@me` and dropped,
+  not revoked: revoking ends every token of that user's authorization of the app. Errors come back as `discord_…`.
+- **Signed request** (6.1, 6.2): `p`, `from` and `to` all carry `d`, `p` is the id of the `/zec` command, and the signature
+  is by the Discord bot's own key (`DISCORD_REQUEST_PUBKEY`), which signs no X request, nor the X bot a Discord one.
+- **Paid mark**: `POST /requests/<p>/paid {request, card}`, below in 6.1.
 
 Rev 9 (2026-12-13) adds the bot's **signed request** (section 6.1), the link behind the one-tap flow of
 `docs/research/bot-design-2026-12.md` §1.3: the bot signs sender, recipient, amount and expiry with an Ed25519 key of
@@ -103,19 +121,19 @@ https://<our host>/c#v=<1|2>&n=<m|t|r>&h=<birthday>&r=<envelope for recipient>[&
   - `a` and `from` are display only. The claim page shows the on-chain amount after unsealing and must not copy `a`,
     `from` or any other link field into the unsealed card link (section 1) it hands to the wallet.
   - ~~Making any of them authenticated needs a `v` bump (put them in the aad or the sealed bytes).~~ Done as `v=2`.
-- Only base64url and decimal characters, plus `&`, `=`, and `.` in `a` and `p`. Fragments pass through X's link
+- Only base64url and decimal characters, the `d` of `i`, plus `&`, `=`, and `.` in `a` and `p`. Fragments pass through X's link
   shortener, which can read them; the seal, not the `#`, protects the card.
 - Parser (packages/seal `parseSealedLink`) is strict: unknown or duplicate keys, a query string, a path other than `/c`,
   padded or wrong-length envelopes, `a` with more than 8 decimals, and `from` outside `[A-Za-z0-9_-]{1,64}` are
   refused. `p` is the exception: it is kept as written (at most 256 characters, not duplicated) whatever its shape,
   because it is never needed to open the card and a damaged one must only mean "not checked". Builders emit the keys
-  in the order `v, n, h, r, s, a, from, p`, and accept only a well-formed `p`.
+  in the order `v, n, i, h, r, s, a, from, p`, and accept only a well-formed `p`.
 
 ### 2.1 Sender proof `p` (rev 4)
 
 ```
 p      = <sender X id> "." <iat> "." base64url(signature[64])          # id canonical decimal, iat unix seconds
-digest = SHA-256(utf8(<the link's keys v, n, h, r, s, a, from, in that order, without p>))
+digest = SHA-256(utf8(<the link's keys v, n, i, h, r, s, a, from, in that order, without p>))
 msg    = utf8("zecdrop-sender-v1:<mode>") || 0x00 || utf8(x_id) || 0x00 || utf8(handle) || 0x00 || u64_be(iat) || digest[32]
 signature = Ed25519(attestor key, msg)                                 # mode = mock | real, as in section 4
 ```
@@ -187,7 +205,7 @@ from the claim engine, sealed to the X id that opened the old card (`linkMeta` o
 card swept into it only after the site has stored it.
 
 ```
-fragment = "v=2&n=" <t|r> "&h=" <birthday> "&r=" <envelope>            # exactly these keys, in this order
+fragment = "v=2&n=" <t|r> ["&i=d"] "&h=" <birthday> "&r=" <envelope>            # exactly these keys, in this order
 id       = base64url(SHA-256(utf8("zecdrop-keep-v1") || 0x00 || utf8(fragment))[0..12])        # 16 characters
 owner    = hex(HMAC-SHA256(keep key, utf8("zecdrop-keep-owner-v1") || 0x00 || utf8(<numeric X id>)))
 ```
@@ -412,7 +430,7 @@ All binary values in JSON are lowercase hex.
 - **Mock mode** (loopback only): `POST /attest { x_access_token: "mock:<id>", x_id, salts, network, app_pk }` signs with
   tag `mock`. A key service accepts only its configured mode's tag, so mock and real attestations never cross.
 
-## 6. Bot interface (built and tested against a mock X; not deployed)
+## 6. Bot interface (X: built and tested against a mock X, not deployed; Discord: section 6.2)
 
 Mention `@zecdrop <amount> [@handle]` as a reply (since 2026-12-13 also `send|give|tip|pay`, `to @handle`, either order
 and a `zec`/`zcash`/`taz` unit; USD only with a request key, section 6.1; grammar in `services/bot/README.md`). Recipient = the explicit handle,
@@ -490,9 +508,27 @@ Dev: the published key in `services/bot/src/dev-key.js` (public key `f777ef97…
   409 `card_sender_mismatch` (the card's sender proof names another account), 409 `request_already_sent`, 410
   `request_expired`, 429 `request_rate_limited` (30 marks an hour per account), 507 `store_full`. **Once:** the same
   card again answers 200 with `created: false` (a retry, also after expiry); another card is 409.
-- Stored: `{p: post id, c: card id, t: sent (unix ms), x: e}` per line in `requests.jsonl` next to the attestor key.
+- `POST /requests/<post id>/paid {request, card}` (rev 10; the same session and signature checks, the card must be the
+  marked one: else 409) → `{post_id, status: "sent", card, path, paid: true}`, and `GET` then adds `paid: true`. The
+  sender's page posts it once it has seen the money in a block. It is the sender's word: nothing on the server can check
+  it (the chain hides who paid what). A false one only makes the bot announce an empty card in the sender's own name.
+- Stored: `{p: post id, c: card id, t: sent (unix ms), x: e[, m: paid (unix ms)]}` per line in `requests.jsonl` next to the attestor key.
   No amount, sender or recipient. Deleted 7 days after `e` (at start and hourly). Both routes answer 503
   `requests_not_configured` without `BOT_REQUEST_PUBKEY`.
+
+### 6.2 The Discord bot (rev 10, `services/bot/src/discord`)
+
+An app people add to their own account, so it works in servers that never added it. `/zec send to:<user> amount:<text>`:
+
+1. The command is answered to its sender alone: a **Pay** button to `https://<host>/r/d<command id>#<signed request>` and a
+   **Post it** button. Nothing is in the chat yet. Refused at once: yourself, an app, an amount outside 0.001-1 ZEC or
+   $1-$500, more than 3 unpaid sends at once or 10 a day, and a server that keeps such apps' messages private.
+2. The sender pays on that page, which posts the paid mark once the money is in a block.
+3. The bot, asking `GET /requests/…` every 5 s for 14 minutes (Discord lets it speak for 15), then posts one message in the
+   chat: it names and notifies the recipient, names the sender, states no amount, and has a button to `/d/<card>`. Money
+   that takes longer is announced when the sender taps **Post it**. At most one message per request, also after a restart.
+
+It has no message-reading permission, sends no direct message, holds no money and no card key, and takes no fee.
 
 **Price** (`GET /price/zec-usd`, attestor `src/price.js`): `{pair: "ZEC-USD", usd_per_zec: "<4 decimals>", at, max_age_s:
 60, used: [names], sources: [{name, ok, price?, age_s?, why?}], testnet?: true, label?}`; the median of the Kraken and

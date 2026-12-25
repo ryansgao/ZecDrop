@@ -1,6 +1,6 @@
 // "Who is this X access token?" — real (GET https://api.x.com/2/users/me) and mock ("mock:<id>").
 // Returns the numeric X id as a decimal string, or throws XAuthError.
-import { isXId } from './identity.js';
+import { isAccountId, isXId } from './identity.js';
 
 export const X_API_BASE = 'https://api.x.com';
 
@@ -12,11 +12,11 @@ export class XAuthError extends Error {
   }
 }
 
-const MOCK_RE = /^mock:([1-9][0-9]{0,19})$/;
+const MOCK_RE = /^mock:(d?[1-9][0-9]{0,19})$/; // mock:d<id> stands for a Discord sign-in
 
 export function mockWhoAmI(token) {
   const m = typeof token === 'string' && MOCK_RE.exec(token);
-  if (!m || !isXId(m[1])) throw new XAuthError('bad_mock_token');
+  if (!m || !isAccountId(m[1])) throw new XAuthError('bad_mock_token');
   return m[1];
 }
 

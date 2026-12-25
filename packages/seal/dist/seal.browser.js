@@ -29,6 +29,18 @@ function canonicalXId(xId) {
   if (BigInt(s) > U64_MAX) throw new SealError("bad-input", "X id exceeds 2^64-1");
   return s;
 }
+function canonicalAccountId(id) {
+  if (typeof id !== "string" || !id.startsWith("d")) return canonicalXId(id);
+  try {
+    return `d${canonicalXId(id.slice(1))}`;
+  } catch {
+    throw new SealError("bad-input", `Discord id must be "d" and a positive 64-bit decimal without leading zeros, got ${JSON.stringify(id)}`);
+  }
+}
+function splitAccountId(id) {
+  const c = canonicalAccountId(id);
+  return c.startsWith("d") ? { platform: "d", num: c.slice(1) } : { platform: "x", num: c };
+}
 
 // node_modules/@noble/hashes/_u64.js
 var U32_MASK64 = /* @__PURE__ */ (() => BigInt(2 ** 32 - 1))();
@@ -5713,10 +5725,10 @@ var G2 = bls12_381.G2.Point;
 var Fp122 = bls12_381.fields.Fp12;
 var mockHashToG1 = (msg) => bls12_381.G1.hashToCurve(msg, { DST: MOCK_H2C_DST }).toBytes(true);
 function identityString(xId, salt, network) {
-  const id = canonicalXId(xId);
+  const { platform, num } = splitAccountId(xId);
   const s = asBytes(salt, SALT_LEN, "salt");
   const n = networkCode(network);
-  return `zcard:v1:${n}:x:${toHex(sha256(concatBytes(utf8ToBytes(id), s)))}`;
+  return `zcard:v1:${n}:${platform}:${toHex(sha256(concatBytes(utf8ToBytes(num), s)))}`;
 }
 function decodeG1(b, what) {
   let p;
@@ -5827,9 +5839,10 @@ function mockExtract(msk, identity, hashToG1 = mockHashToG1) {
 // src/link.ts
 var AMOUNT_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{1,8})?$/;
 var FROM_RE = /^[A-Za-z0-9_-]{1,64}$/;
+var FROM_D_RE = /^[A-Za-z0-9._-]{1,64}$/;
 var HEIGHT_RE = /^(0|[1-9][0-9]{0,9})$/;
-var KEYS = ["v", "n", "h", "r", "s", "a", "from", "p"];
-var SENDER_PROOF_RE = /^([1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{86})$/;
+var KEYS = ["v", "n", "i", "h", "r", "s", "a", "from", "p"];
+var SENDER_PROOF_RE = /^(d?[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{86})$/;
 var PROOF_MAX = 256;
 function envBytes(e, what) {
   const b = typeof e === "string" ? b64uDecode(e, what) : e;
@@ -5846,7 +5859,7 @@ function linkMeta(x) {
   } catch (e) {
     throw new SealError("bad-link", e.message);
   }
-  const parts = ["v=2", `n=${n}`, `h=${x.height}`];
+  const parts = ["v=2", `n=${n}`, ...x.platform === "d" ? ["i=d"] : [], `h=${x.height}`];
   if (x.amount !== void 0) parts.push(`a=${x.amount}`);
   if (x.from !== void 0) parts.push(`from=${x.from}`);
   return parts.join("&");
@@ -5866,10 +5879,12 @@ function checkOrigin(origin) {
   return u.origin;
 }
 function checkFields(x) {
+  if (x.platform !== void 0 && x.platform !== "x" && x.platform !== "d") throw new SealError("bad-link", "platform must be x or d");
   if (!Number.isSafeInteger(x.height) || x.height < 0 || x.height > 9999999999)
     throw new SealError("bad-link", "height must be a non-negative integer");
   if (x.amount !== void 0 && !AMOUNT_RE.test(x.amount)) throw new SealError("bad-link", "amount must be a decimal ZEC value");
-  if (x.from !== void 0 && !FROM_RE.test(x.from)) throw new SealError("bad-link", "from must use only [A-Za-z0-9_-]");
+  if (x.from !== void 0 && !(x.platform === "d" ? FROM_D_RE : FROM_RE).test(x.from))
+    throw new SealError("bad-link", `from must use only [A-Za-z0-9_-]${x.platform === "d" ? " and dots" : ""}`);
 }
 function sealedLinkFields(x) {
   checkFields(x);
@@ -5883,7 +5898,8 @@ function sealedLinkFields(x) {
   const sb = x.sender !== void 0 ? envBytes(x.sender, "sender") : void 0;
   const v = r[0] === ENVELOPE_VERSION_META ? 2 : 1;
   if (sb && sb[0] !== r[0]) throw new SealError("bad-link", "recipient and sender envelopes have different versions");
-  const parts = [`v=${v}`, `n=${n}`, `h=${x.height}`, `r=${b64uEncode(r)}`];
+  if (x.platform === "d" && v !== 2) throw new SealError("bad-link", "a Discord card needs version 2 envelopes");
+  const parts = [`v=${v}`, `n=${n}`, ...x.platform === "d" ? ["i=d"] : [], `h=${x.height}`, `r=${b64uEncode(r)}`];
   if (sb) parts.push(`s=${b64uEncode(sb)}`);
   if (x.amount !== void 0) parts.push(`a=${x.amount}`);
   if (x.from !== void 0) parts.push(`from=${x.from}`);
@@ -5894,7 +5910,7 @@ function buildSealedLink(x) {
   const fields2 = sealedLinkFields(x);
   if (x.proof === void 0) return `${origin}/c#${fields2}`;
   if (typeof x.proof !== "string" || !SENDER_PROOF_RE.test(x.proof))
-    throw new SealError("bad-link", "p must be <x id>.<unix seconds>.<64-byte signature, base64url>");
+    throw new SealError("bad-link", "p must be <account id>.<unix seconds>.<64-byte signature, base64url>");
   return `${origin}/c#${fields2}&p=${x.proof}`;
 }
 function parseSealedLink(link) {
@@ -5916,10 +5932,10 @@ function parseSealedLink(link) {
   }
   const m = /* @__PURE__ */ new Map();
   for (const kv of frag.split("&")) {
-    const i = kv.indexOf("=");
-    if (i <= 0) throw new SealError("bad-link", `malformed parameter ${JSON.stringify(kv)}`);
-    const k = kv.slice(0, i);
-    const v = kv.slice(i + 1);
+    const i2 = kv.indexOf("=");
+    if (i2 <= 0) throw new SealError("bad-link", `malformed parameter ${JSON.stringify(kv)}`);
+    const k = kv.slice(0, i2);
+    const v = kv.slice(i2 + 1);
     if (!KEYS.includes(k)) throw new SealError("bad-link", `unknown parameter ${JSON.stringify(k)}`);
     if (m.has(k)) throw new SealError("bad-link", `duplicate parameter ${k}`);
     m.set(k, v);
@@ -5929,11 +5945,14 @@ function parseSealedLink(link) {
   const version = vs === "2" ? 2 : 1;
   const n = m.get("n");
   if (n !== "m" && n !== "t" && n !== "r") throw new SealError("bad-link", "n must be m, t or r");
+  const i = m.get("i");
+  if (i !== void 0 && (i !== "d" || version !== 2)) throw new SealError("bad-link", "i must be d, in a v=2 link");
   const h = m.get("h");
   if (h === void 0 || !HEIGHT_RE.test(h)) throw new SealError("bad-link", "h must be a decimal height");
   const r = m.get("r");
   if (r === void 0) throw new SealError("bad-link", "missing r");
   const out = { version, origin, network: n, height: Number(h), recipient: envBytes(r, "recipient") };
+  if (i === "d") out.platform = "d";
   const s = m.get("s");
   if (s !== void 0) out.sender = envBytes(s, "sender");
   if (m.has("a")) out.amount = m.get("a");
@@ -6655,13 +6674,16 @@ var x25519 = /* @__PURE__ */ (() => {
 
 // src/sender.ts
 var X_HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+var DISCORD_HANDLE_RE = /^[a-z0-9._]{2,32}$/;
+var handleOk = (platform, h) => typeof h === "string" && (platform === "d" ? DISCORD_HANDLE_RE : X_HANDLE_RE).test(h);
+var platformOf = (id) => id.startsWith("d") ? "d" : "x";
 function senderProofDigest(link) {
   return sha256(utf8ToBytes(sealedLinkFields(link)));
 }
 function senderProofMessage(x) {
   if (x.mode !== "mock" && x.mode !== "real") throw new SealError("bad-input", "attestation mode must be mock or real");
-  const id = canonicalXId(x.xId);
-  if (typeof x.handle !== "string" || !X_HANDLE_RE.test(x.handle)) throw new SealError("bad-input", "handle must be an X handle");
+  const id = canonicalAccountId(x.xId);
+  if (!handleOk(platformOf(id), x.handle)) throw new SealError("bad-input", "handle must be a handle of that platform");
   if (!Number.isSafeInteger(x.iat) || x.iat < 0) throw new SealError("bad-input", "iat must be unix seconds");
   const digest = asBytes(x.digest, 32, "digest");
   const t = new Uint8Array(8);
@@ -6670,15 +6692,17 @@ function senderProofMessage(x) {
   return concatBytes(utf8ToBytes(`zecdrop-sender-v1:${x.mode}`), nul, utf8ToBytes(id), nul, utf8ToBytes(x.handle), nul, t, digest);
 }
 function senderProofParam(xId, iat, signature) {
-  const p = `${canonicalXId(xId)}.${iat}.${b64uEncode(asBytes(signature, 64, "signature"))}`;
+  const p = `${canonicalAccountId(xId)}.${iat}.${b64uEncode(asBytes(signature, 64, "signature"))}`;
   if (!SENDER_PROOF_RE.test(p)) throw new SealError("bad-input", "iat must be unix seconds");
   return p;
 }
 function verifySenderProof(link, attestorPublicKey, mode) {
   try {
     const m = typeof link.proof === "string" ? SENDER_PROOF_RE.exec(link.proof) : null;
-    if (!m || typeof link.from !== "string" || !X_HANDLE_RE.test(link.from)) return null;
-    const xId = canonicalXId(m[1]);
+    const platform = link.platform ?? "x";
+    if (!m || !handleOk(platform, link.from)) return null;
+    const xId = canonicalAccountId(m[1]);
+    if (platformOf(xId) !== platform) return null;
     const iat = Number(m[2]);
     if (!Number.isSafeInteger(iat)) return null;
     const sig = b64uDecode(m[3], "p signature");
@@ -7105,7 +7129,7 @@ function ckdCheckResponse(response, pk2G2, hashPointG1, mpkG2) {
 }
 function nearAttestationMessage(identity, appPk144, expiry, mode = "real") {
   if (mode !== "mock" && mode !== "real") throw new SealError("bad-input", "attestation mode must be mock or real");
-  if (typeof identity !== "string" || !/^zcard:v1:[mtr]:x:[0-9a-f]{64}$/.test(identity))
+  if (typeof identity !== "string" || !/^zcard:v1:[mtr]:[xd]:[0-9a-f]{64}$/.test(identity))
     throw new SealError("bad-input", "identity must be a zcard:v1 identity string");
   const pk = asBytes(appPk144, 144, "app_pk");
   if (!Number.isSafeInteger(expiry) || expiry < 0) throw new SealError("bad-input", "expiry must be unix seconds");
@@ -7115,6 +7139,7 @@ function nearAttestationMessage(identity, appPk144, expiry, mode = "real") {
 }
 export {
   APP_BLOB_VERSION,
+  DISCORD_HANDLE_RE,
   ENVELOPE_B64_LEN,
   ENVELOPE_LEN,
   ENVELOPE_VERSION,
@@ -7129,6 +7154,7 @@ export {
   X_HANDLE_RE,
   appKeypair,
   buildSealedLink,
+  canonicalAccountId,
   canonicalXId,
   ckdAppKey,
   ckdAppKeyFromScalar,
@@ -7160,5 +7186,6 @@ export {
   senderProofDigest,
   senderProofMessage,
   senderProofParam,
+  splitAccountId,
   verifySenderProof
 };

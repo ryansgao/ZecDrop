@@ -79,6 +79,7 @@ const attestor = createAttestor({
   // One-tap requests: the published dev bot key, marks in memory (a dev run starts empty), one address for every mark.
   requests: new RequestStore(),
   botPublicKey: Uint8Array.from(Buffer.from(DEV_REQUEST_PUBKEY, 'hex')),
+  discordBotPublicKey: Uint8Array.from(Buffer.from(DEV_REQUEST_PUBKEY, 'hex')), // the same published dev key signs both
   requestLimits: { perXIdHour: { limit: 1000, windowMs: 60 * 60 * 1000 }, readPerIp: { limit: 10_000, windowMs: 60_000 } },
   // Testnet label on, as the deployed (t only) attestor; the market is mocked.
   price: createPriceQuote({ fetch: devMarket, networks: ['t'], log: log('attestor') }),

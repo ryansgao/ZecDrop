@@ -14,13 +14,14 @@
   <header class="top"><a class="brand" href="/">ZecDrop</a><span class="pill-net">Testnet</span></header>
   <p id="dev-banner" class="banner dev" hidden>Dev build: X sign-in and the key network are mocked.</p>
   <h1>Your kept cards</h1>
-  <p class="sub">Cards you kept with your X account. Only that account can open them.</p>
+  <p class="sub" data-discord="Cards you kept with your Discord account. Only that account can open them.">Cards you kept with your X account. Only that account can open them.</p>
 
   <div id="error" class="error" role="alert" hidden></div>
   <section id="signin" hidden>
     <div class="ticket"><p>Sign in to see them. ZecDrop reads only your account number.</p></div>
     <div class="actions">
       <button id="signin-btn" class="primary" type="button">Sign in with X</button>
+      <button id="signin-discord" class="secondary" type="button">Sign in with Discord</button>
       <div id="mock-signin" class="mock-box" hidden>
         <label for="mock-id" class="label">Mock sign-in (dev): X account number</label>
         <input id="mock-id" inputmode="numeric" autocomplete="off" placeholder="1234">

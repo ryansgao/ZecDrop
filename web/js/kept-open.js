@@ -14,7 +14,7 @@ import {
 } from '/lib/seal.browser.js';
 import { getJSON, keyNetwork, postJSON } from './common.js';
 import {
-  isKeptCard, keepId, latestBlockHeight, NEAR_CLAIM_WAIT_MS, normXId, relayerErrorText, safeBirthdayHeight, sessionErrorText, siteFailCode,
+  isKeptCard, keepId, latestBlockHeight, NEAR_CLAIM_WAIT_MS, normAccount, platformOf, relayerErrorText, safeBirthdayHeight, sessionErrorText, siteFailCode,
   TIP_BIRTHDAY_MARGIN, tipBirthday, toHex,
 } from './util.js';
 
@@ -48,7 +48,7 @@ export function keptLink(f) {
  */
 export async function keptCards(xId, network) {
   const j = await postJSON('/api/attestor/keeps/list', {});
-  if (normXId(j.x_id) !== xId || !Array.isArray(j.keeps)) throw new Error('the site answered for another account');
+  if (normAccount(j.x_id) !== xId || !Array.isArray(j.keeps)) throw new Error('the site answered for another account');
   const emptied = readJson('localStorage', KEPT_EMPTIED, {});
   const local = readJson('localStorage', KEPT_LIST, []).filter?.((e) => e?.x === xId && typeof e.f === 'string') ?? [];
   const amountOf = new Map(local.map((e) => [e.f, e.z]));
@@ -126,7 +126,7 @@ export async function openSealed(link, env, xId, config, cards, { amount = null,
     if (e.status === 401) throw failure('Your sign-in on this browser has ended. Sign in with X again.', 'no_session');
     throw failure(sessionErrorText(e).replace(/,? ?then start again from the button above/i, ', then reload this page'), e.message);
   }
-  if (normXId(r.x_id) !== xId || !Number.isSafeInteger(r.expiry) || !r.attestations?.[0]?.identity) {
+  if (normAccount(r.x_id) !== xId || !Number.isSafeInteger(r.expiry) || !r.attestations?.[0]?.identity) {
     throw failure('This browser is now signed in to another X account. Reload the page.', 'other_account');
   }
   const att = r.attestations[0];
@@ -179,7 +179,7 @@ export async function makeKeptCard({ xId, network, height, config, cards }) {
   const card = await cards.newCard(network, height, null);
   if (!/^[0-9a-f]{64}$/.test(card?.secretHex || '') || !card.address) throw failure('The card module made no card.');
   const kn = await cardKeyNetwork(network, config);
-  const fields = { network, height };
+  const fields = { network, height, ...(platformOf(xId) === 'd' ? { platform: 'd' } : {}) }; // a Discord account's card says so (i=d)
   const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
   let env;
   try {
@@ -194,7 +194,7 @@ export async function makeKeptCard({ xId, network, height, config, cards }) {
   } catch (e) {
     throw failure(`The site didn't keep your new card (${siteFailCode(e)}). Nothing moved.`, siteFailCode(e));
   }
-  if (normXId(j.x_id) !== xId || j.id !== (await keepId(frag))) throw failure('The site answered for another card or account. Nothing moved.', 'mismatch');
+  if (normAccount(j.x_id) !== xId || j.id !== (await keepId(frag))) throw failure('The site answered for another card or account. Nothing moved.', 'mismatch');
   return { frag, address: card.address, link: card.link };
 }
 

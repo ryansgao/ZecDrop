@@ -4,7 +4,7 @@
 // list them, so the recipient finds the card again on any device after an X sign-in.
 //
 // What is kept: the fragment `v=2&n=<t|r>&h=<birthday>&r=<envelope>`, nothing else. No amount, no sender, no proof, and
-// never a card secret: the parser accepts exactly these four keys, so a `key=` (a ZIP 324 secret), an `s=` envelope or
+// never a card secret: the parser accepts exactly these keys (and `i=d` after n on a card kept by a Discord account), so a `key=` (a ZIP 324 secret), an `s=` envelope or
 // any other key is refused (400 bad_keep), as is a request body with any field besides `link`. The envelope opens only
 // through the key network for that X id (FORMAT-v1 section 3), so the store cannot open a card. A leak of the file alone
 // shows how many cards some unknown ids keep and when (the owner tag is an HMAC under a key the file does not hold);
@@ -26,7 +26,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, hexToBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { HEIGHT_RE, checkEnvelope } from './drops.js';
 import { HttpError } from './http.js';
-import { isXId } from './identity.js';
+import { isAccountId } from './identity.js';
 
 export const KEEP_ID_RE = /^[A-Za-z0-9_-]{16}$/;
 /** A kept fragment is ~280 characters (`v=2&n=t&h=<10 digits>&r=<247>`); anything longer is not one. */
@@ -41,14 +41,15 @@ export const KEEP_DEFAULTS = Object.freeze({
 /** Share of maxEntries at which the store logs `keeps_high_water` (on load, and once when a write reaches it). */
 export const KEEP_HIGH_WATER = 0.8;
 
-const KEYS = ['v', 'n', 'h', 'r'];
+const KEYS = ['v', 'n', 'i', 'h', 'r'];
 const NETWORKS = ['t', 'r']; // as for drops: mainnet sealed cards are refused everywhere (no gate yet)
 const OWNER_RE = /^[0-9a-f]{64}$/;
 const badKeep = () => new HttpError(400, 'bad_keep');
 
 /**
  * Parses a kept card's fragment (with or without '#'), strictly: exactly v=2, n (t or r), h, r, in any order, each once,
- * with r a v=2 envelope whose U is a valid G2 point. Returns the canonical fragment (keys in the order v, n, h, r).
+ * with r a v=2 envelope whose U is a valid G2 point; and i=d when a Discord account keeps it. Returns the canonical
+ * fragment (keys in the order v, n, i, h, r).
  * Throws HttpError 400 bad_keep otherwise.
  */
 export function canonicalKeep(raw) {
@@ -65,13 +66,17 @@ export function canonicalKeep(raw) {
   }
   const link = Object.fromEntries(m);
   if (link.v !== '2' || !NETWORKS.includes(link.n) || !HEIGHT_RE.test(link.h ?? '')) throw badKeep();
+  if (link.i !== undefined && link.i !== 'd') throw badKeep();
   try {
     checkEnvelope(link.r);
   } catch {
     throw badKeep();
   }
-  return `v=2&n=${link.n}&h=${link.h}&r=${link.r}`;
+  return `v=2&n=${link.n}${link.i ? '&i=d' : ''}&h=${link.h}&r=${link.r}`;
 }
+
+/** The platform a canonical kept fragment is sealed for: 'd' (Discord) or 'x'. */
+export const keepPlatform = (fragment) => (fragment.includes('&i=d&') ? 'd' : 'x');
 
 /** The id of a canonical kept fragment (see top). */
 export function keepId(fragment) {
@@ -81,7 +86,7 @@ export function keepId(fragment) {
 
 /** The store's owner tag for an X id under `key` (see top). */
 export function ownerTag(key, xId) {
-  if (!isXId(xId)) throw new Error('bad x id');
+  if (!isAccountId(xId)) throw new Error('bad x id');
   return bytesToHex(hmac(sha256, key, concatBytes(utf8ToBytes('zecdrop-keep-owner-v1'), new Uint8Array(1), utf8ToBytes(xId))));
 }
 

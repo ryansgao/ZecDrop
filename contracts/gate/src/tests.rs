@@ -181,8 +181,47 @@ fn other_signing_key_is_refused() {
     let _ = g.claim(IDENTITY.into(), e, sig, hex::encode(app_pk()));
 }
 
+/// FORMAT-v1 rev 10: a Discord account's identity (tag `d`) is claimed like an X one.
 #[test]
-#[should_panic(expected = "identity must be zcard:v1:t:x:<64 lowercase hex>")]
+fn discord_identity_is_accepted() {
+    let g = gate();
+    let e = NOW_S + 300;
+    let id = IDENTITY.replace(":x:", ":d:");
+    let sig = sign(ATTEST_TAG, &id, &app_pk(), e, &attestor());
+    let _ = g.claim(id, e, sig, hex::encode(app_pk()));
+}
+
+/// An X attestation cannot be replayed as the Discord account with the same hash: the tag is in the signed bytes.
+#[test]
+#[should_panic(expected = "attestation signature is not valid")]
+fn x_attestation_does_not_open_the_discord_identity() {
+    let g = gate();
+    let e = NOW_S + 300;
+    let _ = g.claim(IDENTITY.replace(":x:", ":d:"), e, good_sig(e), hex::encode(app_pk()));
+}
+
+#[test]
+#[should_panic(expected = "identity must be zcard:v1:t:<x|d>:<64 lowercase hex>")]
+fn other_platform_tags_are_refused() {
+    let g = gate();
+    let e = NOW_S + 300;
+    let id = IDENTITY.replace(":x:", ":g:");
+    let sig = sign(ATTEST_TAG, &id, &app_pk(), e, &attestor());
+    let _ = g.claim(id, e, sig, hex::encode(app_pk()));
+}
+
+/// 77 bytes, but a two-byte character sits where the hash starts: refused with the same message, no slicing panic.
+#[test]
+#[should_panic(expected = "identity must be zcard:v1:t:<x|d>:<64 lowercase hex>")]
+fn non_ascii_identity_is_refused() {
+    let g = gate();
+    let e = NOW_S + 300;
+    let id = IDENTITY.replace("t:x:01", "t:x:\u{e9}");
+    let _ = g.claim(id, e, good_sig(e), hex::encode(app_pk()));
+}
+
+#[test]
+#[should_panic(expected = "identity must be zcard:v1:t:<x|d>:<64 lowercase hex>")]
 fn mainnet_identity_on_testnet_gate_is_refused() {
     let g = gate();
     let e = NOW_S + 300;
@@ -192,7 +231,7 @@ fn mainnet_identity_on_testnet_gate_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "identity must be zcard:v1:t:x:<64 lowercase hex>")]
+#[should_panic(expected = "identity must be zcard:v1:t:<x|d>:<64 lowercase hex>")]
 fn uppercase_identity_is_refused() {
     let g = gate();
     let e = NOW_S + 300;
@@ -200,7 +239,7 @@ fn uppercase_identity_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "identity must be zcard:v1:t:x:<64 lowercase hex>")]
+#[should_panic(expected = "identity must be zcard:v1:t:<x|d>:<64 lowercase hex>")]
 fn short_identity_is_refused() {
     let g = gate();
     let e = NOW_S + 300;

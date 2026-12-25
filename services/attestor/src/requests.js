@@ -2,14 +2,15 @@
 // The bot's link https://<site>/r/<post id>#<signed request> carries the request in its fragment; this server sees it
 // only when the sender's page marks it sent, to check the bot's signature with the pinned public key.
 //
-// Stored: post id -> { card short-link id, sent time, the request's expiry } and nothing else: no amount, no sender, no
+// A Discord request (rev 10) has `d<id>` in p, from and to: p is the id of the /zec command (its interaction id).
+// Stored: post id -> { card short-link id, sent time, the request's expiry, when it was paid } and nothing else: no amount, no sender, no
 // recipient. A record is deleted 7 days after the request's expiry. Until then a second send is refused (one use).
 // Store file: requests.jsonl next to the attestor key (the same volume as drops.jsonl), append-only between prunes.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { DROP_ID_RE } from './drops.js';
-import { isXId } from './identity.js';
+import { isAccountId, isHandle, platformOf } from './identity.js';
 
 export const REQUEST_TAG = 'zecdrop-request-v1';
 export const REQUEST_TTL_SEC = 24 * 60 * 60;
@@ -21,7 +22,6 @@ export const REQUEST_DEFAULTS = Object.freeze({
   readPerIp: { limit: 600, windowMs: 60 * 1000 },
 });
 const KEYS = ['v', 'n', 'p', 'from', 'to', 'h', 'a', 'u', 'e', 'sig'];
-const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
 const ZEC_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{0,7}[1-9])?$/;
 const USD_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]?[1-9])?$/;
 const EXP_RE = /^[1-9][0-9]{0,10}$/;
@@ -48,8 +48,11 @@ export function parseRequest(raw) {
     m.set(k, kv.slice(i + 1));
   }
   const o = Object.fromEntries(m);
-  if (o.v !== '1' || !REQUEST_NETWORKS.includes(o.n) || !isXId(o.p) || !isXId(o.from) || !isXId(o.to) || o.from === o.to) return null;
-  if (o.h !== undefined && !HANDLE_RE.test(o.h)) return null;
+  if (o.v !== '1' || !REQUEST_NETWORKS.includes(o.n) || !isAccountId(o.p) || !isAccountId(o.from) || !isAccountId(o.to) || o.from === o.to) return null;
+  // One platform per request: the post (or Discord command), the sender and the recipient all on X or all on Discord.
+  const platform = platformOf(o.p);
+  if (platformOf(o.from) !== platform || platformOf(o.to) !== platform) return null;
+  if (o.h !== undefined && !isHandle(platform, o.h)) return null;
   if (!(o.u === 'zec' ? ZEC_RE : o.u === 'usd' ? USD_RE : null)?.test(o.a ?? '')) return null;
   if (!EXP_RE.test(o.e ?? '') || !SIG_RE.test(o.sig ?? '')) return null;
   const fields = `v=1&n=${o.n}&p=${o.p}&from=${o.from}&to=${o.to}${o.h !== undefined ? `&h=${o.h}` : ''}&a=${o.a}&u=${o.u}&e=${o.e}`;
@@ -71,13 +74,13 @@ export function verifyRequest(botPublicKey, raw) {
 }
 
 /** Parses BOT_REQUEST_PUBKEY: 64 hex characters, a valid Ed25519 point. Throws otherwise. */
-export function parseBotPublicKey(hex) {
-  if (typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex)) throw new Error('BOT_REQUEST_PUBKEY must be 64 lowercase hex characters (bin/request-keygen.mjs prints it)');
+export function parseBotPublicKey(hex, name = 'BOT_REQUEST_PUBKEY') {
+  if (typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex)) throw new Error(`${name} must be 64 lowercase hex characters (bin/request-keygen.mjs prints it)`);
   const pk = Uint8Array.from(Buffer.from(hex, 'hex'));
   try {
     ed25519.Point.fromBytes(pk);
   } catch {
-    throw new Error('BOT_REQUEST_PUBKEY is not an Ed25519 public key');
+    throw new Error(`${name} is not an Ed25519 public key`);
   }
   return pk;
 }
@@ -88,11 +91,14 @@ const positiveInt = (name, v) => {
 };
 
 /**
- * post id -> { c: card short-link id, t: sent (unix ms), x: request expiry (unix s) }. In memory, and in a JSONL file
+ * post id -> { c: card short-link id, t: sent (unix ms), x: request expiry (unix s)[, m: the sender's page saw the money
+ * reach the card (unix ms)] }. A paid mark is a second line for the same post id; the last line wins. In memory, and in a JSONL file
  * when `path` is given (one line per mark, rewritten without the deleted records when a prune removes any). Lines that
  * do not parse are carried over verbatim (a code change must not destroy a "sent" mark); records past their expiry + 7
  * days are dropped from memory on load and from the file on the next prune.
  */
+const rec = (e) => ({ c: e.c, t: e.t, x: e.x, ...(e.m !== undefined ? { m: e.m } : {}) });
+
 export class RequestStore {
   constructor({ path = null, maxEntries = REQUEST_DEFAULTS.maxEntries, now = () => Date.now(), log = () => {} } = {}) {
     positiveInt('maxEntries', maxEntries);
@@ -108,7 +114,7 @@ export class RequestStore {
           continue;
         }
         if (this.#gone(e)) this.stale += 1;
-        else this.map.set(e.p, { c: e.c, t: e.t, x: e.x });
+        else this.map.set(e.p, rec(e));
       }
       if (this.unread.length || this.stale) log({ event: 'requests_skipped_on_load', n: this.unread.length, expired: this.stale });
     }
@@ -117,8 +123,9 @@ export class RequestStore {
   static #entry(line) {
     try {
       const o = JSON.parse(line);
-      if (!isXId(o?.p) || !DROP_ID_RE.test(o.c ?? '') || !Number.isSafeInteger(o.t) || !Number.isSafeInteger(o.x)) return null;
-      return { p: o.p, c: o.c, t: o.t, x: o.x };
+      if (!isAccountId(o?.p) || !DROP_ID_RE.test(o.c ?? '') || !Number.isSafeInteger(o.t) || !Number.isSafeInteger(o.x)) return null;
+      if (o.m !== undefined && !Number.isSafeInteger(o.m)) return null;
+      return { p: o.p, ...rec(o) };
     } catch {
       return null;
     }
@@ -138,7 +145,7 @@ export class RequestStore {
     for (const [p, e] of this.map) if (this.#gone(e)) (this.map.delete(p), (n += 1));
     if ((n || this.stale) && this.path) {
       const tmp = `${this.path}.tmp`;
-      const body = [...this.map].map(([p, e]) => JSON.stringify({ p, c: e.c, t: e.t, x: e.x }) + '\n').join('');
+      const body = [...this.map].map(([p, e]) => JSON.stringify({ p, ...rec(e) }) + '\n').join('');
       writeFileSync(tmp, this.unread.map((l) => l + '\n').join('') + body, { mode: 0o600 });
       renameSync(tmp, this.path);
       this.torn = false;
@@ -148,11 +155,11 @@ export class RequestStore {
     return n;
   }
 
-  /** { card, sent } for a sent request still kept, else null. */
+  /** { card, sent[, paid] } for a sent request still kept, else null. */
   get(postId) {
     const e = this.map.get(postId);
     if (!e || this.#gone(e)) return null;
-    return { card: e.c, sent: e.t };
+    return { card: e.c, sent: e.t, ...(e.m !== undefined ? { paid: e.m } : {}) };
   }
 
   /**
@@ -167,7 +174,19 @@ export class RequestStore {
     }
     if (this.map.size >= this.maxEntries) this.prune();
     if (this.map.size >= this.maxEntries) return { full: true };
-    const e = { c: card, t: this.now(), x: expiry };
+    this.#write(postId, { c: card, t: this.now(), x: expiry });
+    return { created: true, card };
+  }
+
+  /** Marks a sent request's card paid, once (a repeat changes nothing). False when that card is not this request's. */
+  markPaid(postId, card) {
+    const have = this.get(postId);
+    if (!have || have.card !== card) return false;
+    if (have.paid === undefined) this.#write(postId, { ...this.map.get(postId), m: this.now() });
+    return true;
+  }
+
+  #write(postId, e) {
     if (this.path) {
       try {
         appendFileSync(this.path, (this.torn ? '\n' : '') + JSON.stringify({ p: postId, ...e }) + '\n', { mode: 0o600 });
@@ -178,6 +197,5 @@ export class RequestStore {
       this.torn = false;
     }
     this.map.set(postId, e);
-    return { created: true, card };
   }
 }

@@ -3,7 +3,7 @@
 import { nearHashToG1, verifySenderProof } from '/lib/seal.browser.js';
 import { DEV_SERVER } from './dev-flag.js';
 import { NEAR_SEAL } from './near-constants.js';
-import { CONFIG_WAIT_MS, fetchJSON, keyNetworkFor, normXId, REQUEST_WAIT_MS, senderFromGate, within } from './util.js';
+import { CONFIG_WAIT_MS, fetchJSON, keyNetworkFor, normAccount, platformWords, REQUEST_WAIT_MS, senderFromGate, within } from './util.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -12,7 +12,34 @@ export function show(id, on = true) {
 }
 
 export function setText(id, text) {
-  $(id).textContent = text;
+  $(id).textContent = platformWords(text, platform);
+}
+
+let platform = 'x';
+let written = []; // [text node, its words for X]: put back when the page turns to an X account
+/**
+ * Whose words the page speaks: 'x' (as written) or 'd' (Discord). Everything set through setText follows, and the page's
+ * own markup is reworded here once: an element with data-discord="…" gets that sentence, one with data-x-only is hidden,
+ * and every other text has the word X changed (util.js platformWords).
+ */
+export function setPlatform(p) {
+  if (p === platform) return;
+  platform = p;
+  document.documentElement.dataset.platform = p;
+  for (const el of document.querySelectorAll('[data-x-only]')) el.classList.toggle('not-here', p === 'd');
+  for (const [node, text] of written) node.data = text;
+  written = [];
+  if (p !== 'd') return;
+  const say = (node, text) => {
+    if (node.data === text) return;
+    written.push([node, node.data]);
+    node.data = text;
+  };
+  for (const el of document.querySelectorAll('[data-discord]')) {
+    if (el.childNodes.length === 1 && el.firstChild.nodeType === Node.TEXT_NODE) say(el.firstChild, el.dataset.discord);
+  }
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) say(walk.currentNode, platformWords(walk.currentNode.data, 'd'));
 }
 
 /** Page config from /api/config. A static host without it gets the defaults (real mode, no dev helpers). */
@@ -39,7 +66,7 @@ export function keyNetwork(network, config) {
 }
 
 /**
- * This browser's X sign-in session with the attestor (services/attestor src/session.js): { x_id, handle, expires,
+ * This browser's sign-in session (X or Discord: x_id is an account id, util.js normAccount) with the attestor (services/attestor src/session.js): { x_id, handle, expires,
  * sender_only? }, or null (none, expired, or no attestor). The cookie is HttpOnly; the page only ever asks the attestor.
  * A sender session (the send page's 1-hour sign-in) cannot open cards, so it counts only where `senderOk` (the send page).
  */
@@ -70,7 +97,7 @@ export function seenSignedIn() {
 export async function readSession({ senderOk = false, timeoutMs } = {}) {
   try {
     const s = await postJSON('/api/attestor/session', {}, { timeoutMs });
-    return s.signed_in && normXId(s.x_id) && (senderOk || !s.sender_only) ? s : null;
+    return s.signed_in && normAccount(s.x_id) && (senderOk || !s.sender_only) ? s : null;
   } catch {
     return null;
   }
@@ -171,11 +198,11 @@ export async function loadCardModule(config, { timeoutMs = null } = {}) {
 export function setTextWithDetails(id, text, detail = '') {
   const el = $(id);
   if (!detail) {
-    el.textContent = text;
+    el.textContent = platformWords(text, platform);
     return;
   }
   const p = document.createElement('p');
-  p.textContent = text;
+  p.textContent = platformWords(text, platform);
   const d = document.createElement('details');
   const sum = document.createElement('summary');
   sum.textContent = 'Technical details';
@@ -221,6 +248,6 @@ export async function copyText(text, fieldId) {
 export function flash(btn, text) {
   const old = btn.dataset.label || btn.textContent;
   btn.dataset.label = old;
-  btn.textContent = text;
+  btn.textContent = platformWords(text, platform);
   setTimeout(() => (btn.textContent = old), 1800);
 }

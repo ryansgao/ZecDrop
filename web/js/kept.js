@@ -1,12 +1,12 @@
 // Kept-cards page (/k, BACKLOG D4). Lists the cards kept with the signed-in X account ("Keep it with my X account" on
 // the claim page; services/attestor src/keeps.js): the site answers only a full sign-in session of that same account.
-// Sign-in is X's (GET /oauth/start?signin=full: a full session, no card), or the 30-day session already on this
+// Sign-in is X's or Discord's (GET /oauth/start or /oauth/discord/start with signin=full: a full session, no card), or the 30-day session already on this
 // browser. A tap on a card opens it on the claim page at once (one tap, through the usual key release); from there it
 // can be sent to an address or passed on. This browser's own copy of what it kept is merged in as a backup.
 import { parseSealedLink } from '/lib/seal.browser.js';
 import { $, loadConfig, postJSON, readSession, setText, show } from './common.js';
-import { markSignedIn } from './common.js'; // H1 review, own line: keeps merges small
-import { isKeptCard, keptRowLines, noBreakName, normXId, oauthErrorText, sendSignInReturn } from './util.js';
+import { markSignedIn, setPlatform } from './common.js'; // H1 review, own line: keeps merges small
+import { isKeptCard, keptRowLines, noBreakName, normXId, accountText, normAccount, oauthErrorText, oauthStartPath, platformOf, sendSignInReturn } from './util.js';
 import { copyText, flash, loadCardModule } from './common.js'; // top-up (design 3.3), own lines: keep merges small
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import { cardBirthday, listKept, makeKeptCard } from './kept-open.js';
@@ -49,17 +49,19 @@ function keptLink(f) {
 }
 
 function signedOut() {
+  setPlatform('x'); // both sign-in buttons again
   for (const id of ['session', 'list', 'empty', 'loading', 'local-note', 'topup-actions', 'topup']) show(id, false);
   show('signin', true);
 }
 
 async function refresh() {
   const s = await readSession(); // a full session only: the send page's one-hour sign-in lists nothing
-  const xId = normXId(s?.x_id);
+  const xId = normAccount(s?.x_id);
   if (!xId) return signedOut();
+  setPlatform(platformOf(xId));
   show('signin', false);
   markSignedIn(true); // the send page's check reads it (review 2)
-  setText('session-name', s.handle ? `@${s.handle}` : noBreakName(`X account #${xId}`));
+  setText('session-name', s.handle ? `@${s.handle}` : noBreakName(accountText(xId)));
   show('session', true);
   show('topup-actions', !topUp);
   show('loading', true);
@@ -67,7 +69,7 @@ async function refresh() {
   let serverOk = false;
   try {
     const j = await postJSON('/api/attestor/keeps/list', {});
-    if (normXId(j.x_id) !== xId || !Array.isArray(j.keeps)) throw new Error('mismatch');
+    if (normAccount(j.x_id) !== xId || !Array.isArray(j.keeps)) throw new Error('mismatch');
     server = j.keeps;
     serverOk = true;
   } catch (e) {
@@ -128,20 +130,25 @@ function row(r) {
   return li;
 }
 
-$('signin-btn').addEventListener('click', () => {
+let mockPlatform = 'x';
+function signIn(platform) {
   showError('');
   if (config.mode === 'mock') {
+    mockPlatform = platform;
     show('mock-signin', true);
     $('mock-id').focus();
     return;
   }
   // Runs only inside the tap: the jump to X is the user's.
   const q = new URLSearchParams({ return_to: `${location.origin}/k`, signin: 'full' });
-  location.assign(`/api/attestor/oauth/start?${q}`);
-});
+  location.assign(`${oauthStartPath(platform)}?${q}`);
+}
+$('signin-btn').addEventListener('click', () => signIn('x'));
+$('signin-discord').addEventListener('click', () => signIn('d'));
 
 $('mock-go').addEventListener('click', async () => {
-  const xId = normXId($('mock-id').value);
+  const num = normXId($('mock-id').value);
+  const xId = num && mockPlatform === 'd' ? `d${num}` : num;
   if (!xId) return showError('Enter an X account number.');
   try {
     await postJSON('/api/attestor/session/mock', { x_access_token: `mock:${xId}`, full: true });
@@ -172,7 +179,7 @@ let watcher = null;
 $('topup-btn').addEventListener('click', async () => {
   showError('');
   const s = await readSession();
-  const xId = normXId(s?.x_id);
+  const xId = normAccount(s?.x_id);
   if (!xId) return signedOut();
   const btn = $('topup-btn');
   btn.disabled = true;

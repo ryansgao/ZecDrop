@@ -43,7 +43,7 @@ pub const MIN_CLAIM_GAS: Gas = Gas::from_tgas(50);
 pub const CKD_DEPOSIT: NearToken = NearToken::from_yoctonear(1);
 pub const CKD_METHOD: &str = "request_app_private_key";
 
-const IDENTITY_LEN: usize = 77; // "zcard:v1:<n>:x:" (15) + 64 hex
+const IDENTITY_LEN: usize = 77; // "zcard:v1:<n>:<x|d>:" (15) + 64 hex
 const APP_PK_LEN: usize = 48 + 96;
 
 #[near(contract_state)]
@@ -75,11 +75,15 @@ fn decode_hex<const N: usize>(s: &str, what: &str) -> [u8; N] {
 }
 
 fn check_identity(identity: &str, network: &str) {
-    let prefix = format!("zcard:v1:{network}:x:");
-    let ok = identity.len() == IDENTITY_LEN
-        && identity.starts_with(&prefix)
-        && identity[prefix.len()..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    require!(ok, format!("identity must be zcard:v1:{network}:x:<64 lowercase hex>"));
+    // x = an X account, d = a Discord account (FORMAT-v1 section 3, rev 10). Bytes throughout: a slice at a fixed offset
+    // of a string that is not ASCII would panic with a worse message.
+    let id = identity.as_bytes();
+    let prefix = format!("zcard:v1:{network}:");
+    let ok = id.len() == IDENTITY_LEN
+        && id.starts_with(prefix.as_bytes())
+        && matches!(&id[prefix.len()..prefix.len() + 2], b"x:" | b"d:")
+        && id[prefix.len() + 2..].iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
+    require!(ok, format!("identity must be zcard:v1:{network}:<x|d>:<64 lowercase hex>"));
 }
 
 /// The bytes the attestor signs (FORMAT-v1 section 4, NEAR version).

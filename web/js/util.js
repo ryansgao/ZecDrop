@@ -28,6 +28,31 @@ export function normXId(v) {
   return s;
 }
 
+// ---- X or Discord (FORMAT-v1 rev 10) ----
+// An account travels as its account id: a bare number is an X account, `d<number>` a Discord one (packages/seal
+// canonicalAccountId; services/attestor src/identity.js). The pages' sentences are written for X; on a Discord card or
+// request common.js setPlatform passes every one of them through platformWords.
+
+/** A canonical account id (an X id, or `d` + a Discord id), or null. */
+export function normAccount(v) {
+  const s = String(v ?? '').trim();
+  if (!s.startsWith('d')) return normXId(s);
+  return normXId(s.slice(1)) === s.slice(1) ? s : null;
+}
+/** 'd' for a Discord account id, else 'x'. */
+export const platformOf = (id) => (String(id ?? '').startsWith('d') ? 'd' : 'x');
+/** A handle as that platform writes them (display only, never a key). */
+export const isHandleOf = (platform, h) => typeof h === 'string' && (platform === 'd' ? /^[a-z0-9._]{2,32}$/ : HANDLE_RE).test(h);
+/** "X account #5678" or "Discord account #5678". */
+export const accountText = (id) => (platformOf(id) === 'd' ? `Discord account #${String(id).slice(1)}` : `X account #${id}`);
+/** Where a sign-in with that platform starts (services/attestor). */
+export const oauthStartPath = (platform) => `/api/attestor/oauth/${platform === 'd' ? 'discord/' : ''}start`;
+/** A sentence written for X, said for `platform`: the word X becomes Discord ("an X account" -> "a Discord account"). */
+export function platformWords(text, platform) {
+  if (platform !== 'd') return text;
+  return String(text).replace(/\b([Aa])n X\b(?!-)/g, '$1 Discord').replace(/(?<![@\w.-])X(?![\w-])/g, 'Discord').replace(/\bx\.com\b/g, 'discord.com');
+}
+
 /** Smallest card face value, in ZEC. Found on regtest before ZIP 2009 (tests/regtest README): at or below 5,000 zats
  *  the claimant's wallet counted a note as uneconomic and showed 0. Under ZIP 2009 (testnet since 4,465,026) wallets
  *  use a 1,000-zat marginal fee, so the 5,000-zat floor is now a margin, kept so a card is worth claiming in any
@@ -156,7 +181,7 @@ export const STORAGE_BLOCKED_TEXT = 'This browser blocks storage for this site, 
 /** Claim page: the sealed link's from= is advisory (outside the envelope), so the From row names it with FROM_UNCHECKED under it. */
 export function fromClaimText(from) {
   if (!from) return 'Not shown';
-  return /^[0-9]+$/.test(from) ? `X account #${from}` : `@${from}`;
+  return /^[0-9]+$/.test(from) ? `X account #${from}` : `@${from}`; // a Discord username of digits: rare, and only the link's word
 }
 /** The From row's second line for a sender only the link names. */
 export const FROM_UNCHECKED = 'the link says, not checked';
@@ -210,7 +235,7 @@ export function senderCheckedNote(who, version, hasReclaim = false) {
   // A link with a take-back copy (s=) is also sealed to the account the sender chose for it. The proof binds that copy's
   // bytes, not whose it is, so the page does not say it is @h's (G2 review).
   const also = hasReclaim ? ", and the sender's take-back account" : '';
-  return `@${h} was signed in with X as account #${who.xId} when making this link (checked ${dayText(who.iat)}). ` +
+  return `@${h} was signed in with X as account #${String(who.xId).replace(/^d/, '')} when making this link (checked ${dayText(who.iat)}). ` +
     "Handles can change; account numbers don't. A checked sender doesn't mean the card was meant for you: only the " +
     `account it was sent to can open it${also}.${edited}`;
 }
@@ -838,6 +863,9 @@ const OAUTH_ERRORS = {
 
 /** One line for a failed X sign-in. The code comes from the URL, so only known codes are shown in words. */
 export function oauthErrorText(code) {
+  // discord_denied, discord_error, …: the same failures at Discord (services/attestor src/discord.js).
+  const discord = /^discord_([a-z_]+)$/.exec(code || '');
+  if (discord && Object.hasOwn(OAUTH_ERRORS, `x_${discord[1]}`)) return platformWords(OAUTH_ERRORS[`x_${discord[1]}`], 'd');
   if (Object.hasOwn(OAUTH_ERRORS, code)) return OAUTH_ERRORS[code];
   const safe = /^[a-z0-9_]{1,40}$/.test(code || '') ? code : 'unknown';
   return `X sign-in failed. Try signing in again. (${safe})`;
@@ -1432,7 +1460,7 @@ export function keepErrorText(code) {
 
 /** The line once the site holds the kept card (before or while the money moves into it). */
 export function keptText({ xId, handle }) {
-  const who = handle ? `@${shownHandle(handle)}` : `X account #${xId}`;
+  const who = handle ? `@${shownHandle(handle)}` : accountText(xId);
   return `Kept with ${who}. Only that account can open it. Find it under Your kept cards.`;
 }
 
@@ -1480,7 +1508,7 @@ export function keptRowLines({ t, n, z, local = false }) {
 
 /** "X account #1234" with no-break spaces, so the name never breaks across two lines (design Z2 G7). */
 export function noBreakName(text) {
-  return String(text).replace(/X account #/g, 'X\u00a0account\u00a0#');
+  return String(text).replace(/(X|Discord) account #/g, '$1\u00a0account\u00a0#');
 }
 
 // ---- time limits (a request or step that never answers must not leave a page waiting for minutes) ----
@@ -1637,8 +1665,11 @@ export function parseBotRequest(hash) {
   }
   const o = Object.fromEntries(m);
   if (o.v !== '1' || !REQ_SIG_RE.test(o.sig ?? '') || !REQUEST_NETS.includes(o.n)) return null;
-  if (!normXId(o.p) || normXId(o.p) !== o.p || normXId(o.from) !== o.from || normXId(o.to) !== o.to || o.from === o.to) return null;
-  if (o.h !== undefined && !HANDLE_RE.test(o.h)) return null;
+  if (!normAccount(o.p) || normAccount(o.p) !== o.p || normAccount(o.from) !== o.from || normAccount(o.to) !== o.to || o.from === o.to) return null;
+  // One platform per request (rev 10): a Discord one has d<id> in p (the /zec command's id), from and to.
+  const platform = platformOf(o.p);
+  if (platformOf(o.from) !== platform || platformOf(o.to) !== platform) return null;
+  if (o.h !== undefined && !isHandleOf(platform, o.h)) return null;
   if (!(o.u === 'zec' ? REQ_ZEC_RE : o.u === 'usd' ? REQ_USD_RE : null)?.test(o.a ?? '')) return null;
   if (!REQ_EXP_RE.test(o.e ?? '') || !Number.isSafeInteger(Number(o.e))) return null;
   const fields = `v=1&n=${o.n}&p=${o.p}&from=${o.from}&to=${o.to}${o.h !== undefined ? `&h=${o.h}` : ''}&a=${o.a}&u=${o.u}&e=${o.e}`;
@@ -1692,7 +1723,7 @@ export function botKeysFor(network, { pinned, devBotKeys = null, devServer = fal
 export function requestPathId(pathname) {
   const m = /^\/r\/([^/]*)$/.exec(String(pathname ?? ''));
   if (!m) return '';
-  return normXId(m[1]) === m[1] ? m[1] : null;
+  return normAccount(m[1]) === m[1] ? m[1] : null;
 }
 
 /**
@@ -1716,7 +1747,7 @@ export function requestFallbackLink(frag) {
 
 /** "@bob" for the request's handle, else "X account #5678" (no-break spaces). */
 export function requestName(req) {
-  return req.h ? `@${req.h}` : noBreakName(`X account #${req.to}`);
+  return req.h ? `@${req.h}` : noBreakName(accountText(req.to));
 }
 
 /** A price as the attestor sends it ("729.6000") -> ten-thousandths of a dollar (BigInt), or null. */
@@ -1808,8 +1839,8 @@ export function stepUpNeeded({ todayCents = 0n, thisCents = null, limitCents = S
 /** Whether what the sender typed names the request's recipient: the handle (any case, @ optional), or the id with none. */
 export function stepUpMatches(typed, req) {
   const t = String(typed ?? '').trim();
-  if (req.h) return normHandle(t)?.toLowerCase() === req.h.toLowerCase();
-  return normXId(t.replace(/^#/, '')) === req.to;
+  if (req.h) return t.replace(/^@/, '').toLowerCase() === req.h.toLowerCase();
+  return normXId(t.replace(/^#/, '')) === req.to.replace(/^d/, '');
 }
 
 /** X compose intent replying to post `inReplyTo` (the sender's post: "Tell @bob in this thread"). Opened only by a tap. */

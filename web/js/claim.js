@@ -17,7 +17,7 @@ import {
 } from './common.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import {
-  amountBeforeOpenText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, cardChainState, claimHereLink, engineErrorKind, engineErrorText, errorLine, fromCheckedText, fromClaimText, inXViewer, normXId,
+  amountBeforeOpenText, amountUncheckedText, bearerLinkFromFragment, bearerShareText, cardChainState, claimHereLink, engineErrorKind, engineErrorText, errorLine, fromCheckedText, fromClaimText, inXViewer, accountText, normAccount, normXId, oauthStartPath, platformOf,
   oauthErrorText, oauthReturn, orchardPartText, parseFragment, progressLine, progressStep, raceNoteText, relayerErrorText, sessionErrorText, senderCheckedNote, sentText, sweepDroppedText, sweepExpiredText, sweepFailureText,
   sweepRefusalText, toHex, watchLineText, zatsToZec,
 } from './util.js';
@@ -27,9 +27,9 @@ import { isKeptCard, keepErrorText, keepId, keptText, keptTitleText } from './ut
 import { insecurePageText, siteFailCode, STORAGE_BLOCKED_TEXT } from './util.js'; // G2 review, own line for the same reason
 import { NEAR_CLAIM_WAIT_MS } from './util.js'; // time limits, own line for the same reason
 import { BAD_LINK_TEXT, engineErrorDetail } from './util.js'; // H1 fixes, own line for the same reason
-import { markSignedIn, setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
+import { markSignedIn, setPlatform, setTextWithDetails } from './common.js'; // H1 fixes, own line for the same reason
 import { amountBeforeOpenLine, FROM_CHECKED, FROM_UNCHECKED, shownHandle, unitOf, watchTitleText } from './util.js'; // design Z2, own line for the same reason
-import { noBreakName, redeemNoteText } from './util.js'; // design Z2 gaps, own line for the same reason
+import { noBreakName, platformWords, redeemNoteText } from './util.js'; // design Z2 gaps, own line for the same reason
 
 /** A plain card's sub-line once the heading carries the amount (design Z2 G6: the amount said once), or with none stated. */
 const PLAIN_SUB = 'Someone sent you ZEC by link. Choose where it goes.';
@@ -125,7 +125,8 @@ if (returned) {
     if (returned.kind === 'success') {
       readSession().then((s) => {
         if (!s) return;
-        const name = s.handle ? `@${s.handle}` : noBreakName(`X account #${s.x_id}`);
+        setPlatform(platformOf(s.x_id));
+        const name = s.handle ? `@${s.handle}` : noBreakName(accountText(s.x_id));
         setText('bad-link', `You came back from X sign-in, but this tab lost the card. Open the card link again, then tap Open the card as ${name}.`);
       });
     }
@@ -153,6 +154,7 @@ if (bearerGift) {
   try {
     state.frag = location.hash.replace(/^#/, '');
     state.link = parseSealedLink(location.hash);
+    setPlatform(linkPlatform());
   } catch (e) {
     showBadLink(e);
   }
@@ -220,6 +222,11 @@ if (state.link) {
       if (s && fromList) sessionClaim().catch(showClaimError);
     });
   }
+}
+
+/** 'd' for a card sealed to a Discord account (its link says i=d), else 'x'. */
+function linkPlatform() {
+  return state.link?.platform ?? 'x';
 }
 
 function progress(text) {
@@ -1252,18 +1259,20 @@ const isOpened = () => $('opened').dataset.ready === '1';
  * send one just by viewing the page; and a page elsewhere could otherwise make a signed-in browser spend its quota.
  */
 function showSession(s, { offerOpen }) {
-  state.session = s;
   if (s) markSignedIn(true); // the send page's check reads it (review 2); a null here may be a failed read, so no clearing
+  // An X sign-in opens no Discord card, nor the other way: on such a card this browser counts as not signed in yet.
+  if (s && state.link && platformOf(s.x_id) !== linkPlatform()) s = null;
+  state.session = s;
   // Lines written before this page knew the session's @handle use it now (H1 fix 19).
   if (s && state.wrongXId === s.x_id && !$('claim-error').hidden && !isOpened()) {
     setText('claim-error', cannotOpenText(nameFor(s.x_id)));
     show('wrong-signout', true);
   }
-  if (s && isOpened() && state.xId === s.x_id && $('opened-as').textContent === openedAsText(noBreakName(`X account #${s.x_id}`))) {
+  if (s && isOpened() && state.xId === s.x_id && $('opened-as').textContent === openedAsText(noBreakName(accountText(s.x_id)))) {
     setText('opened-as', openedAsText(nameFor(s.x_id)));
   }
   if (s) {
-    const name = s.handle ? `@${s.handle}` : noBreakName(`X account #${s.x_id}`);
+    const name = s.handle ? `@${s.handle}` : noBreakName(accountText(s.x_id));
     setText('session-name', name);
     setText('session-open', `Open the card as ${name}`);
   }
@@ -1311,7 +1320,7 @@ async function sessionClaim() {
       }
       throw new Error(sessionErrorText(e));
     }
-    const xId = normXId(r.x_id);
+    const xId = normAccount(r.x_id);
     if (!xId || !Number.isSafeInteger(r.expiry) || !Array.isArray(r.attestations)) throw new Error('the sign-in checker gave an incomplete answer');
     await openAttested(xId, r.expiry, list.map((_, i) => r.attestations[i] ?? null), app, kn, true);
   } finally {
@@ -1460,13 +1469,13 @@ async function startOAuth() {
   const q = new URLSearchParams({
     return_to: `${location.origin}/c`, app_pk: app.pk, network: state.link.network, salts: salts.join(','),
   });
-  location.assign(`/api/attestor/oauth/start?${q}`); // runs only inside the sign-in button's click handler
+  location.assign(`${oauthStartPath(linkPlatform())}?${q}`); // runs only inside the sign-in button's click handler
 }
 
 async function finishOAuth({ stash, params }) {
   $('signin-btn').disabled = true;
   openStage('signin');
-  const xId = normXId(params.get('x_id'));
+  const xId = normAccount(params.get('x_id'));
   const expiry = Number(params.get('expiry'));
   if (!xId || !Number.isSafeInteger(expiry)) throw new Error('sign-in returned no X account');
   const kn = await cardKeyNetwork();
@@ -1493,7 +1502,7 @@ function cannotOpenText(name) {
 /** "@bob" when this browser's session is X account `xId` and has a handle, else "X account #N". */
 function nameFor(xId) {
   const s = state.session;
-  return s && s.x_id === xId && s.handle ? `@${s.handle}` : noBreakName(`X account #${xId}`);
+  return s && s.x_id === xId && s.handle ? `@${s.handle}` : noBreakName(accountText(xId));
 }
 
 function openedAsText(name) {
@@ -1530,8 +1539,9 @@ $('signin-btn').addEventListener('click', () => {
 
 $('mock-go').addEventListener('click', () => {
   show('claim-error', false);
-  const xId = normXId($('mock-id').value);
-  if (!xId) return showClaimError('Enter a numeric X id.');
+  const num = normXId($('mock-id').value);
+  if (!num) return showClaimError('Enter a numeric X id.');
+  const xId = linkPlatform() === 'd' ? `d${num}` : num;
   $('mock-go').disabled = true;
   mockClaim(xId)
     .catch(showClaimError)
@@ -1547,7 +1557,7 @@ $('mock-go').addEventListener('click', () => {
 async function sessionNow() {
   try {
     const s = await postJSON('/api/attestor/session', {});
-    return s.signed_in && !s.sender_only ? normXId(s.x_id) : null;
+    return s.signed_in && !s.sender_only ? normAccount(s.x_id) : null;
   } catch {
     return undefined;
   }
@@ -1787,9 +1797,9 @@ async function makeKeptCard() {
   } catch (e) {
     throw fail(siteFailCode(e)); // a code the page has words for, any other answer, or none
   }
-  if (!s?.signed_in || !normXId(s.x_id)) throw fail('no_session');
+  if (!s?.signed_in || !normAccount(s.x_id)) throw fail('no_session');
   if (s.sender_only) throw fail('sender_only_session');
-  if (normXId(s.x_id) !== xId) throw fail('other_account');
+  if (normAccount(s.x_id) !== xId) throw fail('other_account');
   // This page's own draft first (it holds even where this browser's storage is blocked or full), then the copy saved in
   // this browser (a reload, or another tab).
   const usable = (k) => k?.xId === xId && typeof k.frag === 'string' && typeof k.address === 'string';
@@ -1801,7 +1811,7 @@ async function makeKeptCard() {
     const check = await (await cardModule()).makeCard(card.secretHex, state.net, card.height, null);
     if (check.address !== card.address) throw new Error('the new card does not match its key');
     const kn = await cardKeyNetwork();
-    const fields = { network: state.net, height: card.height };
+    const fields = { network: state.net, height: card.height, ...(platformOf(xId) === 'd' ? { platform: 'd' } : {}) };
     const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
     let env;
     try {
@@ -1821,7 +1831,7 @@ async function makeKeptCard() {
   } catch (e) {
     throw fail(siteFailCode(e)); // a code the page has words for, any other answer, or none
   }
-  if (normXId(j.x_id) !== xId || j.id !== (await keepId(kept.frag))) throw fail('mismatch');
+  if (normAccount(j.x_id) !== xId || j.id !== (await keepId(kept.frag))) throw fail('mismatch');
   kept = { frag: kept.frag, address: kept.address, xId, stored: true };
   here.keepDraft = kept;
   rememberKept(kept);
@@ -1919,6 +1929,7 @@ function paintTitle() {
   } else if (state.wrongXId && vis('claim-error') && $('claim-error').classList.contains('as-sub')) t = 'Wrong X account';
   else if (vis('card')) t = state.checkedHandle ? `@${state.checkedHandle} sent you ZEC` : 'Someone sent you ZEC';
   else return;
+  t = platformWords(t, linkPlatform());
   if ($('title').textContent !== t) $('title').textContent = t;
 }
 /**

@@ -25,7 +25,7 @@
   </div>
 
   <section id="signin" hidden>
-    <section id="inapp" class="inapp" hidden>
+    <section id="inapp" class="inapp" data-x-only hidden>
       <p>In X's viewer, X asks you to log in once here. X accounts made with Google or Apple can't log in inside X's viewer: open this page in Safari instead.</p>
       <button id="copy-page" class="textlink" type="button">Copy link for Safari</button>
       <span id="copy-page-note" hidden>Copied. Paste it in Safari or Chrome.</span>
@@ -43,7 +43,7 @@
     <details class="fold">
       <summary>Details</summary>
       <ul>
-        <li>X shows its standard read-only permission screen. ZecDrop reads your account number once. It can't post, read your messages, or follow anyone.</li>
+        <li data-discord="Discord asks to share your username and account number, nothing else. ZecDrop reads them once. It can't post as you, read your messages or see your servers.">X shows its standard read-only permission screen. ZecDrop reads your account number once. It can't post, read your messages, or follow anyone.</li>
         <li>This browser then stays signed in to ZecDrop for 30 days. Signing out anywhere ends it.</li>
       </ul>
     </details>
@@ -79,7 +79,7 @@
     <details class="fold">
       <summary>Details</summary>
       <ul>
-        <li id="privacy-line">Your post on X shows who you're paying and how much, to anyone, for good. The payment itself is private on Zcash.</li>
+        <li id="privacy-line" data-discord="The message in your chat names you both, not the amount. The payment itself is private on Zcash.">Your post on X shows who you're paying and how much, to anyone, for good. The payment itself is private on Zcash.</li>
         <li>The money goes into a card only that X account can open. You can take it back with your own sign-in until it's claimed.</li>
         <li>Your balance is your kept cards. This page opens them in this browser and builds the payment here; no server sees the key. On testnet the balance is held in trust by this site's operator, whose keys could open it.</li>
         <li>Any change goes back to a new kept card, saved on this site before any money moves.</li>
@@ -105,21 +105,21 @@
       <ul>
         <li><button id="copy-request" class="textlink" type="button">Copy payment request</button> <span class="l2">The address and amount in one, for a wallet that takes a payment request.</span></li>
         <li>Pay from a testnet wallet. Store apps use mainnet only.</li>
-        <li>The card is already on the request: the link in your post leads to it.</li>
+        <li data-discord="The card is already on the request. The message in your chat will lead to it.">The card is already on the request: the link in your post leads to it.</li>
       </ul>
     </details>
   </section>
 
   <section id="sent" hidden>
     <div class="actions">
-      <a id="tell" class="button primary" target="_blank" rel="noopener noreferrer">Tell them in this thread</a>
+      <a id="tell" class="button primary" data-x-only target="_blank" rel="noopener noreferrer">Tell them in this thread</a>
       <a id="done" class="button secondary" href="/k">Done</a>
-      <p class="line">Opens X with the reply written. Nothing is posted until you tap Post.</p>
+      <p class="line" data-x-only>Opens X with the reply written. Nothing is posted until you tap Post.</p>
     </div>
     <details class="fold">
       <summary>Details</summary>
       <div class="fold-body">
-        <p>The link in the bot's reply now opens this card.</p>
+        <p data-discord="Pay in ZecDrop's reply now opens this page again.">The link in the bot's reply now opens this card.</p>
         <p><button id="copy-card" class="textlink" type="button">Copy the card's link</button></p>
         <p id="txid-line" hidden>Transaction id: <code id="txid" class="wrap"></code></p>
       </div>

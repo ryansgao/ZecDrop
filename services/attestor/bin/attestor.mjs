@@ -10,6 +10,9 @@
 //      (default 2/month; the month's spend is kept in lookup-spend.json next to the key, so a restart does not reset it)
 //      OAuth (enables /oauth/*; the only way to attest in real mode): X_CLIENT_ID, X_CLIENT_SECRET (confidential
 //      clients only), OAUTH_REDIRECT_URI (must match the X app's registered callback), OAUTH_RETURN_ORIGINS (comma list)
+//      Discord sign-in (enables /oauth/discord/*; src/discord.js): DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET,
+//      DISCORD_REDIRECT_URI (as registered on the Discord app). Return origins are OAUTH_RETURN_ORIGINS.
+//      DISCORD_REQUEST_PUBKEY: the Discord bot's request-signing public key (as BOT_REQUEST_PUBKEY below, its own key).
 //      Short links (POST /drops, GET /d/<id>; src/drops.js): PUBLIC_ORIGIN (the pages' origin, for the preview's og:url and
 //      the same-origin check; default the first OAUTH_RETURN_ORIGINS), DROPS_MAX (20000), DROPS_TTL_DAYS (365). The store
 //      is drops.jsonl next to the key (the same persistent volume).
@@ -68,16 +71,18 @@ const keepBounds = {
   ...(env.KEEPS_PER_ACCOUNT ? { perOwner: positiveIntEnv('KEEPS_PER_ACCOUNT') } : {}),
 };
 const requestBounds = env.REQUESTS_MAX ? { maxEntries: positiveIntEnv('REQUESTS_MAX') } : {};
-let botPublicKey = null;
-if (env.BOT_REQUEST_PUBKEY) {
-  try {
-    botPublicKey = parseBotPublicKey(env.BOT_REQUEST_PUBKEY);
-  } catch (e) {
-    fail(e.message);
-  }
+function botKeyEnv(name) {
+  if (!env[name]) return null;
   // The dev test key's seed is published (services/bot/src/dev-key.js): anyone could sign requests with it.
-  if (mode === 'real' && env.BOT_REQUEST_PUBKEY === DEV_BOT_REQUEST_PUBKEY) fail('BOT_REQUEST_PUBKEY is the published dev test key: run services/bot/bin/request-keygen.mjs for a real one');
+  if (mode === 'real' && env[name] === DEV_BOT_REQUEST_PUBKEY) fail(`${name} is the published dev test key: run services/bot/bin/request-keygen.mjs for a real one`);
+  try {
+    return parseBotPublicKey(env[name], name);
+  } catch (e) {
+    return fail(e.message);
+  }
 }
+const botPublicKey = botKeyEnv('BOT_REQUEST_PUBKEY');
+const discordBotPublicKey = botKeyEnv('DISCORD_REQUEST_PUBKEY');
 const priceOn = (env.PRICE_QUOTES ?? (mode === 'real' ? '1' : '0')) === '1';
 if (!['0', '1', undefined].includes(env.PRICE_QUOTES)) fail(`PRICE_QUOTES must be 1 or 0, not "${env.PRICE_QUOTES}"`);
 const keyPath = env.ATTESTOR_KEY_PATH || fileURLToPath(new URL('../.dev-data/attestor-key.json', import.meta.url));
@@ -90,6 +95,11 @@ const oauth = env.X_CLIENT_ID
     }
   : null;
 if (oauth && !oauth.redirectUri) fail('OAUTH_REDIRECT_URI is required when X_CLIENT_ID is set');
+const discord = env.DISCORD_CLIENT_ID
+  ? { clientId: env.DISCORD_CLIENT_ID, clientSecret: env.DISCORD_CLIENT_SECRET, redirectUri: env.DISCORD_REDIRECT_URI }
+  : null;
+if (discord && (!discord.clientSecret || !discord.redirectUri)) fail('DISCORD_CLIENT_SECRET and DISCORD_REDIRECT_URI are required when DISCORD_CLIENT_ID is set');
+if (discord && !oauth?.returnOrigins.length) fail('DISCORD_CLIENT_ID needs OAUTH_RETURN_ORIGINS and the X sign-in settings');
 if (mode === 'real' && !oauth)
   console.error('warning: real mode without X_CLIENT_ID cannot attest anyone (POST /attest is mock-only); /pubkey, /health, /lookup still serve');
 // The keep key before the store: a missing key next to a store with cards stops the start (src/keeps.js).
@@ -105,7 +115,7 @@ const lookup = env.X_BEARER_TOKEN
       statePath: join(dirname(keyPath), 'lookup-spend.json'), log: logLine })
   : null;
 // One-tap request marks: only with the bot's key pinned (a store without it would accept nothing).
-const requests = botPublicKey ? new RequestStore({ path: join(dirname(keyPath), 'requests.jsonl'), ...requestBounds, log: logLine }) : null;
+const requests = botPublicKey || discordBotPublicKey ? new RequestStore({ path: join(dirname(keyPath), 'requests.jsonl'), ...requestBounds, log: logLine }) : null;
 if (requests) {
   requests.prune(); // records 7 days past their expiry go at start, and then every hour
   setInterval(() => {
@@ -122,6 +132,7 @@ const a = createAttestor({
   networks,
   signingKey: loadOrCreateSigningKey(keyPath),
   oauth,
+  discord,
   trustedProxies,
   // Sign-out cutoffs live next to the key (the same persistent volume), so a restart does not revive ended sessions.
   sessionCutoffs: new SessionCutoffs({ path: join(dirname(keyPath), 'session-cutoffs.json') }),
@@ -139,6 +150,7 @@ const a = createAttestor({
   }),
   requests,
   botPublicKey,
+  discordBotPublicKey,
   price: priceOn ? createPriceQuote({ networks, log: logLine }) : null,
   publicOrigin: env.PUBLIC_ORIGIN || null,
   log: logLine,
@@ -146,6 +158,6 @@ const a = createAttestor({
 const srv = a.server();
 srv.on('error', (e) => fail(String(e.message || e)));
 srv.listen(port, host, () => console.log(`attestor (${mode}, networks ${networks.join(',')}) on http://${host}:${srv.address().port}  pubkey=${a.pubkey}` +
-  `  requests=${botPublicKey ? `on (bot key ${env.BOT_REQUEST_PUBKEY})` : 'off'}  price=${priceOn ? 'on' : 'off'}`));
+  `  requests=${botPublicKey ? `on (bot key ${env.BOT_REQUEST_PUBKEY})` : 'off'}  discord=${discord ? 'on' : 'off'}  price=${priceOn ? 'on' : 'off'}`));
 // As PID 1 in a container node has no default SIGTERM handler; close and exit so `docker stop` does not wait 10 s.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => srv.close(() => process.exit(0)).closeAllConnections());

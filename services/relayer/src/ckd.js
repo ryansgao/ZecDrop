@@ -2,7 +2,7 @@
 // Byte layouts are FORMAT-v1 sections 3.1 and 4; packages/seal (src/near.ts) and contracts/gate (src/lib.rs) define the
 // same bytes and test/seal-interop.test.mjs checks them against packages/seal.
 //
-//   identity  = "zcard:v1:<n>:x:" + 64 lowercase hex                        (77 ASCII chars; n = the gate's network)
+//   identity  = "zcard:v1:<n>:<x|d>:" + 64 lowercase hex                    (77 ASCII chars; n = the gate's network)
 //   attest    = Ed25519 over utf8("zcard-attest-v1:<mode>") || 0x00 || utf8(identity) || pk1[48] || pk2[96] || u64_be(expiry)
 //   app key   = pk1 = a·G1 (48 B compressed) || pk2 = a·G2 (96 B compressed)
 //   Q         = hash_to_curve_G1(DST "NEAR BLS12381G1_XMD:SHA-256_SSWU_RO_", MPK[96] || app_id[32]),
@@ -34,13 +34,13 @@ export function isAccountId(s) {
 
 /** The exact format the gate's check_identity accepts for its network ('t' or 'm'; 'r' for a mock gate). */
 export function isGateIdentity(s, network) {
-  return typeof s === 'string' && s.length === 77 && new RegExp(`^zcard:v1:${network}:x:[0-9a-f]{64}$`).test(s);
+  return typeof s === 'string' && s.length === 77 && new RegExp(`^zcard:v1:${network}:[xd]:[0-9a-f]{64}$`).test(s);
 }
 
 /** FORMAT-v1 section 4, NEAR version: the bytes the attestor signs and the gate verifies (contracts/gate attestation_message). */
 export function attestationMessage(identity, appPk144, expiry, mode) {
   if (!ATTEST_MODES.includes(mode)) throw new Error('attestation mode must be mock or real');
-  if (!/^zcard:v1:[mtr]:x:[0-9a-f]{64}$/.test(identity)) throw new Error('malformed identity');
+  if (!/^zcard:v1:[mtr]:[xd]:[0-9a-f]{64}$/.test(identity)) throw new Error('malformed identity');
   if (!(appPk144 instanceof Uint8Array) || appPk144.length !== APP_PK_LEN) throw new Error('app_public_key must be 144 bytes');
   if (!Number.isSafeInteger(expiry) || expiry < 0) throw new Error('expiry must be unix seconds');
   const e = new Uint8Array(8);

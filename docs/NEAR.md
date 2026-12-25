@@ -17,7 +17,8 @@ show the X sign-in. Nothing here holds money.
 | CKD domain | **2** (provisional: domains 2 and 6 both exist; upstream examples use 2; asked in near/mpc#5630 on 2026-12-13; the 2026-12-17 answer did not say which domain to pin) |
 | MPK, domain 2 | `bls12381g2:xeYho48G2Sr9oJz4gw9sLGZGspeeKpHZvMDAwWvoNTRnVMFJH96GxX98TT2MRhTtsot1wcGR1Ti2Xh8PCsbYJ2enbLNdJXDvTYSK8aTE3nJ5NZXU7Kt1F6mFtReWs5pR4kj` (live `public_key({"domain_id":2})`), hex `a18ae5dd…3efb84`, the constant in FORMAT-v1 section 3.1 and `NEAR_CKD.testnet.domains[2]` |
 | Gate contract | `zcard-gate-fd10ef.testnet` |
-| Gate code (current) | `contracts/gate` with `set_attestor_public_key`, built with `cargo near build non-reproducible-wasm`: 128,127 bytes, sha256 `a05b63e943c7447b61acc6ad735fe7a8f1a60a6d2c29c33517af5b4d51d38250` (base58 `Bny4LzXk7jdCRjsitKnBxgNXLfTZrDi6MWz1HTSGiQoq`, the on-chain code hash). Redeployed over the first code without an init call; the state layout did not change |
+| Gate code (current, 2026-12-25) | `contracts/gate` accepting Discord identities (`:d:`, FORMAT-v1 rev 10) beside X's, built with `cargo near build non-reproducible-wasm`: 128,449 bytes, sha256 `d55781edc5dc580c61ea89301e9315f07ab0eecd03cffcb3bdc376940bea7ef0` (base58 `FMoESYLQ78GrEbweyuNQoAebN26FzbzFx5hjoB4uoAkX`, the on-chain code hash). Redeployed in place without an init call; the state layout did not change |
+| Gate code (2026-12-04 to 12-25) | `contracts/gate` with `set_attestor_public_key`, built with `cargo near build non-reproducible-wasm`: 128,127 bytes, sha256 `a05b63e943c7447b61acc6ad735fe7a8f1a60a6d2c29c33517af5b4d51d38250` (base58 `Bny4LzXk7jdCRjsitKnBxgNXLfTZrDi6MWz1HTSGiQoq`, the on-chain code hash). Redeployed over the first code without an init call; the state layout did not change |
 | Gate code (first deploy) | 124,606 bytes, sha256 `9eab5cddd81cfc193d416083b1f6bbf64700f910c0d37bab1debe31e1c6d7128` (base58 `BgNyHDycH4hoBB67gHqyUrNguiYEhCH2Bat5vxAACHyH`). No owner methods |
 | Gate init | `new({ attestor_public_key: "8e0e10e1fe8688f057ab33b4e9c1fa4bbe7966c045e57285e7eb978747d3df02", signer_account_id: "v1.signer-prod.testnet", domain_id: 2, network: "t" })` |
 | Test attestor | Ed25519 public key above. Test key only; its secret stays in a gitignored folder (`contracts/gate/testnet-keys/`) |
@@ -52,6 +53,7 @@ account itself can call it, so a locked gate can never change its key. A product
 | **End-to-end `claim` through the deployed site** (`RELAYER_URL=https://passnote.ships.sh/api/near npm run live-testnet`) | `Ha1ifWUXsN8ZfLMj9h2n6bVv4xPF1rWBGrTHecUfV6gb` | — | **success**: HTTP 200 in 9.4 s, `ckdCheckKey` passes, envelope opens |
 | `set_attestor_public_key` to the deployed attestor's key `5cc0874b…bf85` | `Psne7rhVjJB8d8D8D9iuy1NkgC2iFoc3vAeBaiwpSNs` | — | success: logs `changed from 8e0e…df02 to 5cc0…bf85`; from here the test key is refused |
 | Test-key claim after the rotation (relayer's copy of the key still old) | `9gR9m3DsuJ3PhYsyDdt4V5Ge9Zeswoz4TtxhJmLijnNh` | — | refused on chain: `bad_attestation` (one wasted transaction; the relayer now re-reads the key after such a refusal) |
+| Redeploy accepting `:d:` identities (no init call) | `53TzziEVmVacHzkN4iuwovaD5rwSGWL1ybbLWWjfWPxp` | — | success: code hash `FMoESYLQ…`, `config` unchanged |
 
 ## The end-to-end run, step by step
 
@@ -122,5 +124,5 @@ and costs that sender the gas.
 - **Strict signature check.** NEAR's `ed25519_verify` host function uses ed25519-dalek `verify`, not
   `verify_strict`. It accepts some non-canonical encodings that FORMAT-v1 section 4 says to refuse. Forging still
   needs the attestor key.
-- **Contract integration tests.** The gate has 27 unit tests on near-sdk's mocked chain. It has no sandbox or
+- **Contract integration tests.** The gate has 32 unit tests on near-sdk's mocked chain. It has no sandbox or
   near-workspaces tests: the live testnet run above stands in for them.

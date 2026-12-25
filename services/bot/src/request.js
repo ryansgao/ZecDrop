@@ -4,7 +4,8 @@
 //   fragment = fields "&sig=" base64url(Ed25519 signature, 64 bytes)
 //   fields   = "v=1&n=<t|r>&p=<post id>&from=<sender id>&to=<recipient id>[&h=<handle>]&a=<amount>&u=<zec|usd>&e=<expiry>"
 //   signed message = utf8("zecdrop-request-v1") || 0x00 || utf8(fields)
-// Keys in exactly that order, each once; ids canonical decimal (no leading zeros, at most 2^64-1); `a` canonical decimal
+// Keys in exactly that order, each once; ids canonical decimal (no leading zeros, at most 2^64-1), on Discord with a "d"
+// in front (rev 10: p is the /zec command's own id; one platform per request); `a` canonical decimal
 // with no trailing fraction zeros (zec: up to 8 decimals, usd: up to 2); `e` = unix seconds (the bot writes now + 24 h).
 // The fragment is SIGNED, NOT HIDDEN: it sits in a public reply, so anyone can read who pays whom and how much.
 //
@@ -18,8 +19,8 @@ import { dirname } from 'node:path';
 export const REQUEST_TAG = 'zecdrop-request-v1';
 export const REQUEST_TTL_SEC = 24 * 60 * 60;
 export const REQUEST_NETWORKS = Object.freeze(['t', 'r']); // mainnet waits on the near/mpc answer (CLAUDE.md)
-const ID_RE = /^[1-9][0-9]{0,19}$/;
-const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+const ID_RE = /^d?[1-9][0-9]{0,19}$/;
+const HANDLE_RE = { x: /^[A-Za-z0-9_]{1,15}$/, d: /^[a-z0-9._]{2,32}$/ };
 const ZEC_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]{0,7}[1-9])?$/;
 const USD_RE = /^(0|[1-9][0-9]{0,7})(\.[0-9]?[1-9])?$/;
 const EXP_RE = /^[1-9][0-9]{0,10}$/;
@@ -30,7 +31,8 @@ const KEYS = ['v', 'n', 'p', 'from', 'to', 'h', 'a', 'u', 'e', 'sig'];
 const PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 
-const isId = (s) => typeof s === 'string' && ID_RE.test(s) && BigInt(s) <= U64_MAX;
+const isId = (s) => typeof s === 'string' && ID_RE.test(s) && BigInt(s.replace(/^d/, '')) <= U64_MAX;
+const platformOf = (id) => (id.startsWith('d') ? 'd' : 'x');
 
 /** Canonical amount text for a unit, or null. */
 export function canonicalAmount(a, u) {
@@ -43,9 +45,10 @@ export function canonicalAmount(a, u) {
 /** The signed part, from values. Throws on anything not canonical. */
 export function requestFields({ n, p, from, to, h = null, a, u, e }) {
   if (!REQUEST_NETWORKS.includes(n)) throw new Error('bad network');
-  if (!isId(p) || !isId(from) || !isId(to)) throw new Error('ids must be numeric X ids');
+  if (!isId(p) || !isId(from) || !isId(to)) throw new Error('ids must be numeric X ids, or d and a Discord id');
+  if (platformOf(from) !== platformOf(p) || platformOf(to) !== platformOf(p)) throw new Error('one platform per request');
   if (from === to) throw new Error('sender and recipient are the same account');
-  if (h !== null && !HANDLE_RE.test(h)) throw new Error('bad handle');
+  if (h !== null && !HANDLE_RE[platformOf(p)].test(h)) throw new Error('bad handle');
   if (canonicalAmount(a, u) === null) throw new Error('bad amount');
   if (!Number.isSafeInteger(e) || !EXP_RE.test(String(e))) throw new Error('bad expiry');
   return `v=1&n=${n}&p=${p}&from=${from}&to=${to}${h !== null ? `&h=${h}` : ''}&a=${a}&u=${u}&e=${e}`;

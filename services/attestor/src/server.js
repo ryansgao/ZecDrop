@@ -33,8 +33,15 @@
 // One-tap requests (FORMAT-v1 6.1, src/requests.js), when a request store and the bot's public key are configured:
 //   GET  /requests/<post id>?e=<expiry unix s>              -> { post_id, status: "open"|"expired" }
 //                                                              | { post_id, status: "sent", card, path: "/d/<card>" }
+//                                                              (+ paid: true once the sender's page saw the money)
 //   POST /requests/<post id> { request: <signed fragment>, card: <short-link id> }   (same-origin only, a session of
 //                                                              the request's signed sender) -> { post_id, status: "sent", card, path, created }
+//   POST /requests/<post id>/paid { request, card }         -> { post_id, status: "sent", card, path, paid: true }  (the same
+//                                                              checks; the Discord bot posts its message after this)
+// Discord accounts (FORMAT-v1 rev 10, src/discord.js), when a Discord client is configured: GET /oauth/discord/start and
+// /oauth/discord/callback take the same parameters and answer the same way as /oauth/start and /oauth/callback. Everywhere
+// above, an x_id of a Discord account is `d<Discord user id>` (src/identity.js), so its sessions, limits, kept cards and
+// proofs never mix with an X account's. A browser holds one session at a time: a new sign-in replaces it.
 // ZEC price (src/price.js), when configured:
 //   GET  /price/zec-usd                                     -> { pair, usd_per_zec, at, max_age_s, used, sources[, testnet, label] }
 //                                                              | 503 { error: "price_unavailable", reason, sources }
@@ -52,11 +59,12 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { appPkLength, isAppPkFor } from './appkey.js';
 import { signAttestation } from './attestation.js';
 import { HttpError, clientKey, corsHeaders, hexField, isLoopbackAddress, parseTrustedProxies, readJson, sendJson } from './http.js';
-import { NETWORKS, computeIdentity, isXId } from './identity.js';
+import { NETWORKS, computeIdentity, isAccountId, platformOf } from './identity.js';
 import { PendingStore, buildAuthorizeUrl, exchangeCode, newPkce, revokeToken } from './oauth.js';
 import { DROP_DEFAULTS, DROP_PAGE_HEADERS, canonicalDrop, checkedDropSender, dropBusyPage, dropId, dropMissingPage, dropPage } from './drops.js';
-import { KEEP_DEFAULTS, canonicalKeep } from './keeps.js';
-import { REQUEST_DEFAULTS, REQUEST_TTL_SEC, verifyRequest } from './requests.js';
+import { DISCORD_API_BASE, DISCORD_AUTHORIZE_URL, DISCORD_HEADERS, DISCORD_SCOPE, discordMe } from './discord.js';
+import { KEEP_DEFAULTS, canonicalKeep, keepPlatform } from './keeps.js';
+import { REQUEST_DEFAULTS, REQUEST_TTL_SEC, parseRequest, verifyRequest } from './requests.js';
 import { RateLimiter } from './ratelimit.js';
 import { signSenderProof } from './sender.js';
 import { SENDER_SESSION_TTL_SEC, SESSION_TTL_SEC, SessionCutoffs, cleanHandle, mintSession, readSession, sessionKeyFrom } from './session.js';
@@ -106,6 +114,8 @@ export const DEFAULTS = Object.freeze({
  * @param {'mock'|'real'} o.mode
  * @param {Uint8Array} o.signingKey  Ed25519 seed (32 bytes)
  * @param {object} [o.oauth]          { clientId, clientSecret?, redirectUri, returnOrigins: string[] } enables /oauth/*
+ * @param {object} [o.discord]        { clientId, clientSecret, redirectUri } enables /oauth/discord/* (needs oauth's returnOrigins)
+ * @param {Uint8Array} [o.discordBotPublicKey]  the Discord bot's request key (its own, not the X bot's)
  * @param {Function} [o.fetch]        injected for tests (X API)
  * @param {string[]} [o.trustedProxies] IPs of the reverse proxy; X-Forwarded-For is read only from these peers
  * @param {string[]} [o.networks]     network letters this deployment signs for (ATTESTOR_NETWORKS); others are 400
@@ -116,6 +126,8 @@ export function createAttestor({
   lookup = null,
   signingKey,
   oauth = null,
+  discord = null,
+  discordApiBase = DISCORD_API_BASE,
   fetch = globalThis.fetch,
   xApiBase,
   authorizeUrl,
@@ -136,6 +148,7 @@ export function createAttestor({
   keepLimits = {},
   requests = null,
   botPublicKey = null,
+  discordBotPublicKey = null,
   requestLimits = {},
   price = null,
   publicOrigin = null,
@@ -151,9 +164,31 @@ export function createAttestor({
   // Cookie path = the callback's path, so the cookie goes nowhere else; Secure unless the callback is on loopback
   // (plain-http local dev; Safari drops Secure cookies on http://localhost).
   const cbUrl = oauth?.redirectUri ? new URL(oauth.redirectUri) : null;
-  const loopbackCb = cbUrl ? isLoopbackAddress(cbUrl.hostname.replace(/^\[|\]$/g, '')) : false;
-  const stateName = loopbackCb ? STATE_COOKIE_LOOPBACK : STATE_COOKIE;
-  const cookieAttrs = cbUrl ? (loopbackCb ? `Path=${cbUrl.pathname}; HttpOnly; SameSite=Lax` : 'Path=/; HttpOnly; SameSite=Lax; Secure') : '';
+  const isLoopbackUrl = (u) => isLoopbackAddress(u.hostname.replace(/^\[|\]$/g, ''));
+  const loopbackCb = cbUrl ? isLoopbackUrl(cbUrl) : false;
+  const stateCookieOf = (redirectUri) => {
+    const u = new URL(redirectUri);
+    return isLoopbackUrl(u)
+      ? { stateName: STATE_COOKIE_LOOPBACK, cookieAttrs: `Path=${u.pathname}; HttpOnly; SameSite=Lax` }
+      : { stateName: STATE_COOKIE, cookieAttrs: 'Path=/; HttpOnly; SameSite=Lax; Secure' };
+  };
+  if (discord && !oauth?.returnOrigins?.length) throw new Error('Discord sign-in needs the return origins of the X sign-in');
+  // The two sign-ins. `prefix` starts the page-facing error codes (x_denied, discord_denied).
+  const providers = {
+    x: oauth && {
+      id: 'x', prefix: 'x', client: oauth, ...stateCookieOf(oauth.redirectUri), authorize: { authorizeUrl },
+      exchange: { base: xApiBase }, me: realMe({ fetch, base: xApiBase }),
+      revoke: (token) => revokeToken({ token, ...oauth, fetch, base: xApiBase }),
+    },
+    // No revoke: Discord ends every token of the same authorization with it, and this one is dropped here unused after
+    // one call (never stored, never sent to the browser; it can read an id and a username).
+    d: discord && {
+      id: 'd', prefix: 'discord', client: discord, ...stateCookieOf(discord.redirectUri),
+      authorize: { authorizeUrl: DISCORD_AUTHORIZE_URL, scope: DISCORD_SCOPE },
+      exchange: { tokenUrl: `${discordApiBase}/oauth2/token`, headers: DISCORD_HEADERS }, me: discordMe({ fetch, base: discordApiBase }),
+      revoke: () => {},
+    },
+  };
   // Session cookie: __Host- (host-only, Secure, Path=/: a sibling subdomain cannot set or overwrite it) except on a
   // loopback callback or in mock mode without OAuth, where pages are plain http and Secure cookies are dropped.
   const sessionSecure = cbUrl ? !loopbackCb : mode === 'real';
@@ -223,7 +258,7 @@ export function createAttestor({
     if (mode !== 'mock') throw new HttpError(403, 'attest_disabled_in_real_mode');
     if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
     const b = await readJson(req);
-    if (!isXId(b.x_id)) throw new HttpError(400, 'bad_x_id');
+    if (!isAccountId(b.x_id)) throw new HttpError(400, 'bad_x_id');
     const salt = hexField(b.salt, 16, 'salt');
     const network = parseNetwork(b.network);
     let provenId;
@@ -299,7 +334,7 @@ export function createAttestor({
         if (e instanceof XAuthError) throw new HttpError(e.status, e.code);
         throw e;
       }
-      const handle = cleanHandle(b.handle);
+      const handle = cleanHandle(b.handle, xId);
       if (b.handle !== undefined && b.handle !== '' && !handle) throw new HttpError(400, 'bad_handle');
       // full: the kept-cards page's mock sign-in (a full session, as its real sign-in, signin=full, gives).
       if (b.full === true) {
@@ -382,6 +417,8 @@ export function createAttestor({
     const fields = Object.keys(b);
     if (fields.length !== 1 || fields[0] !== 'link') throw new HttpError(400, 'bad_keep');
     const fragment = canonicalKeep(b.link);
+    // A card says which platform's account opens it; one kept under the other platform could never be opened from there.
+    if (keepPlatform(fragment) !== platformOf(s.xId)) throw new HttpError(400, 'bad_keep');
     if (!keepIpLimiter.hit(ip)) throw new HttpError(429, 'keep_rate_limited');
     // The account's and the site's days count stored cards only, as for short links (POST /drops): a repeat of a card
     // this account keeps, a 409 or a 507 costs them nothing, and a repeat is answered when the day is used up (the claim
@@ -405,16 +442,20 @@ export function createAttestor({
     return { id: put.id, x_id: s.xId, count: keeps.count(s.xId) };
   }
 
+  /** Each platform's bot signs with its own key, so a leak of one cannot make requests in the other's name. */
+  const botKeyOf = (accountId) => (platformOf(accountId) === 'd' ? discordBotPublicKey : botPublicKey);
+
   /**
    * GET /requests/<post id>?e=<expiry>: open | sent (+ card) | expired. Only a sent mark is stored; "open" and "expired"
    * come from the request's own expiry, which the caller reads from the signed link (the server keeps no copy of it).
    */
   function requestStatus(postId, url, req) {
-    if (!requests || !botPublicKey) throw new HttpError(503, 'requests_not_configured');
+    if (!requests) throw new HttpError(503, 'requests_not_configured');
     if (!requestReadLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
-    if (!isXId(postId)) throw new HttpError(400, 'bad_post_id');
+    if (!isAccountId(postId)) throw new HttpError(400, 'bad_post_id');
+    if (!botKeyOf(postId)) throw new HttpError(503, 'requests_not_configured');
     const have = requests.get(postId);
-    if (have) return { post_id: postId, status: 'sent', card: have.card, path: `/d/${have.card}` };
+    if (have) return { post_id: postId, status: 'sent', card: have.card, path: `/d/${have.card}`, ...(have.paid ? { paid: true } : {}) };
     const e = url.searchParams.get('e');
     if (!/^[1-9][0-9]{0,10}$/.test(e ?? '')) throw new HttpError(400, 'bad_expiry');
     return { post_id: postId, status: now() >= Number(e) * 1000 ? 'expired' : 'open' };
@@ -424,23 +465,33 @@ export function createAttestor({
    * POST /requests/<post id> { request, card }: the sender's page says "sent, as this card". Once per request, only by
    * a session of the request's signed sender, only for a request the bot signed (pinned key) that has not expired, and
    * only with a short link this site stores. Nothing but post id -> card (and the expiry, to delete it) is kept.
+   * `paid` (POST /requests/<post id>/paid): the same page saw the money reach that card. It is the sender's word: the
+   * chain hides who paid what, so nothing here can check it. A false one only gets the bot to announce an empty card in
+   * the sender's own name, which the card's page then shows as empty.
    */
-  async function markRequest(postId, req) {
-    if (!requests || !botPublicKey) throw new HttpError(503, 'requests_not_configured');
+  async function markRequest(postId, req, { paid = false } = {}) {
+    if (!requests) throw new HttpError(503, 'requests_not_configured');
     requirePageOrigin(req);
     if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
-    if (!isXId(postId)) throw new HttpError(400, 'bad_post_id');
+    if (!isAccountId(postId)) throw new HttpError(400, 'bad_post_id');
+    if (!botKeyOf(postId)) throw new HttpError(503, 'requests_not_configured');
     const s = currentSession(req);
     if (!s) throw new HttpError(401, 'no_session');
     const b = await readJson(req);
     const keys = Object.keys(b).sort();
     if (keys.length !== 2 || keys[0] !== 'card' || keys[1] !== 'request') throw new HttpError(400, 'bad_request');
-    const r = verifyRequest(botPublicKey, b.request);
+    const from = parseRequest(b.request)?.req.from;
+    const r = from && botKeyOf(from) ? verifyRequest(botKeyOf(from), b.request) : null;
     if (!r) throw new HttpError(400, 'bad_request_signature');
     if (r.p !== postId) throw new HttpError(400, 'request_post_mismatch');
     if (!networks.includes(r.n)) throw new HttpError(400, 'bad_network');
     if (s.xId !== r.from) throw new HttpError(403, 'not_request_sender');
     if (typeof b.card !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(b.card)) throw new HttpError(400, 'bad_card');
+    if (paid) {
+      if (!requests.markPaid(postId, b.card)) throw new HttpError(409, 'request_card_mismatch');
+      log({ event: 'request_paid', post_id: postId, card: b.card });
+      return { post_id: postId, status: 'sent', card: b.card, path: `/d/${b.card}`, paid: true };
+    }
     const done = (card, created) => ({ post_id: postId, status: 'sent', card, path: `/d/${card}`, created });
     // Checked and written with no wait in between (no await below), so two tabs cannot both mark it.
     const have = requests.get(postId);
@@ -499,14 +550,14 @@ export function createAttestor({
   }
 
   /** Returns { location, cookie }: the cookie carries H(state) so only this browser can finish the sign-in. */
-  function oauthStart(url, req) {
-    if (!oauth) throw new HttpError(501, 'oauth_not_configured');
+  function oauthStart(url, req, provider) {
+    if (!provider) throw new HttpError(501, 'oauth_not_configured');
     const q = url.searchParams;
     // A bad or foreign return_to is the one failure answered here (JSON 400): there is no page of ours to send the
     // browser back to, and sending it to that address would make this an open redirect.
     const returnTo = returnTarget(q.get('return_to'));
     try {
-      return oauthStartFor(q, req, returnTo);
+      return oauthStartFor(q, req, returnTo, provider);
     } catch (e) {
       // Every other failure (rate limit, bad card parameters, too many pending sign-ins) is a full-page navigation away
       // from the card: send the browser back to it with a readable #error=<code> instead of a raw JSON page.
@@ -515,10 +566,11 @@ export function createAttestor({
     }
   }
 
-  function oauthStartFor(q, req, returnTo) {
+  function oauthStartFor(q, req, returnTo, provider) {
+    const { stateName, cookieAttrs, client } = provider;
     if (!ipLimiter.hit(ipOf(req))) throw new HttpError(429, 'rate_limited');
     const stateCookie = (state) => `${stateName}=${stateHash(state)}; Max-Age=${STATE_COOKIE_MAX_AGE}; ${cookieAttrs}`;
-    const authorize = (state, challenge) => buildAuthorizeUrl({ clientId: oauth.clientId, redirectUri: oauth.redirectUri, state, challenge, authorizeUrl });
+    const authorize = (state, challenge) => buildAuthorizeUrl({ clientId: client.clientId, redirectUri: client.redirectUri, state, challenge, ...provider.authorize });
     if (q.get('signin') === '1' || q.get('signin') === 'full') {
       // Sign-in only: sets the session, attests nothing. signin=1 (the send page, BACKLOG A2) gives a sender session;
       // signin=full (the kept-cards page, BACKLOG D4) a full one, as a claim's sign-in does, so the page can list and
@@ -526,7 +578,7 @@ export function createAttestor({
       // attestor's eyes and another in the page's.
       if (q.has('app_pk') || q.has('salts') || q.has('network')) throw new HttpError(400, 'signin_takes_no_card');
       const { verifier, challenge } = newPkce();
-      const state = pending.put({ verifier, returnTo, signinOnly: true, full: q.get('signin') === 'full' }, ipOf(req));
+      const state = pending.put({ provider: provider.id, verifier, returnTo, signinOnly: true, full: q.get('signin') === 'full' }, ipOf(req));
       return { location: authorize(state, challenge), cookie: stateCookie(state) };
     }
     const network = parseNetwork(q.get('network'));
@@ -535,12 +587,13 @@ export function createAttestor({
     const salts = saltsRaw.map((s) => hexField(s, 16, 'salt'));
     const appPk = parseAppPk(q.get('app_pk'), network);
     const { verifier, challenge } = newPkce();
-    const state = pending.put({ verifier, returnTo, appPk, network, salts }, ipOf(req));
+    const state = pending.put({ provider: provider.id, verifier, returnTo, appPk, network, salts }, ipOf(req));
     return { location: authorize(state, challenge), cookie: stateCookie(state) };
   }
 
-  async function oauthCallback(url, req, res) {
-    if (!oauth) throw new HttpError(501, 'oauth_not_configured');
+  async function oauthCallback(url, req, res, provider) {
+    if (!provider) throw new HttpError(501, 'oauth_not_configured');
+    const { stateName, cookieAttrs, client, prefix } = provider;
     const q = url.searchParams;
     const state = q.get('state');
     if (!state) throw new HttpError(400, 'bad_state');
@@ -568,20 +621,22 @@ export function createAttestor({
       const pushed = pending.evicted(state);
       return pushed ? `${pushed.returnTo}#${new URLSearchParams({ error: 'signin_crowded' })}` : expiredBack();
     }
+    // A code from one platform never finishes a sign-in started at the other.
+    if (p.provider !== provider.id) return expiredBack();
     const back = (params) => `${p.returnTo}#${new URLSearchParams(params)}`;
     // Only access_denied means the person said no; any other error from X (server_error, temporarily_unavailable,
     // invalid_request), or no code at all, is X failing, not the person refusing.
     const xError = q.get('error');
-    if (xError === 'access_denied') return back({ error: 'x_denied' });
-    if (xError || !q.get('code')) return back({ error: 'x_error' });
+    if (xError === 'access_denied') return back({ error: `${prefix}_denied` });
+    if (xError || !q.get('code')) return back({ error: `${prefix}_error` });
     let token;
     try {
-      token = await exchangeCode({ code: q.get('code'), verifier: p.verifier, ...oauth, fetch, base: xApiBase });
+      token = await exchangeCode({ code: q.get('code'), verifier: p.verifier, ...client, fetch, ...provider.exchange });
     } catch {
       return back({ error: 'token_exchange_failed' });
     }
     try {
-      const me = await realMe({ fetch, base: xApiBase })(token);
+      const me = await provider.me(token);
       const xId = me.id;
       // X proved the id: remember this browser (B2) even if attesting below fails (e.g. rate limited). The send page's
       // sign-in (signin=1) gets a sender session only: 1 hour, no attestations.
@@ -599,7 +654,7 @@ export function createAttestor({
     } catch (e) {
       return back({ error: e instanceof HttpError ? e.code : e instanceof XAuthError ? e.code : 'internal' });
     } finally {
-      await revokeToken({ token, ...oauth, fetch, base: xApiBase });
+      await provider.revoke(token);
     }
   }
 
@@ -618,7 +673,7 @@ export function createAttestor({
       }
       // bot_request_pubkey: the bot key this attestor pins for /requests (a cross-check for the /r page, which pins its
       // own copy; the dev server passes it to the pages).
-      if (req.method === 'GET' && url.pathname === '/pubkey') return sendJson(res, 200, { pubkey, mode, ...(botPublicKey ? { bot_request_pubkey: bytesToHex(botPublicKey) } : {}) }, cors);
+      if (req.method === 'GET' && url.pathname === '/pubkey') return sendJson(res, 200, { pubkey, mode, ...(botPublicKey ? { bot_request_pubkey: bytesToHex(botPublicKey) } : {}), ...(discordBotPublicKey ? { discord_request_pubkey: bytesToHex(discordBotPublicKey) } : {}) }, cors);
       if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true, mode }, cors);
       if (req.method === 'GET' && url.pathname === '/lookup') {
         if (!lookup) throw new HttpError(503, 'lookup_not_configured');
@@ -638,9 +693,10 @@ export function createAttestor({
       }
       if (drops && req.method === 'POST' && url.pathname === '/drops') return sendJson(res, 200, await putDrop(req));
       if (url.pathname.startsWith('/requests/')) {
-        const postId = url.pathname.slice('/requests/'.length);
+        const [postId, action, ...more] = url.pathname.slice('/requests/'.length).split('/');
+        if (more.length || (action !== undefined && (action !== 'paid' || req.method !== 'POST'))) throw new HttpError(404, 'not_found');
         if (req.method === 'GET') return sendJson(res, 200, requestStatus(postId, url, req), cors);
-        if (req.method === 'POST') return sendJson(res, 200, await markRequest(postId, req)); // same-origin only
+        if (req.method === 'POST') return sendJson(res, 200, await markRequest(postId, req, { paid: action === 'paid' })); // same-origin only
       }
       if (req.method === 'GET' && url.pathname === '/price/zec-usd') {
         if (!price) throw new HttpError(503, 'price_not_configured');
@@ -649,13 +705,15 @@ export function createAttestor({
         return sendJson(res, q.status, q.body, cors);
       }
       if (drops && (req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/d/')) return dropRoute(url.pathname.slice(3), req, res);
-      if (req.method === 'GET' && url.pathname === '/oauth/start') {
-        const { location, cookie } = oauthStart(url, req);
+      const oauthPath = /^\/oauth\/(discord\/)?(start|callback)$/.exec(url.pathname);
+      const provider = oauthPath && providers[oauthPath[1] ? 'd' : 'x'];
+      if (req.method === 'GET' && oauthPath?.[2] === 'start') {
+        const { location, cookie } = oauthStart(url, req, provider);
         res.writeHead(302, { location, ...(cookie ? { 'set-cookie': cookie } : {}), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         return res.end();
       }
-      if (req.method === 'GET' && url.pathname === '/oauth/callback') {
-        const location = await oauthCallback(url, req, res);
+      if (req.method === 'GET' && oauthPath?.[2] === 'callback') {
+        const location = await oauthCallback(url, req, res, provider);
         res.writeHead(302, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         return res.end();
       }

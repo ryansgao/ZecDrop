@@ -34,3 +34,26 @@ export function canonicalXId(xId: string | bigint | number): string {
   if (BigInt(s) > U64_MAX) throw new SealError('bad-input', 'X id exceeds 2^64-1');
   return s;
 }
+
+/** Identity tag of FORMAT-v1 section 3: which platform a numeric id belongs to. x = X, d = Discord (rev 10). */
+export type Platform = 'x' | 'd';
+
+/**
+ * Canonical account id: a numeric X id as it is ("1234"), or a Discord user id with a `d` in front ("d1234"). Both
+ * platforms number accounts with unsigned 64-bit integers, so the letter is what keeps X account N and Discord account N
+ * two different accounts everywhere an id travels (sessions, limits, kept cards, proofs, requests).
+ */
+export function canonicalAccountId(id: string | bigint | number): string {
+  if (typeof id !== 'string' || !id.startsWith('d')) return canonicalXId(id);
+  try {
+    return `d${canonicalXId(id.slice(1))}`;
+  } catch {
+    throw new SealError('bad-input', `Discord id must be "d" and a positive 64-bit decimal without leading zeros, got ${JSON.stringify(id)}`);
+  }
+}
+
+/** The platform and bare numeric id of an account id. */
+export function splitAccountId(id: string | bigint | number): { platform: Platform; num: string } {
+  const c = canonicalAccountId(id);
+  return c.startsWith('d') ? { platform: 'd', num: c.slice(1) } : { platform: 'x', num: c };
+}

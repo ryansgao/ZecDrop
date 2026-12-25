@@ -28,7 +28,7 @@ exact format, hex that is not lowercase or has the wrong length, a bad signature
 ## Build and test (Docker only)
 
 ```bash
-scripts/dock.sh cargo test                              # 28 unit tests on near-sdk's mocked chain
+scripts/dock.sh cargo test                              # 32 unit tests on near-sdk's mocked chain
 scripts/dock.sh cargo near build non-reproducible-wasm  # target/near/zcard_gate.wasm
 ```
 

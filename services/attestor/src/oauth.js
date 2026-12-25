@@ -18,12 +18,12 @@ export function newPkce() {
   return { verifier, challenge: b64url(sha256(utf8ToBytes(verifier))) };
 }
 
-export function buildAuthorizeUrl({ clientId, redirectUri, state, challenge, authorizeUrl = AUTHORIZE_URL }) {
+export function buildAuthorizeUrl({ clientId, redirectUri, state, challenge, authorizeUrl = AUTHORIZE_URL, scope = SCOPES }) {
   const u = new URL(authorizeUrl);
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('client_id', clientId);
   u.searchParams.set('redirect_uri', redirectUri);
-  u.searchParams.set('scope', SCOPES);
+  u.searchParams.set('scope', scope);
   u.searchParams.set('state', state);
   u.searchParams.set('code_challenge', challenge);
   u.searchParams.set('code_challenge_method', 'S256');
@@ -107,7 +107,7 @@ function clientAuth({ clientId, clientSecret }) {
   return clientSecret ? { authorization: 'Basic ' + Buffer.from(`${clientId}:${clientSecret}`).toString('base64') } : {};
 }
 
-export async function exchangeCode({ code, verifier, clientId, clientSecret, redirectUri, fetch = globalThis.fetch, base = X_API_BASE }) {
+export async function exchangeCode({ code, verifier, clientId, clientSecret, redirectUri, fetch = globalThis.fetch, base = X_API_BASE, tokenUrl = `${base}/2/oauth2/token`, headers = {} }) {
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
     code,
@@ -115,9 +115,9 @@ export async function exchangeCode({ code, verifier, clientId, clientSecret, red
     code_verifier: verifier,
     client_id: clientId,
   });
-  const res = await fetch(`${base}/2/oauth2/token`, {
+  const res = await fetch(tokenUrl, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', ...clientAuth({ clientId, clientSecret }) },
+    headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded', ...clientAuth({ clientId, clientSecret }) },
     body,
     signal: AbortSignal.timeout(5000),
   });

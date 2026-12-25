@@ -2,8 +2,8 @@
  * Sender proof (FORMAT-v1 section 2, key `p`, rev 4): the attestor's Ed25519 signature that whoever made this link was
  * signed in with X as the account in `p`, under the handle in `from`, and that the link's every other key is as made.
  *
- *   p      = <sender X id> "." <sign-in time, unix seconds> "." base64url(signature[64])
- *   digest = SHA-256(utf8(sealedLinkFields(link)))       # v, n, h, r, s, a, from in the fixed order, without p
+ *   p      = <sender account id> "." <sign-in time, unix seconds> "." base64url(signature[64])
+ *   digest = SHA-256(utf8(sealedLinkFields(link)))       # v, n, i, h, r, s, a, from in the fixed order, without p
  *   msg    = utf8("zecdrop-sender-v1:<mode>") || 0x00 || utf8(x_id) || 0x00 || utf8(handle) || 0x00
  *            || u64_be(iat) || digest[32]
  *
@@ -19,11 +19,15 @@ import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { SealError } from './errors.ts';
 import { asBytes, b64uDecode, b64uEncode } from './bytes.ts';
 import { SENDER_PROOF_RE, sealedLinkFields, type SealedLink, type SealedLinkInput } from './link.ts';
-import { canonicalXId } from './network.ts';
+import { canonicalAccountId, type Platform } from './network.ts';
 import type { AttestMode } from './near.ts';
 
 /** An X handle as the attestor keeps it (services/attestor session.js cleanHandle). */
 export const X_HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
+/** A Discord username, the same way (rev 10: a Discord card's sender signed in with Discord; `x_id` is then `d<id>`). */
+export const DISCORD_HANDLE_RE = /^[a-z0-9._]{2,32}$/;
+const handleOk = (platform: Platform, h: unknown): h is string => typeof h === 'string' && (platform === 'd' ? DISCORD_HANDLE_RE : X_HANDLE_RE).test(h);
+const platformOf = (id: string): Platform => (id.startsWith('d') ? 'd' : 'x');
 
 export interface SenderProof {
   xId: string;
@@ -39,8 +43,8 @@ export function senderProofDigest(link: Omit<SealedLinkInput, 'origin'> | Sealed
 
 export function senderProofMessage(x: { xId: string; handle: string; iat: number; digest: Uint8Array | string; mode: AttestMode }): Uint8Array {
   if (x.mode !== 'mock' && x.mode !== 'real') throw new SealError('bad-input', 'attestation mode must be mock or real');
-  const id = canonicalXId(x.xId);
-  if (typeof x.handle !== 'string' || !X_HANDLE_RE.test(x.handle)) throw new SealError('bad-input', 'handle must be an X handle');
+  const id = canonicalAccountId(x.xId);
+  if (!handleOk(platformOf(id), x.handle)) throw new SealError('bad-input', 'handle must be a handle of that platform');
   if (!Number.isSafeInteger(x.iat) || x.iat < 0) throw new SealError('bad-input', 'iat must be unix seconds');
   const digest = asBytes(x.digest, 32, 'digest');
   const t = new Uint8Array(8);
@@ -51,7 +55,7 @@ export function senderProofMessage(x: { xId: string; handle: string; iat: number
 
 /** The `p` value from the attestor's answer. */
 export function senderProofParam(xId: string, iat: number, signature: Uint8Array | string): string {
-  const p = `${canonicalXId(xId)}.${iat}.${b64uEncode(asBytes(signature, 64, 'signature'))}`;
+  const p = `${canonicalAccountId(xId)}.${iat}.${b64uEncode(asBytes(signature, 64, 'signature'))}`;
   if (!SENDER_PROOF_RE.test(p)) throw new SealError('bad-input', 'iat must be unix seconds');
   return p;
 }
@@ -64,8 +68,10 @@ export function senderProofParam(xId: string, iat: number, signature: Uint8Array
 export function verifySenderProof(link: SealedLink, attestorPublicKey: Uint8Array | string, mode: AttestMode): SenderProof | null {
   try {
     const m = typeof link.proof === 'string' ? SENDER_PROOF_RE.exec(link.proof) : null;
-    if (!m || typeof link.from !== 'string' || !X_HANDLE_RE.test(link.from)) return null;
-    const xId = canonicalXId(m[1]);
+    const platform = link.platform ?? 'x';
+    if (!m || !handleOk(platform, link.from)) return null;
+    const xId = canonicalAccountId(m[1]);
+    if (platformOf(xId) !== platform) return null; // an X sign-in never vouches for a Discord card, nor the other way
     const iat = Number(m[2]);
     if (!Number.isSafeInteger(iat)) return null;
     const sig = b64uDecode(m[3], 'p signature');

@@ -9,3 +9,8 @@
 export const BOT_REQUEST_KEYS = Object.freeze({
   t: Object.freeze(['fea48f3adacd856376bd3d0a582ef90f8e52b3ad27f1f5e8290af5dd8f8a6037']),
 });
+// The Discord bot's own request-signing key (services/bot src/discord; the attestor's DISCORD_REQUEST_PUBKEY), so neither
+// bot can sign in the other's name. The same rules as above.
+export const DISCORD_REQUEST_KEYS = Object.freeze({
+  t: Object.freeze(['299a145bc4a67ed34f3dd85e02fa0c15c5d79ea5bb042cb1616c2a9303c2c698']),
+});

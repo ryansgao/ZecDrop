@@ -14,7 +14,7 @@
   }
 }
 * { box-sizing: border-box; }
-[hidden] { display: none !important; }
+[hidden], .not-here { display: none !important; }
 body { margin: 0; font: 16px/1.45 var(--sans); color: var(--ink); background: var(--bg); -webkit-text-size-adjust: 100%; }
 main { max-width: 408px; margin: 0 auto; padding: 24px 16px 40px; display: flex; flex-direction: column; }
 @media (min-width: 768px) { main { padding-top: 56px; } }

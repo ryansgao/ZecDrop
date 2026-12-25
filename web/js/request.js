@@ -12,6 +12,9 @@
 //  - RECIPIENT, once sent: the link leads to the card (/d/<id>, then /c), one tap.
 //  - ANYONE ELSE: "A ZecDrop request", nothing more.
 //  - Not signed in: Sign in with X (a full 30-day session, as /k), back to this request.
+// A Discord request (rev 10: d<id> in p, from and to, signed by the Discord bot's own key) is the same page in Discord's
+// words, with two differences. Once this page sees the money in a block it tells the site (POST /requests/<p>/paid),
+// which is what makes the bot name the recipient in the chat. And no link leads to the send page, which is X only.
 // An unsigned, forged or expired link (or a site where one-tap is off) goes to the send page, where a recipient taken from
 // a link needs the "Yes, this is who I mean" tick. Every jump is a tap: this page never navigates by itself.
 //
@@ -22,15 +25,15 @@
 // when this browser saw the payment go out; otherwise "Check the card" opens the card with the sender's own copy (its
 // take-back envelope), scans it, and either says Sent or carries on paying into that same card.
 import { buildSealedLink, linkMeta, parseSealedLink, sealCard, senderProofDigest, senderProofParam } from '/lib/seal.browser.js';
-import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, markSignedIn, postJSON, readSession, setText, show } from './common.js';
-import { BOT_REQUEST_KEYS } from './bot-constants.js';
+import { $, copyText, flash, getJSON, keyNetwork, loadCardModule, loadConfig, markSignedIn, postJSON, readSession, setPlatform, setText, show } from './common.js';
+import { BOT_REQUEST_KEYS, DISCORD_REQUEST_KEYS } from './bot-constants.js';
 import { DEV_SERVER } from './dev-flag.js';
 import { createEngine, LIGHTWALLETD_PATH } from './engine.js';
 import { cardBirthday, keptCards, listKept, makeKeptCard, markKeptEmptied, openKept, openSealed } from './kept-open.js';
 import { drawQr } from './qr-draw.js';
 import {
-  botKeysFor, centsText, composeReplyIntent, dropId, engineErrorKind, errorLine, FEE_RESERVE_ZATS, fetchJSON, FUNDED_CONFIRMATIONS, fundingCheckErrorText,
-  fundingCheckStops, fundingState, inXViewer, keptPlan, normHandle, oauthErrorText, parseBotRequest, paymentRequest,
+  accountText, botKeysFor, centsText, composeReplyIntent, dropId, engineErrorKind, errorLine, FEE_RESERVE_ZATS, fetchJSON, FUNDED_CONFIRMATIONS, fundingCheckErrorText,
+  fundingCheckStops, fundingState, inXViewer, isHandleOf, keptPlan, oauthErrorText, oauthStartPath, parseBotRequest, paymentRequest, platformOf,
   priceMoved, priceText, priceUnits, progressLine, replyText, REQUEST_WAIT_MS, requestFallbackLink, requestName, requestPathId,
   sendSignInReturn, settlingText, siteFailCode, stepUpMatches, stepUpNeeded, toHex,
   unitOf, usdCents, usdToZats, verifyBotRequest, zatsToCents, zatsToZec, zecToZats,
@@ -100,8 +103,11 @@ addEventListener('hashchange', () => location.reload()); // a new link pasted ov
 const pathId = requestPathId(location.pathname);
 const parsed = parseBotRequest(frag);
 const network = config.network || 't';
+const platform = platformOf(parsed?.req.p ?? pathId);
+const discord = platform === 'd';
+setPlatform(platform);
 const req = parsed && parsed.req.n === network && pathId !== null && (pathId === '' || pathId === parsed.req.p)
-  ? await verifyBotRequest(frag, botKeysFor(network, { pinned: BOT_REQUEST_KEYS, devBotKeys: config.devBotKeys, devServer: DEV_SERVER }))
+  ? await verifyBotRequest(frag, botKeysFor(network, { pinned: discord ? DISCORD_REQUEST_KEYS : BOT_REQUEST_KEYS, devBotKeys: config.devBotKeys, devServer: DEV_SERVER }))
   : null;
 const name = req ? requestName(req) : '';
 
@@ -123,6 +129,13 @@ function setError(text) {
 
 /** Not a confirmed request (unsigned, forged, another network, expired) or one-tap off here: the send page, by a tap. */
 function fallbackFace(why) {
+  if (discord) {
+    // The send page seals to X accounts only: the way on is the command itself.
+    return face('fallback', why === 'expired' ? 'This request ran out' : "This link can't be used",
+      why === 'expired' ? 'A request lasts 24 hours. Type /zec send in Discord again.'
+        : why === 'off' ? 'Sending from Discord is off on this site right now. Nothing was sent.'
+          : "It isn't a confirmed request from ZecDrop. Type /zec send in Discord again and use the button you get.");
+  }
   face('fallback', why === 'expired' ? 'This request ran out' : 'Check this on the send page',
     why === 'expired' ? 'Requests from @zecdrop last 24 hours. The send page has the same details; check who it\'s for there.'
       : why === 'off' ? 'One-tap requests are off on this site right now. The send page has the same details; check who it\'s for there.'
@@ -134,7 +147,7 @@ function fallbackFace(why) {
 
 /** Back from X sign-in where the request's stash is not (the sign-in ended in another viewer or tab). */
 function lostFace() {
-  face('lost', 'Open the request again', "X's sign-in came back to a different page from the one that started it, so this page lost the request. Tap the link in @zecdrop's reply again.");
+  face('lost', 'Open the request again', `X's sign-in came back to a different page from the one that started it, so this page lost the request. Tap ${discord ? "Pay in ZecDrop's reply" : "the link in @zecdrop's reply"} again.`);
   if (signInError) setError(signInError);
 }
 
@@ -169,10 +182,11 @@ async function route() {
   const me = session?.x_id ?? null;
   if (st.status === 'sent') {
     const rec = readJson('sessionStorage', RECORD(req.p));
+    if (discord && st.paid && me === req.from) return sentFace({ path: st.path, card: st.card, paid: true });
     if (me === req.from && rec?.cardId === st.card) return resume(rec);
     if (me === req.from) {
       const here = mapGet(SENT_HERE, req.p);
-      return here?.card === st.card ? sentFace({ path: st.path, txid: here.txid }) : checkFace(st);
+      return here?.card === st.card ? sentFace({ path: st.path, card: st.card, txid: here.txid }) : checkFace(st);
     }
     if (me && me !== req.to) return otherFace();
     return cardHereFace(st.path);
@@ -257,7 +271,7 @@ async function checkCard(st) {
   // Paid (or paid and already claimed): Sent, from now on in this browser too.
   if (inCard >= want || (inCard === 0n && BigInt(sum.spentZats ?? 0) > 0n)) {
     mapSet(SENT_HERE, req.p, { card: st.card, txid: null });
-    return sentFace({ path: st.path });
+    return sentFace({ path: st.path, card: st.card, seen: true });
   }
   const rec = { p: req.p, want: String(want), cardId: st.card, path: st.path, address: opened.address, gift: opened.gift, stage: 'marked' };
   if (inCard > 0n) {
@@ -284,7 +298,7 @@ function cardHereFace(path) {
 function signInFace() {
   face('signin', 'A ZecDrop request', 'Is it yours? Sign in with X to confirm it here.');
   show('signin', true);
-  show('inapp', inXViewer(navigator.userAgent));
+  show('inapp', !discord && inXViewer(navigator.userAgent));
   if (signInError) setError(signInError);
 }
 
@@ -305,12 +319,14 @@ $('signin-btn').addEventListener('click', () => {
   }
   // Runs only inside the tap: the jump to X is the user's. Back to /r/<post id>#signed_in=1, the request from the stash.
   const q = new URLSearchParams({ return_to: `${location.origin}/r/${req.p}`, signin: 'full' });
-  location.assign(`/api/attestor/oauth/start?${q}`);
+  location.assign(`${oauthStartPath(platform)}?${q}`);
 });
 
 $('mock-go').addEventListener('click', async () => {
-  const id = $('mock-id').value.trim();
-  const handle = normHandle($('mock-handle').value);
+  const typed = $('mock-id').value.trim();
+  const id = discord ? `d${typed.replace(/^d/, '')}` : typed;
+  const h = $('mock-handle').value.trim().replace(/^@/, '');
+  const handle = isHandleOf(platform, h) ? h : null;
   try {
     await postJSON('/api/attestor/session/mock', { x_access_token: `mock:${id}`, ...(handle ? { handle } : {}), full: true });
     await route();
@@ -406,9 +422,9 @@ async function loadPrice() {
 function senderFace() {
   face('sender', isUsd ? `Send $${req.a} to ${name}` : `Send ${req.a} ${unit} to ${name}`, 'Only you can approve it.');
   show('confirm', true);
-  setText('session-name', session.handle ? `@${session.handle}` : `X account #${session.x_id}`);
+  setText('session-name', session.handle ? `@${session.handle}` : accountText(session.x_id));
   setText('to-name', name);
-  setText('to-l2', req.h ? `X account #${req.to}` : '');
+  setText('to-l2', req.h ? accountText(req.to) : '');
   show('to-l2', !!req.h);
   if (!price.units && !price.timer) price.loading = loadPrice();
   render();
@@ -636,7 +652,7 @@ $('send').addEventListener('click', () => send().catch((e) => {
       return setError(`Your balance's part went to the Zcash network, but its answer didn't come back (${errorLine(e)}). Don't pay that part again: pay the rest below.`);
     }
     mapSet(SENT_HERE, req.p, { card: rec.cardId, txid: rec.txid });
-    sentFace({ path: rec.path, txid: rec.txid });
+    sentFace({ path: rec.path, card: rec.cardId, txid: rec.txid });
     return setError(`The payment went to the Zcash network, but its answer didn't come back (${errorLine(e)}). Don't pay again: the card shows the money once it's in a block.`);
   }
   if (!e.said && rec?.stage === 'marked') {
@@ -659,7 +675,7 @@ async function send() {
   // Sent already: only this tab's own send that was marked and never paid carries on (into the same card).
   if (st.status === 'sent' && !(mine && rec0.stage === 'marked')) {
     busy = false;
-    return mine ? resume(rec0) : sentFace({ path: st.path });
+    return mine ? resume(rec0) : discord ? checkFace(st) : sentFace({ path: st.path });
   }
   if (st.status !== 'open' && st.status !== 'sent') {
     busy = false;
@@ -720,7 +736,7 @@ async function send() {
     if (plan.kind === 'covered') {
       busy = false;
       mapSet(SENT_HERE, req.p, { card: rec.cardId, txid: rec.txid });
-      return sentFace({ path: rec.path, txid: rec.txid });
+      return sentFace({ path: rec.path, card: rec.cardId, txid: rec.txid });
     }
   }
   busy = false;
@@ -746,8 +762,8 @@ async function makeCard(face) {
   if (!/^[0-9a-f]{64}$/.test(card?.secretHex || '')) throw new Error('the card module made no card');
   const kn = keyNetwork(req.n, config);
   const mpk = kn.kind === 'near' ? kn.mpk : (await getJSON('/api/keyservice/mpk')).mpk;
-  const handle = /^[A-Za-z0-9_]{1,15}$/.test(session?.handle || '') ? session.handle : null;
-  const fields = { network: req.n, height, amount, ...(handle ? { from: handle } : {}) };
+  const handle = isHandleOf(platform, session?.handle) ? session.handle : null;
+  const fields = { network: req.n, height, amount, ...(discord ? { platform } : {}), ...(handle ? { from: handle } : {}) };
   const opts = { meta: linkMeta(fields), ...(kn.kind === 'near' ? { hashToG1: kn.hashToG1 } : {}) };
   const secret = Uint8Array.from(card.secretHex.match(/../g), (h) => parseInt(h, 16));
   let r;
@@ -843,7 +859,7 @@ function payFace(rec) {
   const kept = BigInt(rec.keptZats || '0');
   const already = BigInt(rec.inCardZats || '0'); // found in the card by Check the card
   face('pay', kept > 0n || already > 0n ? `Pay the rest: ${zatsToZec(gap)} ${unit}` : `Pay ${zatsToZec(gap)} ${unit}`,
-    `Into ${name}'s card, from any Zcash wallet.${kept > 0n ? ` Your balance sent ${zatsToZec(kept)} ${unit}.` : already > 0n ? ` ${zatsToZec(already)} ${unit} is in it already.` : ''} The request is on its way: the link in your post leads to this card.`);
+    `Into ${name}'s card, from any Zcash wallet.${kept > 0n ? ` Your balance sent ${zatsToZec(kept)} ${unit}.` : already > 0n ? ` ${zatsToZec(already)} ${unit} is in it already.` : ''} ${discord ? `Keep this page open: once the money is seen, ZecDrop tells ${name} in your chat.` : 'The request is on its way: the link in your post leads to this card.'}`);
   show('pay', true);
   const addr = rec.address;
   const a = $('pay-addr-short');
@@ -893,13 +909,15 @@ function watchCard(rec) {
       show('fund-warn', !!st.warn);
       show('fund-check-error', false);
       showRequest(rec, ask);
+      // In a block: the chat may be told now; the card opens for claiming after a few more (its page says so).
+      if (discord && (st.state === 'seen' || st.state === 'funded')) await tellPaid(rec.cardId);
       if (st.state === 'funded') {
         rec.stage = 'done';
         saveRecord(rec);
         mapSet(SENT_HERE, req.p, { card: rec.cardId, txid: rec.txid ?? null });
         watch.terminate();
         watch = null;
-        return sentFace({ path: rec.path, txid: rec.txid });
+        return sentFace({ path: rec.path, card: rec.cardId, txid: rec.txid, seen: true });
       }
     } catch (e) {
       const line = errorLine(e);
@@ -930,18 +948,63 @@ $('copy-request').addEventListener('click', async (ev) => {
 
 function showSentActions(rec) {
   const link = `${location.origin}${rec.path}`;
-  $('tell').href = composeReplyIntent(replyText(req.h, link), req.p); // opened only by the sender's tap
-  setText('tell', req.h ? `Tell @${req.h} in this thread` : 'Tell them in this thread');
   $('copy-card').dataset.link = link;
   show('sent', true);
+  if (discord) return; // the bot tells them in the chat: nothing for the sender to post
+  $('tell').href = composeReplyIntent(replyText(req.h, link), req.p); // opened only by the sender's tap
+  setText('tell', req.h ? `Tell @${req.h} in this thread` : 'Tell them in this thread');
 }
 
 /** The sender's view once the request is sent: Tell them in this thread, Done. */
-function sentFace({ path, txid = null }) {
+function sentFace({ path, card, txid = null, seen = false, paid = false }) {
+  if (discord) return void discordSentFace({ path, card, txid, seen, paid });
   face('sent', `Sent. ${name} can open it now.`, `It's in a card only ${name} can open. The link in your post leads them to it.`);
   showSentActions({ path });
   setText('txid', txid || '');
   show('txid-line', !!txid);
+}
+
+/** Tells the site the money reached the card, so the bot names the recipient in the chat. True once the site has it. */
+let told = false;
+async function tellPaid(card) {
+  if (told) return true;
+  try {
+    const j = await postJSON(`/api/attestor/requests/${req.p}/paid`, { request: frag, card });
+    told = j.paid === true;
+  } catch {
+    // asked again by the next poll
+  }
+  return told;
+}
+
+/**
+ * Discord, the money on its way or there. A payment from the balance is first watched into a block (`txid`, unless
+ * `seen`); then the site is told; `paid` = the site knew already. Both steps repeat until they work, so the chat never
+ * hears of money that is not there and a site that was away is asked again.
+ */
+async function discordSentFace({ path, card, txid, seen, paid }) {
+  const links = () => {
+    showSentActions({ path });
+    setText('txid', txid || '');
+    show('txid-line', !!txid);
+  };
+  const pause = () => new Promise((r) => setTimeout(r, Math.min(POLL_MS, 10_000)));
+  if (!paid) {
+    face('sending', 'Sent. Waiting for a block', `Keep this page open. Once the payment is in a block, about a minute, ZecDrop tells ${name} in your chat.`);
+    links();
+    if (txid && !seen && config.lightwalletd !== false) {
+      watch ??= createEngine(config.engineDeadlines || {});
+      while (!(await watch.call('status', { endpoint, txid }).catch(() => null))?.height) await pause();
+      watch.terminate();
+      watch = null;
+    }
+    while (!(await tellPaid(card))) {
+      setText('sub', `The payment is in. Telling ZecDrop to post in your chat…`);
+      await pause();
+    }
+  }
+  face('sent', `Paid. ${name} hears about it in your chat.`, "No message there after a minute? Tap Post it in ZecDrop's reply to you.");
+  links();
 }
 
 $('copy-card').addEventListener('click', async (ev) => {
@@ -965,7 +1028,7 @@ function resume(rec) {
     setError("This request is recorded as sent, but the money hasn't moved yet. Tap Send to finish it into the same card.");
     return;
   }
-  return sentFace({ path: rec.path, txid: rec.txid });
+  return sentFace({ path: rec.path, card: rec.cardId, txid: rec.txid, seen: rec.stage === 'done' });
 }
 
 // ---- start ----

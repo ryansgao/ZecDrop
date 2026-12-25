@@ -15,7 +15,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concatBytes, randomBytes as nobleRandomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { SealError } from './errors.ts';
-import { canonicalXId, networkCode, type Network } from './network.ts';
+import { networkCode, splitAccountId, type Network } from './network.ts';
 import { asBytes, b64uDecode, b64uEncode, toHex } from './bytes.ts';
 
 export const ENVELOPE_VERSION = 0x01;
@@ -52,12 +52,15 @@ export type RandomBytes = (n: number) => Uint8Array;
 export const mockHashToG1: HashToG1 = (msg) =>
   bls12_381.G1.hashToCurve(msg, { DST: MOCK_H2C_DST }).toBytes(true);
 
-/** `zcard:v1:<n>:x:` + hex(SHA-256(utf8(<numeric X id>) || salt)) */
+/**
+ * `zcard:v1:<n>:<x|d>:` + hex(SHA-256(utf8(<numeric id>) || salt)). `xId` is an account id (network.ts): a bare number is
+ * an X account, `d<number>` a Discord one; the tag keeps the two apart at the key network.
+ */
 export function identityString(xId: string | bigint | number, salt: Uint8Array | string, network: Network): string {
-  const id = canonicalXId(xId);
+  const { platform, num } = splitAccountId(xId);
   const s = asBytes(salt, SALT_LEN, 'salt');
   const n = networkCode(network);
-  return `zcard:v1:${n}:x:${toHex(sha256(concatBytes(utf8ToBytes(id), s)))}`;
+  return `zcard:v1:${n}:${platform}:${toHex(sha256(concatBytes(utf8ToBytes(num), s)))}`;
 }
 
 function decodeG1(b: Uint8Array, what: string): G1P {
@@ -130,7 +133,7 @@ export interface Envelope {
   b64: string; // 247 base64url chars, no padding
 }
 
-/** Seal 32 opaque bytes (the card secret) to one X account on one network. */
+/** Seal 32 opaque bytes (the card secret) to one X or Discord account (network.ts account id) on one network. */
 export function sealCard(
   cardSecret32: Uint8Array,
   xId: string | bigint | number,
