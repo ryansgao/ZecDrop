@@ -2040,6 +2040,46 @@ test('money not confirmed yet, or not there yet: the page says to keep it open a
   expect(problems).toEqual([]);
 });
 
+test('an old card shows its amount before the scan ends; less than the link says waits for the end', async ({ page, baseURL }) => {
+  const problems = guard(page, baseURL);
+  await page.route('**/api/config', async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, lightwalletd: true } });
+  });
+  let early = 50_000_000;
+  // The engine stand-in: "found", then a block report, then nothing until the page's test says `end`.
+  await page.route('**/js/engine-worker.js', (route) => route.fulfill({
+    contentType: 'text/javascript',
+    body: `const sum = (z) => ({ balanceZats: z, spendableZats: z, sweepZats: z - 2000, feeZats: 2000, blocksToWait: 0, unsupportedOrchardZats: 0 });
+      const end = new BroadcastChannel('end');
+      self.onmessage = ({ data: m }) => {
+        const reply = (o) => self.postMessage({ id: m.id, ...o });
+        if (m.op !== 'scan') return reply({ result: {} });
+        reply({ progress: { stage: 'found', summary: sum(${early}) } });
+        reply({ progress: { stage: 'scanning', start: 1, height: 50, tip: 9000 } });
+        end.onmessage = () => reply({ result: sum(60000000) });
+      };`,
+  }));
+  const end = () => page.evaluate(() => new BroadcastChannel('end').postMessage(1));
+  const row = page.locator('#opened-amount');
+  await page.goto(`/c#${bearerFragment('t', 9)}`);
+  await expect(row).toHaveAttribute('data-state', 'ready');
+  await expect(row).toHaveAttribute('data-zats', '50000000');
+  await expect(row).not.toContainText('Checking blocks'); // the rest of the scan does not write over the amount
+  await expect(page.locator('#pass-start')).toBeEnabled();
+  await end();
+  await expect(row).toHaveAttribute('data-zats', '60000000'); // the whole scan has the last word
+
+  early = 1_000; // a small first payment on a card whose link says more
+  await page.goto('/');
+  await page.goto(`/c#${bearerFragment('t', 9)}`);
+  await expect(row).toContainText('Checking blocks');
+  await expect(row).toHaveAttribute('data-state', 'checking');
+  await end();
+  await expect(row).toHaveAttribute('data-zats', '60000000');
+  expect(problems).toEqual([]);
+});
+
 test('a sealed card, money not confirmed yet: pressing again re-checks from this page and never opens the card again (one relayer claim)', async ({ page, baseURL }) => {
   const card = await makeCard(page, { from: '' }); // no reclaim copy: the open is exactly one relayer claim
   const claim = await page.context().newPage();

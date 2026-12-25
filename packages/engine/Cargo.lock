@@ -2276,6 +2276,7 @@ dependencies = [
  "js-sys",
  "jubjub",
  "orchard",
+ "prost",
  "rand 0.10.4",
  "rand_core 0.10.1",
  "sapling-crypto",

@@ -507,7 +507,7 @@ async function openBearer(giftLink) {
 
 const CONFIRMATIONS_WANTED = 10; // the engine's default: notes need 10 confirmations before they can be spent again
 const here = {
-  engine: null, busy: false, done: false, newCard: null, moveStarted: false, scan: null, scanAt: 0, amountRow: null, passing: false,
+  engine: null, busy: false, done: false, newCard: null, moveStarted: false, scan: null, scanAt: 0, early: false, amountRow: null, passing: false,
   // A pass-on card restored from this browser with a move into it started on an earlier visit (restorePassOn) or in
   // another tab (the storage listener): that move left no entry in `sent`, so until this page sees where the money went
   // the new card may hold it.
@@ -546,10 +546,27 @@ function scanOnce(onProgress, finishedAfter = 0) {
 async function freshScan(onProgress) {
   here.engine ??= newEngine();
   here.progress = onProgress;
-  const sum = await here.engine.call('scan', { link: state.gift, endpoint: location.origin + LIGHTWALLETD_PATH }, (p) => here.progress?.(p));
+  here.early = false;
+  const sum = await here.engine.call('scan', { link: state.gift, endpoint: location.origin + LIGHTWALLETD_PATH }, (p) => {
+    if (p.stage === 'found') return showEarly(p.summary);
+    here.progress?.(p);
+  });
   here.scanAt = Date.now();
   showAmount(sum);
   return sum;
+}
+
+/**
+ * An old card's amount, before its scan ends (the engine's `found`): shown when it says the card can
+ * move and holds what the link says. Anything else (money still confirming, less than stated) waits for the whole scan,
+ * which may find more. A tap on Send or Pass it on waits for that scan too, with its progress shown (scanOnce).
+ */
+function showEarly(sum) {
+  const { row, stated } = here.amountRow ?? {};
+  const st = cardChainState({ stated, ...sum });
+  if (!row || here.busy || st.state !== 'ready' || st.warn) return;
+  here.early = true;
+  showAmount(sum);
 }
 
 /**
@@ -625,7 +642,7 @@ async function readAmount(finishedAfter = 0) {
   try {
     await scanOnce((p) => {
       const line = progressLine(p);
-      if (line && !here.busy) setText(row, line);
+      if (line && !here.busy && !here.early) setText(row, line);
     }, finishedAfter);
   } catch (e) {
     setText(row, engineMessage(e, { amountRow: true }));

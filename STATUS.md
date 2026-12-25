@@ -16,13 +16,36 @@ Mainnet is not part of this round.
 
 ## Now
 
-**Before real money: the engine does not know NU8 on the main network** (live there since 2026-12-17, height 3,685,000;
-`packages/engine/src/lib.rs` still says no height is set). Testnet is not affected.
+**ZecDrop on Discord, first slice (2026-12-25, test network).** `/zec send to:@bob amount:0.01` in any chat, for whoever
+added the app; the server does not have to. A private reply with a Pay button -> our page, sign in with Discord, pay ->
+once the money is seen, one public message naming Bob with an "Open it" button -> Bob signs in with Discord and claims.
+Format: `docs/FORMAT-v1.md` rev 10 (section 6.2). Bot: `services/bot/src/discord/`. Run and switch off:
+`deploy/README.md`, "The Discord bot". What was seen live and what was not: "Discord: checked live" below.
+
+Decisions made while building it:
+- An account id is a bare number for X and `d<number>` for Discord, in the seal, gate, attestor, sessions and links, so
+  every X card made before keeps opening. A link says `i=d`. A sign-in proof only counts from the card's own platform.
+- The Discord bot has its own request-signing key; a stolen X bot key cannot sign Discord requests, or the reverse.
+- One browser holds one sign-in at a time (X or Discord).
+- "Paid" is the sender's page telling the site, not a chain check by the bot. A sender who fakes it only gets an empty
+  card announced in their own name, and the card's page says it is empty.
+- The bot asks Discord for nothing: no chat reading, no DMs, no server permissions. It may only answer a command for 15
+  minutes, so it watches for 14 and the "Post it" button covers slower money and restarts.
+- In a server that hides messages from apps people bring themselves, the bot says so before anyone pays. If the setting
+  changes between paying and posting, the sender gets the card's link to pass on.
+- Apps and the sender are refused as recipients. `/s` links stay X only.
+- The access token Discord hands over at sign-in is used once and dropped, not revoked: revoking could take the person's
+  own install of the app with it.
+
+**The engine knows NU8 on the main network (2026-12-25).** From height 3,685,000, set in our code until the pinned
+crates carry it (`packages/engine/src/lib.rs`, `MAINNET_NU8`; a test fails when they do). The main network stays off.
+
+**An old card's amount shows in about 10 s, not a minute (2026-12-25, BACKLOG C4).** Sending it on still waits for the
+rest of the scan.
 
 **On hold since 2026-12-25: the @zecdrop X account and the extension's first run on real X.** The owner is widening the
 product to other platforms, Discord first (picked 2026-12-25), where a bot needs neither. Lifted when the Discord
-version has been judged; X comes after it. "The daily check passed" never meant a quick open: an old card's amount takes long to show
-(BACKLOG C4).
+version has been judged; X comes after it.
 
 **One-tap bot flow live on the site, bot still off (2026-12-13, BACKLOG E1).** `@zecdrop send @bob $10` -> the bot replies with a signed `/r/<post id>` link -> the sender taps Send on our page -> the browser pays @bob's sealed card from the sender's kept balance (change to a fresh kept card) or by QR. The API host serves `/price/zec-usd` and `/requests/<post id>` and pins the bot's testnet request key; the pages pin the same key. The bot service stays off until the owner's @zecdrop account and its developer app exist (`services/bot/README.md`, "Going live").
 

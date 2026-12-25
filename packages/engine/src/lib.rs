@@ -22,20 +22,25 @@
 //! The transport is abstracted by [`LightClient`]; the `wasm` feature implements it with
 //! gRPC-web over `fetch` (browser, Web Worker, Node 18+).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use incrementalmerkletree::{Marking, Position, Retention};
 use orchard::{
-    keys::{FullViewingKey, SpendAuthorizingKey},
+    keys::{FullViewingKey, PreparedIncomingViewingKey, Scope, SpendAuthorizingKey},
+    note_encryption::{IronwoodDomain, OrchardDomain},
     tree::MerkleHashOrchard,
 };
+use prost::Message;
 use rand_core::{CryptoRng, Rng};
 use serde::{Deserialize, Serialize};
 use shardtree::{ShardTree, store::memory::MemoryShardStore};
 use zcash_client_backend::{
     data_api::{BlockMetadata, IRONWOOD_SHARD_HEIGHT, chain::ChainState},
-    proto::{compact_formats::CompactBlock, service::TreeState},
-    scanning::{ScanBlockError, ScanError, ScanningKeys, SpendIdentifiers, scan_block},
+    proto::{
+        compact_formats::{CompactBlock, CompactOrchardAction},
+        service::TreeState,
+    },
+    scanning::{ScanBlockError, ScanError, ScanningKeyOps, ScanningKeys, SpendIdentifiers, scan_block},
 };
 use zcash_keys::{address::Address, keys::UnifiedSpendingKey};
 use zcash_primitives::transaction::{
@@ -69,6 +74,9 @@ const DEPTH: u8 = orchard::NOTE_COMMITMENT_TREE_DEPTH as u8;
 const STEP_BACK: [u32; 4] = [0, 500, 5_000, 50_000];
 /// Checkpoints kept in the in-memory tree: enough for any anchor depth a sweep uses.
 const MAX_CHECKPOINTS: usize = 200;
+/// Confirmations a received note needs before it is spent, unless the caller says otherwise: upstream's
+/// wallet default (`ConfirmationsPolicy::default().untrusted`).
+pub const DEFAULT_MIN_CONFIRMATIONS: u32 = 10;
 
 type Tree = ShardTree<MemoryShardStore<MerkleHashOrchard, BlockHeight>, DEPTH, IRONWOOD_SHARD_HEIGHT>;
 
@@ -130,8 +138,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 // ---------------------------------------------------------------------------------------------
 // Consensus parameters
 
+/// Mainnet's NU8 height (ZIP 280, "Mainnet: 3685000"; live since 2026-12-17). The pinned librustzcash
+/// revision predates it and answers `None`; its main has the same number (`zcash_protocol`
+/// `consensus.rs`). Remove this once the pin moves past that commit (a test says when).
+const MAINNET_NU8: BlockHeight = BlockHeight::from_u32(3_685_000);
+
 /// Consensus parameters for a network type. Mainnet and testnet use upstream's activation
-/// heights (testnet NU8: 4,726,000; mainnet NU8: none yet, ZIP 280). Regtest has no fixed
+/// heights (testnet NU8: 4,726,000), plus [`MAINNET_NU8`]. Regtest has no fixed
 /// heights, so every upgrade up to the newest the crates know is taken as active from height 1,
 /// until [`check_server`] learns the regtest node's upgrade from its consensus branch (a regtest
 /// node may stop at an earlier upgrade, as Zebra 7.2.0 stops at NU7).
@@ -188,6 +201,7 @@ impl Parameters for Params {
 
     fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
         match self {
+            Params::Main if nu == NetworkUpgrade::Nu8 => Some(MAINNET_NU8),
             Params::Main => MAIN_NETWORK.activation_height(nu),
             Params::Test => TEST_NETWORK.activation_height(nu),
             Params::Regtest(local) => local.activation_height(nu),
@@ -262,14 +276,18 @@ pub async fn check_server<C: LightClient>(client: &mut C, params: &mut Params, t
 // ---------------------------------------------------------------------------------------------
 // Progress
 
-/// Progress events, in order: `connecting`, `scanning` (repeated), `scanned`, `proving`,
-/// `proved`, `broadcasting`, `broadcast`.
+/// Progress events, in order: `connecting`, `scanning` (repeated, `found` at most once among them),
+/// `scanned`, `proving`, `proved`, `broadcasting`, `broadcast`.
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "stage", rename_all = "camelCase")]
 pub enum Progress {
     Connecting,
     #[serde(rename_all = "camelCase")]
     Scanning { height: u32, start: u32, tip: u32 },
+    /// What the card holds as far as the scan can tell early: a note was found, and no block up to the
+    /// tip spends it. The rest of the scan still looks for more notes and builds the tree a sweep needs;
+    /// its own summary is the final word. Not sent when there is nothing to say early.
+    Found { summary: Box<Summary> },
     #[serde(rename_all = "camelCase")]
     Scanned { tip: u32, notes: usize },
     #[serde(rename_all = "camelCase")]
@@ -387,6 +405,57 @@ pub fn card_from_link(link: &str) -> Result<(zcard::LiberatedPayment, Params, Un
     Ok((payment, params, usk))
 }
 
+/// One of the card's incoming viewing keys, prepared for trial decryption once. `scan_block` asks for
+/// the prepared key again for every transaction, and upstream's own [`ScanningKey`] computes its
+/// tables each time; that alone was a large part of an old card's scan (BACKLOG C4).
+///
+/// [`ScanningKey`]: zcash_client_backend::scanning::ScanningKey
+struct CardKey {
+    ivk: PreparedIncomingViewingKey,
+    fvk: FullViewingKey,
+    scope: Scope,
+}
+
+macro_rules! card_key_for {
+    ($domain:ty) => {
+        impl ScanningKeyOps<$domain, u32, orchard::note::Nullifier> for CardKey {
+            fn prepare(&self) -> PreparedIncomingViewingKey {
+                self.ivk.clone()
+            }
+            fn account_id(&self) -> &u32 {
+                &0
+            }
+            fn key_scope(&self) -> Option<Scope> {
+                Some(self.scope)
+            }
+            fn nf(&self, note: &orchard::Note, _: Position) -> Option<orchard::note::Nullifier> {
+                Some(note.nullifier(&self.fvk))
+            }
+        }
+    };
+}
+card_key_for!(OrchardDomain);
+card_key_for!(IronwoodDomain);
+
+/// The keys a card's blocks are tried with: `(until a note of the card is spent, from then on)`.
+///
+/// Sapling is never tried: a card's address has no Sapling receiver (`zcard` hands out the Orchard
+/// receiver only) and the engine reports no Sapling value. The internal (change) address is not
+/// shown anywhere: a wallet that holds the card's seed pays it only as change, in a transaction that
+/// spends the card's notes, so it is tried from the first such block on ([`Walk::is_spent_by`]).
+fn card_keys(usk: &UnifiedSpendingKey) -> (ScanningKeys<u32, Scope>, ScanningKeys<u32, Scope>) {
+    let fvk = FullViewingKey::from(usk.orchard().expect("a card has an Orchard key"));
+    let key = |scope| CardKey { ivk: PreparedIncomingViewingKey::new(&fvk.to_ivk(scope)), fvk: fvk.clone(), scope };
+    let keys = |scopes: &[Scope]| {
+        ScanningKeys::new(
+            HashMap::new(),
+            scopes.iter().map(|s| (*s, Box::new(key(*s)) as Box<_>)).collect(),
+            scopes.iter().map(|s| (*s, Box::new(key(*s)) as Box<_>)).collect(),
+        )
+    };
+    (keys(&[Scope::External]), keys(&[Scope::External, Scope::Internal]))
+}
+
 /// Scans a card from its birthday to the server's tip.
 pub async fn scan<C: LightClient>(
     client: &mut C,
@@ -457,132 +526,216 @@ async fn scan_to<C: LightClient>(
     // `scan_block` refuses that block (`PrevHashMismatch`); the scan then starts again further
     // back, from a tree state that links. Blocks before the birthday hold no notes of the card.
     let mut tries = STEP_BACK.iter();
-    let (ironwood, orchard, spent_zats, last_spent_height, spent_by, tip_time, tree) = loop {
+    loop {
         let back = tries.next().copied().unwrap_or(0);
         let start = birthday.saturating_sub(back).max(1);
         let ts = client.tree_state(start - 1).await?;
-        let chain: ChainState = ts
+        let mut walk = Walk::new(&mut scan, start, &ts)?;
+        // Blocks that arrived after the card's note was found, still to be scanned.
+        let mut ahead: VecDeque<CompactBlock> = VecDeque::new();
+        let mut ahead_bytes = 0usize;
+        let mut arrived = 0u32;
+        let streamed = client
+            .blocks(start, tip, &mut |block| {
+                if ahead.is_empty() && !walk.holds_note() {
+                    return walk.scan(block, progress);
+                }
+                arrived += 1;
+                if arrived.is_multiple_of(REPORT_EVERY) {
+                    walk.report(progress);
+                }
+                ahead_bytes += block.encoded_len();
+                ahead.push_back(block);
+                while ahead_bytes > MAX_AHEAD_BYTES {
+                    let Some(oldest) = ahead.pop_front() else { break };
+                    ahead_bytes -= oldest.encoded_len();
+                    walk.scan(oldest, progress)?;
+                }
+                Ok(())
+            })
+            .await;
+        if walk.unlinked && start > 1 && tries.len() > 0 {
+            continue;
+        }
+        streamed?;
+        if ahead.back().is_some_and(|b| b.height == u64::from(tip)) && walk.holds_note() && !ahead.iter().any(|b| walk.is_spent_by(b)) {
+            walk.scan.tip_time = ahead.back().map(|b| b.time);
+            progress(Progress::Found { summary: Box::new(walk.scan.summary(DEFAULT_MIN_CONFIRMATIONS)?) });
+        }
+        for block in ahead {
+            walk.scan(block, progress)?;
+        }
+        let reached = walk.prior.as_ref().map(|m| u32::from(m.block_height())).unwrap_or(0);
+        if reached != tip {
+            return Err(Error::Scan(format!("server stopped at block {reached}, tip is {tip}")));
+        }
+        break;
+    }
+    progress(Progress::Scanned { tip, notes: scan.ironwood.len() });
+    Ok(scan)
+}
+
+/// Blocks between two `scanning` reports.
+const REPORT_EVERY: u32 = 50;
+
+/// Compact blocks kept at once for the early answer ([`Progress::Found`]), by their size on the wire;
+/// past it the oldest are scanned while the rest arrive, so the answer comes later but memory stays
+/// bounded. Testnet writes about 1.3 MB a day (12 to 25 December 2026).
+const MAX_AHEAD_BYTES: usize = if cfg!(test) { 1_000 } else { 64 << 20 };
+
+/// One pass over the card's blocks, in order, into `scan`.
+struct Walk<'a> {
+    scan: &'a mut CardScan,
+    start: u32,
+    /// The keys blocks are tried with now, and the ones to use once a note of the card is spent.
+    keys: ScanningKeys<u32, Scope>,
+    keys_with_change: Option<ScanningKeys<u32, Scope>>,
+    spend_ids: SpendIdentifiers<u32>,
+    /// Unspent notes in the old Orchard pool: nullifier -> value.
+    orchard: BTreeMap<[u8; 32], u64>,
+    prior: Option<BlockMetadata>,
+    last_report: u32,
+    /// The first block does not follow the tree state the pass started from.
+    unlinked: bool,
+}
+
+impl<'a> Walk<'a> {
+    /// Starts at block `start`, from the server's tree state at the end of the block before it.
+    fn new(scan: &'a mut CardScan, start: u32, before: &TreeState) -> Result<Self> {
+        let chain: ChainState = before
             .to_chain_state()
             .map_err(|e| Error::Server(format!("tree state at {}: {e}", start - 1)))?;
         let ironwood_frontier = chain.final_ironwood_tree().clone();
-        let mut tree = Tree::new(MemoryShardStore::empty(), MAX_CHECKPOINTS);
-        let mut prior = Some(BlockMetadata::from_parts(
+        let prior = BlockMetadata::from_parts(
             chain.block_height(),
             chain.block_hash(),
             Some(chain.final_sapling_tree().tree_size() as u32),
             Some(chain.final_orchard_tree().tree_size() as u32),
             Some(ironwood_frontier.tree_size() as u32),
-        ));
-        tree.insert_frontier(
-            ironwood_frontier,
-            Retention::Checkpoint { id: chain.block_height(), marking: Marking::Reference },
-        )
-        .map_err(|e| Error::Scan(format!("tree frontier: {e:?}")))?;
-
-        let ufvk = scan.usk.to_unified_full_viewing_key();
-        let keys = ScanningKeys::from_account_ufvks([(0u32, ufvk)]);
-        let mut spend_ids = SpendIdentifiers::<u32>::empty();
-        let mut ironwood: BTreeMap<[u8; 32], OwnedNote> = BTreeMap::new();
-        let mut orchard: BTreeMap<[u8; 32], u64> = BTreeMap::new();
-        let mut last_report = 0u32;
-        let mut spent_zats = 0u64;
-        let mut last_spent_height = None;
-        let mut spent_by: Vec<SpentBy> = vec![];
-        let mut tip_time = None;
-        let mut unlinked = false;
-
-        let mut on_block = |block: CompactBlock| -> Result<()> {
-            let height = block.height as u32;
-            if height == tip {
-                tip_time = Some(block.time);
-            }
-            let scanned = scan_block::<_, u32, _, std::convert::Infallible>(
-                &params,
-                block,
-                &keys,
-                &spend_ids,
-                prior.as_ref(),
+        );
+        scan.tree = Tree::new(MemoryShardStore::empty(), MAX_CHECKPOINTS);
+        scan.tree
+            .insert_frontier(
+                ironwood_frontier,
+                Retention::Checkpoint { id: chain.block_height(), marking: Marking::Reference },
             )
-            .map_err(|e| {
-                if height == start && matches!(e, ScanBlockError::Scan(ScanError::PrevHashMismatch { .. })) {
-                    unlinked = true;
-                }
-                Error::Scan(e.to_string())
-            })?;
+            .map_err(|e| Error::Scan(format!("tree frontier: {e:?}")))?;
+        let (keys, with_change) = card_keys(&scan.usk);
+        Ok(Walk {
+            scan,
+            start,
+            keys,
+            keys_with_change: Some(with_change),
+            spend_ids: SpendIdentifiers::empty(),
+            orchard: BTreeMap::new(),
+            prior: Some(prior),
+            last_report: 0,
+            unlinked: false,
+        })
+    }
 
-            for tx in scanned.transactions() {
-                let mut spent_here = 0u64;
-                for s in tx.ironwood_spends() {
-                    if let Some(n) = ironwood.remove(&s.nf().to_bytes()) {
-                        spent_here += n.note.value().inner();
-                    }
-                }
-                for s in tx.orchard_spends() {
-                    if let Some(v) = orchard.remove(&s.nf().to_bytes()) {
-                        spent_here += v;
-                    }
-                }
-                if spent_here > 0 {
-                    spent_zats += spent_here;
-                    last_spent_height = Some(height);
-                    spent_by.push(SpentBy { txid: tx.txid().to_string(), height });
-                }
-                for o in tx.ironwood_outputs() {
-                    if let Some(nf) = o.nf() {
-                        ironwood.insert(
-                            nf.to_bytes(),
-                            OwnedNote { note: o.note().0, position: o.note_commitment_tree_position(), height },
-                        );
-                    }
-                }
-                for o in tx.orchard_outputs() {
-                    if let Some(nf) = o.nf() {
-                        orchard.insert(nf.to_bytes(), o.note().0.value().inner());
-                    }
-                }
-            }
-            spend_ids.update_with(&scanned);
+    /// Whether the card holds an unspent Ironwood note in the blocks scanned so far.
+    fn holds_note(&self) -> bool {
+        !self.scan.ironwood.is_empty()
+    }
 
-            let bundle = scanned.ironwood();
-            let commitments = bundle.commitments();
-            if commitments.is_empty() {
-                tree.checkpoint(BlockHeight::from_u32(height))
-                    .map_err(|e| Error::Scan(format!("checkpoint {height}: {e:?}")))?;
-            } else {
-                let start = u64::from(bundle.final_tree_size()) - commitments.len() as u64;
-                tree.batch_insert(Position::from(start), commitments.iter().cloned())
-                    .map_err(|e| Error::Scan(format!("tree insert at {height}: {e:?}")))?;
-            }
-            prior = Some(scanned.to_block_metadata());
-
-            if height == tip || height >= last_report + 50 {
-                last_report = height;
-                progress(Progress::Scanning { height, start, tip });
-            }
-            Ok(())
-        };
-        let streamed = client.blocks(start, tip, &mut on_block).await;
-        if unlinked && start > 1 && tries.len() > 0 {
-            continue;
+    /// Whether the block spends a note found so far. A note is never spent in the block that creates it
+    /// (a spend proves against the tree of an earlier block), so the notes of earlier blocks are enough.
+    fn is_spent_by(&self, block: &CompactBlock) -> bool {
+        if self.scan.ironwood.is_empty() && self.orchard.is_empty() {
+            return false;
         }
-        streamed?;
-        let reached = prior.as_ref().map(|m| u32::from(m.block_height())).unwrap_or(0);
-        if reached != tip {
-            return Err(Error::Scan(format!("server stopped at block {reached}, tip is {tip}")));
+        let nf = |a: &CompactOrchardAction| <[u8; 32]>::try_from(a.nullifier.as_slice()).ok();
+        block.vtx.iter().any(|tx| {
+            tx.ironwood_actions.iter().filter_map(nf).any(|n| self.scan.ironwood.contains_key(&n))
+                || tx.actions.iter().filter_map(nf).any(|n| self.orchard.contains_key(&n))
+        })
+    }
+
+    fn report(&self, progress: &mut dyn FnMut(Progress)) {
+        progress(Progress::Scanning { height: self.last_report.max(self.start), start: self.start, tip: self.scan.tip });
+    }
+
+    /// The next block: the card's notes in it, the card's notes it spends, and its note commitments.
+    fn scan(&mut self, block: CompactBlock, progress: &mut dyn FnMut(Progress)) -> Result<()> {
+        let height = block.height as u32;
+        let tip = self.scan.tip;
+        if height == tip {
+            self.scan.tip_time = Some(block.time);
         }
+        if self.is_spent_by(&block) && let Some(keys) = self.keys_with_change.take() {
+            self.keys = keys;
+        }
+        let scanned = scan_block::<_, u32, _, std::convert::Infallible>(
+            &self.scan.params,
+            block,
+            &self.keys,
+            &self.spend_ids,
+            self.prior.as_ref(),
+        )
+        .map_err(|e| {
+            if height == self.start && matches!(e, ScanBlockError::Scan(ScanError::PrevHashMismatch { .. })) {
+                self.unlinked = true;
+            }
+            Error::Scan(e.to_string())
+        })?;
 
-        break (ironwood, orchard, spent_zats, last_spent_height, spent_by, tip_time, tree);
-    };
+        for tx in scanned.transactions() {
+            let mut spent_here = 0u64;
+            for s in tx.ironwood_spends() {
+                if let Some(n) = self.scan.ironwood.remove(&s.nf().to_bytes()) {
+                    spent_here += n.note.value().inner();
+                }
+            }
+            for s in tx.orchard_spends() {
+                if let Some(v) = self.orchard.remove(&s.nf().to_bytes()) {
+                    spent_here += v;
+                }
+            }
+            if spent_here > 0 {
+                self.scan.spent_zats += spent_here;
+                self.scan.last_spent_height = Some(height);
+                self.scan.spent_by.push(SpentBy { txid: tx.txid().to_string(), height });
+            }
+            for o in tx.ironwood_outputs() {
+                if let Some(nf) = o.nf() {
+                    self.scan.ironwood.insert(
+                        nf.to_bytes(),
+                        OwnedNote { note: o.note().0, position: o.note_commitment_tree_position(), height },
+                    );
+                }
+            }
+            for o in tx.orchard_outputs() {
+                if let Some(nf) = o.nf() {
+                    self.orchard.insert(nf.to_bytes(), o.note().0.value().inner());
+                }
+            }
+        }
+        self.scan.orchard_value = self.orchard.values().sum();
+        self.spend_ids.update_with(&scanned);
 
-    scan.ironwood = ironwood;
-    scan.orchard_value = orchard.values().sum();
-    scan.spent_zats = spent_zats;
-    scan.last_spent_height = last_spent_height;
-    scan.spent_by = spent_by;
-    scan.tip_time = tip_time;
-    scan.tree = tree;
-    progress(Progress::Scanned { tip, notes: scan.ironwood.len() });
-    Ok(scan)
+        let bundle = scanned.ironwood();
+        let commitments = bundle.commitments();
+        if commitments.is_empty() {
+            self.scan
+                .tree
+                .checkpoint(BlockHeight::from_u32(height))
+                .map_err(|e| Error::Scan(format!("checkpoint {height}: {e:?}")))?;
+        } else {
+            let first = u64::from(bundle.final_tree_size()) - commitments.len() as u64;
+            self.scan
+                .tree
+                .batch_insert(Position::from(first), commitments.iter().cloned())
+                .map_err(|e| Error::Scan(format!("tree insert at {height}: {e:?}")))?;
+        }
+        self.prior = Some(scanned.to_block_metadata());
+
+        if height == tip || height >= self.last_report + REPORT_EVERY {
+            self.last_report = height;
+            self.report(progress);
+        }
+        Ok(())
+    }
 }
 
 /// The Ironwood receiver of a destination address. Only Unified Addresses with an Orchard
@@ -1385,12 +1538,20 @@ mod tests {
     }
 
     #[test]
-    fn mainnet_stays_on_nu7() {
-        // ZIP 280: no mainnet NU8 height yet. Mainnet keeps NU7 and refuses an NU8 branch.
-        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+    fn mainnet_moves_to_nu8_at_its_height() {
         assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu7), Some(BlockHeight::from_u32(3_543_405)));
-        assert!(check(NetworkType::Main, "main", NU7_BRANCH, 3_700_000).is_ok());
-        assert_eq!(check(NetworkType::Main, "main", NU8_BRANCH, 3_700_000).unwrap_err().kind(), "chain");
+        // The pinned revision has no mainnet NU8 height; when this fails, the pin has it: drop MAINNET_NU8.
+        assert_eq!(MAIN_NETWORK.activation_height(NetworkUpgrade::Nu8), None);
+        // Two blocks before activation the next block is still NU7; one block before, it is the first NU8 block.
+        assert!(check(NetworkType::Main, "main", NU7_BRANCH, 3_684_998).is_ok());
+        assert_eq!(check(NetworkType::Main, "main", NU8_BRANCH, 3_684_998).unwrap_err().kind(), "chain");
+        assert!(check(NetworkType::Main, "main", NU8_BRANCH, 3_684_999).is_ok());
+        let e = check(NetworkType::Main, "main", NU7_BRANCH, 3_684_999).unwrap_err();
+        assert!(matches!(&e, Error::Chain(m) if m == "server consensus branch 77190ad9 != ours 42e13092 at height 3685000"), "{e}");
+        assert!(check(NetworkType::Main, "main", NU8_BRANCH, 3_710_000).is_ok());
+        assert_eq!(check(NetworkType::Main, "main", NU7_BRANCH, 3_710_000).unwrap_err().kind(), "chain");
+        // A transaction built for the next block commits to the NU8 branch.
+        assert_eq!(BranchId::for_height(&Params::Main, BlockHeight::from_u32(3_685_000)), BranchId::Nu8);
     }
 
     #[test]
@@ -1426,11 +1587,20 @@ mod tests {
         value: u64,
         nf_byte: u8,
     ) -> (zcash_client_backend::proto::compact_formats::CompactOrchardAction, orchard::Note) {
+        let mut nf = [0u8; 32];
+        nf[0] = nf_byte; // a small value: a canonical field element
+        ironwood_action_spending(to, value, nf)
+    }
+
+    /// As [`ironwood_action`], spending the note with nullifier `nf`.
+    fn ironwood_action_spending(
+        to: orchard::Address,
+        value: u64,
+        nf: [u8; 32],
+    ) -> (zcash_client_backend::proto::compact_formats::CompactOrchardAction, orchard::Note) {
         use orchard::note::{ExtractedNoteCommitment, Nullifier, RandomSeed, Rho};
         use orchard::note_encryption::{COMPACT_NOTE_SIZE, IronwoodDomain, IronwoodNoteEncryption};
         use zcash_note_encryption::Domain;
-        let mut nf = [0u8; 32];
-        nf[0] = nf_byte; // a small value: a canonical field element
         let nf_old = Nullifier::from_bytes(&nf).unwrap();
         let rho = Rho::from_bytes(&nf_old.to_bytes()).unwrap();
         let rseed = (1u8..=255).find_map(|b| Option::from(RandomSeed::from_bytes([b; 32], &rho))).unwrap();
@@ -1511,20 +1681,31 @@ mod tests {
         stale: std::ops::RangeInclusive<u32>,
         notes: impl FnOnce(orchard::Address) -> Vec<(u32, zcash_client_backend::proto::compact_formats::CompactOrchardAction)>,
     ) -> (Result<CardScan>, Vec<u32>) {
+        let (r, asked, _) = scan_split_events(birthday, stale, notes);
+        (r, asked)
+    }
+
+    /// As [`scan_split_with`], with the progress events.
+    fn scan_split_events(
+        birthday: u32,
+        stale: std::ops::RangeInclusive<u32>,
+        notes: impl FnOnce(orchard::Address) -> Vec<(u32, zcash_client_backend::proto::compact_formats::CompactOrchardAction)>,
+    ) -> (Result<CardScan>, Vec<u32>, Vec<Progress>) {
         use std::task::{Context, Poll, Waker};
         let link = zcard::make_card(&[7u8; 32], NetworkType::Regtest, birthday, Some("0.5"), None).unwrap().link.unwrap();
         let (_, _, usk) = card_from_link(&link).unwrap();
         let to = FullViewingKey::from(usk.orchard().unwrap()).address_at(0u32, zip32::Scope::External);
         let mut server = SplitServer { tip: birthday + 20, stale, tree_states: vec![], notes: notes(to) };
-        let mut no_progress = |_| ();
+        let mut events = vec![];
+        let mut keep = |p| events.push(p);
         let r = {
-            let fut = std::pin::pin!(scan(&mut server, &link, &mut no_progress));
+            let fut = std::pin::pin!(scan(&mut server, &link, &mut keep));
             match fut.poll(&mut Context::from_waker(Waker::noop())) {
                 Poll::Ready(r) => r,
                 Poll::Pending => unreachable!("SplitServer never waits"),
             }
         };
-        (r, server.tree_states)
+        (r, server.tree_states, events)
     }
 
     #[test]
@@ -1591,6 +1772,75 @@ mod tests {
             let sweep = scan.build_sweep(&to, 10, rand::rand_core::UnwrapErr(rand::rngs::SysRng), &mut |_| ()).unwrap();
             assert_eq!((sweep.spends, sweep.value_zats, sweep.fee_zats, sweep.target_height), (1, s.sweep_zats, s.fee_zats, 10_021));
         }
+    }
+
+    #[test]
+    fn change_is_found_from_the_block_that_spends_the_card() {
+        // The card gets 0.5 ZEC; a wallet holding its seed spends that note and leaves 0.2 ZEC of change
+        // at the internal address, in the same block; later that change is spent too.
+        let link = zcard::make_card(&[7u8; 32], NetworkType::Regtest, 10_000, Some("0.5"), None).unwrap().link.unwrap();
+        let (_, _, usk) = card_from_link(&link).unwrap();
+        let fvk = FullViewingKey::from(usk.orchard().unwrap());
+        let nf = |n: &orchard::Note| n.nullifier(&fvk).to_bytes();
+        let internal = fvk.address_at(0u32, zip32::Scope::Internal);
+        for spent_again in [false, true] {
+            let (r, _) = scan_split_with(10_000, 1..=0, |to| {
+                let (received, note) = ironwood_action(to, 50_000_000, 42);
+                let (change, change_note) = ironwood_action_spending(internal, 20_000_000, nf(&note));
+                let mut blocks = vec![(10_002, received), (10_005, change)];
+                if spent_again {
+                    // Paid to someone else: not the card's.
+                    let other = FullViewingKey::from(&orchard::keys::SpendingKey::from_bytes([9; 32]).unwrap());
+                    let to = other.address_at(0u32, zip32::Scope::External);
+                    blocks.push((10_008, ironwood_action_spending(to, 19_000_000, nf(&change_note)).0));
+                }
+                blocks
+            });
+            let s = r.unwrap().summary(10).unwrap();
+            let want = if spent_again { (0, 70_000_000, Some(10_008), 2) } else { (20_000_000, 50_000_000, Some(10_005), 1) };
+            assert_eq!((s.balance_zats, s.spent_zats, s.last_spent_height, s.spent_by.len()), want);
+        }
+    }
+
+    #[test]
+    fn the_amount_is_told_early_and_the_scan_has_the_last_word() {
+        let early = |events: &[Progress]| {
+            let found: Vec<_> = events.iter().enumerate().filter_map(|(i, p)| match p {
+                Progress::Found { summary } => Some((i, (**summary).clone())),
+                _ => None,
+            }).collect();
+            assert!(found.len() <= 1);
+            found.into_iter().next()
+        };
+        let (_, _, usk) = card_from_link(&zcard::make_card(&[7u8; 32], NetworkType::Regtest, 10_000, Some("0.5"), None).unwrap().link.unwrap()).unwrap();
+        let fvk = FullViewingKey::from(usk.orchard().unwrap());
+
+        // One payment: the early answer is the final one, and comes before the rest of the scan.
+        let (r, _, events) = scan_split_events(10_000, 1..=0, |to| vec![(10_002, ironwood_action(to, 50_000_000, 42).0)]);
+        let (at, s) = early(&events).expect("an early answer");
+        assert_eq!(s, r.unwrap().summary(10).unwrap());
+        assert_eq!((s.balance_zats, s.spendable_zats, s.tip_time.is_some()), (50_000_000, 50_000_000, true));
+        assert!(events[at..].iter().any(|p| matches!(p, Progress::Scanning { height: 10_020, .. })));
+
+        // A second payment later on: the early answer may miss it, the final one has it.
+        let (r, _, events) = scan_split_events(10_000, 1..=0, |to| {
+            vec![(10_002, ironwood_action(to, 50_000_000, 42).0), (10_009, ironwood_action(to, 1_000_000, 43).0)]
+        });
+        assert!([50_000_000, 51_000_000].contains(&early(&events).expect("an early answer").1.balance_zats));
+        assert_eq!(r.unwrap().summary(10).unwrap().balance_zats, 51_000_000);
+
+        // Spent at the very end, or never paid: no early answer.
+        let (r, _, events) = scan_split_events(10_000, 1..=0, |to| {
+            let (received, note) = ironwood_action(to, 50_000_000, 42);
+            let other = FullViewingKey::from(&orchard::keys::SpendingKey::from_bytes([9; 32]).unwrap());
+            let away = other.address_at(0u32, zip32::Scope::External);
+            vec![(10_002, received), (10_020, ironwood_action_spending(away, 49_000_000, note.nullifier(&fvk).to_bytes()).0)]
+        });
+        assert!(early(&events).is_none());
+        let s = r.unwrap().summary(10).unwrap();
+        assert_eq!((s.balance_zats, s.spent_zats, s.last_spent_height), (0, 50_000_000, Some(10_020)));
+        let (_, _, events) = scan_split_events(10_000, 1..=0, |_| vec![]);
+        assert!(early(&events).is_none());
     }
 
     #[test]

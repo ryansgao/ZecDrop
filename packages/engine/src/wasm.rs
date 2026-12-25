@@ -34,11 +34,8 @@ use zcash_client_backend::proto::{
 
 use tonic_web_wasm_client::options::{Credentials, FetchOptions};
 
-use crate::{Error, LightClient, Progress, Result};
+use crate::{DEFAULT_MIN_CONFIRMATIONS, Error, LightClient, Progress, Result};
 
-/// ZIP 324 sweeps spend notes received from someone else: the upstream wallet default
-/// (`zcash_client_backend` `ConfirmationsPolicy::default().untrusted`) is 10 confirmations.
-const DEFAULT_MIN_CONFIRMATIONS: u32 = 10;
 
 #[wasm_bindgen(start)]
 fn start() {
@@ -50,6 +47,9 @@ const TS: &str = r#"
 export type Progress =
   | { stage: "connecting" }
   | { stage: "scanning"; height: number; start: number; tip: number }
+  /** At most once, while the scan still runs: the card holds this and nothing up to the tip has spent it. The final
+   *  summary may show more (a later payment). Never sent for an empty or claimed card. */
+  | { stage: "found"; summary: Summary }
   | { stage: "scanned"; tip: number; notes: number }
   | { stage: "proving"; spends: number }
   | { stage: "proved"; txid: string }
