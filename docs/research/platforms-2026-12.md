@@ -21,7 +21,7 @@ worth building only if it puts that path in front of more people or makes it sho
 | 7 | Telegram bot (no Mini App) | later | 1B users, but Mini Apps with crypto must be TON-only; a plain bot adds little over pasting a link, and sealing to a Telegram user needs a new identity type |
 | 8 | Zillions / Zconnect (Zcash browser wallet) | watch | Would let a desktop sender fund a card in one click, but Zconnect is a draft and the Keychain has 2 Firefox users |
 | 9 | Safari extension | no | Needs a Mac app wrapper and App Store review; does not reach the X iPhone app, where iPhone users read X |
-| 10 | Discord bot / activity | no | No recipient identity we seal to; Discord's developer policy on financial apps could not be read (403 to automated readers) |
+| 10 | Discord bot | ~~no~~ next (2026-12-25) | Section 3.6: policy read, replies are free and can be private, OAuth proves a numeric id |
 | 11 | Farcaster mini app | no | ~100–250k monthly users, operator looking for a new owner since Aug 2026, Base left the mini-app spec; EVM-first |
 | 12 | Solana-Blinks-like surface on X | **reject** | The pattern is dead: Phantom discontinued Blinks, Dialect's extension left the Chrome Web Store in Apr 2026 with 2,000 users |
 
@@ -165,6 +165,14 @@ week or more. Later, if demand shows up there.
 
 ### 3.6 Discord
 
+**Read 2026-12-25 (replaces the text below):** the [developer policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy)
+never mentions crypto, so tipping is neither banned nor approved; the
+[monetization policy](https://support.discord.com/hc/en-us/articles/10575066024983-Monetization-Policy) bars charging for
+"Facilitation of financial asset transfers" (no bot fee). A user-installed app works in servers, DMs and group DMs without
+the bot being added, replies cost nothing, and OAuth `identify` gives a stable numeric id, so a card could be sealed to a
+Discord id with a new identity type. Unsolicited bot DMs are not allowed. Not tested: whether a user-installed app's
+@mention pings the recipient.
+
 ~200M monthly users. Discord's developer policy page refused automated readers (also reported in
 [NapkinStack/flet#15](https://github.com/NapkinStack/flet/pull/15)); its gambling rules count virtual currency with
 real-world value. No identity we seal to, and nothing a bot adds over pasting a link. No.
@@ -249,7 +257,7 @@ extension, a Home Screen icon).
 
 - No official X-only MAU; no official desktop/mobile split for X (only third-party web-traffic estimates).
 - Zillions Keychain's Chrome Web Store user count was not retrievable; Firefox shows 2.
-- Discord's developer policy text could not be read.
+- ~~Discord's developer policy text could not be read.~~ Read 2026-12-25, section 3.6.
 - Whether X charges the $0.20 URL rate on a *summoned* reply is not stated on the pricing page.
 - Chrome Web Store review time for a crypto + x.com extension is not published; plan for days.
 

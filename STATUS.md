@@ -16,6 +16,9 @@ Mainnet is not part of this round.
 
 ## Now
 
+**Before real money: the engine does not know NU8 on the main network** (live there since 2026-12-17, height 3,685,000;
+`packages/engine/src/lib.rs` still says no height is set). Testnet is not affected.
+
 **On hold since 2026-12-25: the @zecdrop X account and the extension's first run on real X.** The owner is widening the
 product to other platforms, Discord perhaps first, where a bot needs neither. Lifted when the first platform is picked:
 X first brings both back. "The daily check passed" never meant a quick open: an old card's amount takes long to show
