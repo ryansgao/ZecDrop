@@ -52,6 +52,8 @@ const row = (...components) => [{ type: 1, components }];
 
 export function createDiscordBot({ api, guard, state, status, requestKey, host, network = 't', bounds = DEFAULT_BOUNDS, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 5000, log = () => {} }) {
   assertHost(host);
+  const posting = new Set(); // posts being made now: a stop waits for them (settle)
+  let stopping = false;
   const watching = new Map(); // request id -> { until, token }: this process waits for its money
   const privately = (i, content, components = []) => api.respond(i, 4, { flags: EPHEMERAL, content, components, allowed_mentions: { parse: [] } });
   const postButton = (r) => button(2, 'Post it', { custom_id: `post:${r.p}:${r.to}:${r.e}` });
@@ -105,8 +107,19 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
     guard.commitRequest(from, r.p, r.e);
     state.save(guard);
     const what = amt.unit === 'usd' ? `$${amt.amount} of testnet ZEC` : `${amt.amount} testnet ZEC`;
-    await privately(i, `Send ${what} to <@${target.id}>. Pay on the page and keep it open: once the money is seen, I tell them here. If that takes over 15 minutes, tap Post it.`,
+    const reply = privately(i, `Send ${what} to <@${target.id}>. Pay on the page and keep it open: once the money is seen, I tell them here. If that takes over 15 minutes, tap Post it.`,
       row(button(5, 'Pay', { url: buildRequestLink({ host, fragment, postId: r.p }) }), postButton(r)));
+    try {
+      await reply;
+    } catch (e) {
+      // Discord refused the answer (most often: it came after 3 seconds), so the sender has no link: it costs them nothing.
+      // Without a status the answer may have arrived, and the request stands.
+      if (e.status) {
+        guard.undoRequest(from, r.p, amt);
+        state.save(guard);
+      }
+      throw e;
+    }
     log({ event: 'request', id: r.p, chat });
     watch(r, i.token).catch((e) => log({ event: 'error', id: r.p, message: String(e?.message || e) }));
   }
@@ -117,8 +130,10 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
     if (!m || !user?.id) return privately(i, "I can't read this button anymore. Use /zec send again.");
     // Discord shows the button to the sender alone, and gives back the custom_id it was sent with.
     const r = { p: m[1], from: `d${user.id}`, to: m[2], e: Number(m[3]) };
-    if (state.hasReplied(r.p)) return privately(i, "It's posted already.");
     const st = await status.read(r.p, r.e);
+    if (state.hasReplied(r.p)) {
+      return privately(i, `It's posted already.${CARD_RE.test(st?.card ?? '') ? ` If you don't see it here, send <@${r.to.slice(1)}> this link, only they can open it: https://${host}/d/${st.card}` : ''}`);
+    }
     if (!st) return privately(i, "I can't reach ZecDrop's site just now. Try again in a minute.");
     if (st.paid) {
       await api.respond(i, 6);
@@ -150,9 +165,15 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
   }
 
   /** The message in the chat: at most once per request, and only counted when others can really see it. */
-  async function post(r, card, token, { editable = true } = {}) {
+  function post(...args) {
+    const p = postOnce(...args).finally(() => posting.delete(p));
+    posting.add(p);
+    return p;
+  }
+
+  async function postOnce(r, card, token, { editable = true } = {}) {
     if (!CARD_RE.test(card ?? '')) throw new Error('the site named no card');
-    if (state.hasReplied(r.p)) return;
+    if (stopping || state.hasReplied(r.p)) return;
     state.markReplied(r.p);
     state.save(guard);
     const to = r.to.slice(1);
@@ -182,5 +203,11 @@ export function createDiscordBot({ api, guard, state, status, requestKey, host, 
       : `Paid, but this chat hides my messages from everyone else. Send <@${to}> this link yourself, only they can open it: https://${host}/d/${card}`);
   }
 
-  return { onInteraction, watching };
+  /** Before a stop: starts no new post, and waits (at most `ms`) for those under way, which a restart would swallow. */
+  function settle(ms) {
+    stopping = true;
+    return Promise.race([Promise.allSettled([...posting]), new Promise((r) => setTimeout(r, ms))]);
+  }
+
+  return { onInteraction, settle, watching };
 }

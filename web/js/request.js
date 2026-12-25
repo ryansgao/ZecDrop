@@ -118,8 +118,9 @@ function face(kind, title, sub) {
   setText('title', title);
   setText('sub', sub);
   show('sub', !!sub);
-  for (const id of ['go', 'signin', 'confirm', 'pay', 'sent', 'error', 'retry', 'check-btn']) show(id, false);
+  for (const id of ['go', 'signin', 'confirm', 'pay', 'keep-link', 'sent', 'error', 'retry', 'check-btn']) show(id, false);
   $('go-link').hidden = false;
+  $('signin-btn').className = 'primary';
 }
 
 function setError(text) {
@@ -127,8 +128,26 @@ function setError(text) {
   show('error', !!text);
 }
 
+/**
+ * Discord only: the card's link in the sender's hands. ZecDrop's reply, which leads back here, is gone once Discord
+ * restarts, so without this link a sender who closed the page could neither pass the card on nor take the money back.
+ */
+function offerLink(path, text) {
+  if (!discord) return;
+  setText('keep-link-text', text);
+  $('copy-link').dataset.link = `${location.origin}${path}`;
+  show('keep-link', true);
+}
+
 /** Not a confirmed request (unsigned, forged, another network, expired) or one-tap off here: the send page, by a tap. */
 function fallbackFace(why) {
+  const made = why === 'off' ? readJson('sessionStorage', RECORD(req.p))?.path : null;
+  if (made) {
+    face('fallback', 'Sending is off right now', 'A card was already made from this page. If you paid into it, the money is there: open it to take it back.');
+    $('go-link').href = made;
+    setText('go-link', 'Open the card');
+    return show('go', true);
+  }
   if (discord) {
     // The send page seals to X accounts only: the way on is the command itself.
     return face('fallback', why === 'expired' ? 'This request ran out' : "This link can't be used",
@@ -189,7 +208,7 @@ async function route() {
       return here?.card === st.card ? sentFace({ path: st.path, card: st.card, txid: here.txid }) : checkFace(st);
     }
     if (me && me !== req.to) return otherFace();
-    return cardHereFace(st.path);
+    return cardHereFace(st, !me);
   }
   if (st.status === 'expired') return fallbackFace('expired');
   if (st.status !== 'open') return retryFace("Couldn't check this request", 'The site gave an answer this page cannot read.');
@@ -285,12 +304,18 @@ async function checkCard(st) {
   setError("No money has reached this card yet. If you tapped Send in the last few minutes, wait a few minutes and check again before paying. Otherwise tap Send: it pays into this same card.");
 }
 
-/** Sent, seen by the recipient or someone not signed in: the card, one tap away (it opens only for its X account). */
-function cardHereFace(path) {
-  face('card', 'A ZecDrop card is here', 'Only the X account it was sent to can open it.');
+/**
+ * Sent, seen by the recipient or someone not signed in: the card, one tap away (it opens only for its X account). On
+ * Discord, while the site has not heard of the money, the person not signed in may be the sender: signing in goes on.
+ */
+function cardHereFace({ path, paid }, signedOut) {
+  const maybeSender = discord && signedOut && !paid;
+  face('card', 'A ZecDrop card is here', `Only the X account it was sent to can open it.${maybeSender ? ' If you are the one sending it, sign in to finish.' : ''}`);
   $('go-link').href = path;
   setText('go-link', 'Open the card');
   show('go', true);
+  show('signin', maybeSender);
+  $('signin-btn').className = maybeSender ? 'secondary' : 'primary';
 }
 
 // ---- not signed in: Sign in with X (a full session, as the kept-cards page) ----
@@ -865,6 +890,7 @@ function payFace(rec) {
   const a = $('pay-addr-short');
   a.textContent = addr.length > 20 ? `${addr.slice(0, 10)}…${addr.slice(-6)}` : addr;
   a.title = addr;
+  offerLink(rec.path, 'Save this link before you pay: if this page closes, it opens the card, and you can take the money back.');
   showRequest(rec, gap);
   if (config.lightwalletd === false) {
     setFundStatus('off', "This page can't watch the payment here. The card shows the amount once it opens.");
@@ -911,6 +937,11 @@ function watchCard(rec) {
       showRequest(rec, ask);
       // In a block: the chat may be told now; the card opens for claiming after a few more (its page says so).
       if (discord && (st.state === 'seen' || st.state === 'funded')) await tellPaid(rec.cardId);
+      if (signedOut) {
+        watch.terminate();
+        watch = null;
+        return signInToTell(rec.path);
+      }
       if (st.state === 'funded') {
         rec.stage = 'done';
         saveRecord(rec);
@@ -950,7 +981,7 @@ function showSentActions(rec) {
   const link = `${location.origin}${rec.path}`;
   $('copy-card').dataset.link = link;
   show('sent', true);
-  if (discord) return; // the bot tells them in the chat: nothing for the sender to post
+  if (discord) return offerLink(rec.path, `This link opens the card, for ${name} and for you.`); // the bot tells them in the chat
   $('tell').href = composeReplyIntent(replyText(req.h, link), req.p); // opened only by the sender's tap
   setText('tell', req.h ? `Tell @${req.h} in this thread` : 'Tell them in this thread');
 }
@@ -966,15 +997,24 @@ function sentFace({ path, card, txid = null, seen = false, paid = false }) {
 
 /** Tells the site the money reached the card, so the bot names the recipient in the chat. True once the site has it. */
 let told = false;
+let signedOut = false; // the session ended, or is another account's now: asking again cannot help
 async function tellPaid(card) {
   if (told) return true;
   try {
     const j = await postJSON(`/api/attestor/requests/${req.p}/paid`, { request: frag, card });
     told = j.paid === true;
-  } catch {
-    // asked again by the next poll
+  } catch (e) {
+    signedOut = e.status === 401 || e.status === 403; // anything else: asked again by the next poll
   }
   return told;
+}
+
+/** Paid, but the site no longer knows this browser as the sender: signing in again comes back here and tells the chat. */
+function signInToTell(path) {
+  signedOut = false;
+  face('signin', 'Paid. Sign in once more', `The money is in the card, but you're signed out here. Sign in with X again and ZecDrop tells ${name} in your chat.`);
+  show('signin', true);
+  offerLink(path, `This link opens the card, for ${name} and for you.`);
 }
 
 /**
@@ -999,18 +1039,21 @@ async function discordSentFace({ path, card, txid, seen, paid }) {
       watch = null;
     }
     while (!(await tellPaid(card))) {
+      if (signedOut) return signInToTell(path);
       setText('sub', `The payment is in. Telling ZecDrop to post in your chat…`);
       await pause();
     }
   }
-  face('sent', `Paid. ${name} hears about it in your chat.`, "No message there after a minute? Tap Post it in ZecDrop's reply to you.");
+  face('sent', `Paid. ${name} hears about it in your chat.`, "No message there after a minute? Tap Post it in ZecDrop's reply to you, or send them the link below.");
   links();
 }
 
-$('copy-card').addEventListener('click', async (ev) => {
-  const link = $('copy-card').dataset.link;
-  if (link && (await copyText(link, 'clip-fallback'))) flash(ev.target, 'Copied');
-});
+for (const id of ['copy-card', 'copy-link']) {
+  $(id).addEventListener('click', async (ev) => {
+    const { link } = $(id).dataset;
+    if (link && (await copyText(link, 'clip-fallback'))) flash(ev.target, 'Copied');
+  });
+}
 
 /** This tab sent the request earlier (a reload): carry on from where it was, never paying twice. */
 function resume(rec) {

@@ -489,6 +489,10 @@ main.claim:has(#open-steps:not([hidden]) [data-state="active"]) #mock-signin { d
 #new-card:has(> #here-balance:not([hidden])) #new-holds { display: none; } /* one line on what the new card gets, not two */
 main.claim:has(#tx:not([hidden])) #kept > .actions { margin-top: 0; } /* ticket → primary: 24 px, as everywhere */
 /* A link inside a line of text does not break (its underline split across two lines). */
+.keep-link { display: flex; align-items: center; gap: 12px 16px; margin-top: 20px; }
+.keep-link > .line { flex: 1; margin: 0; }
+.keep-link > .pill { flex: none; }
+@media (max-width: 480px) { .keep-link { flex-wrap: wrap; } .keep-link > .line { flex-basis: 100%; } }
 .line a, .sub a { white-space: nowrap; }
 /* Design Z2 recheck 2: the amber button sits under the ticket. An empty card's Check again and a passed-on card's Copy
    link are moved there by js/claim.js (placePrimary). */

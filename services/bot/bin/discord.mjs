@@ -59,6 +59,7 @@ try {
     },
     onReady: () => writeFileSync(healthFile, ''),
   });
+  await bot.settle(8000); // Docker waits 10 s before it kills
   process.exit(0);
 } catch (e) {
   log({ event: 'fatal', message: e.message });

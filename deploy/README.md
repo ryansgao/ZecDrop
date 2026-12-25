@@ -318,8 +318,14 @@ docker compose -f deploy/compose.yml -p zecdrop up -d --build            # attes
 docker compose -f deploy/compose.yml -p zecdrop logs -f discord          # start, then gateway_ready
 ```
 
-Off: `docker compose -f deploy/compose.yml -p zecdrop stop discord` and take `discord` out of `COMPOSE_PROFILES`. Cards
-already sent keep opening; the attestor and the pages do not need the bot.
+Off, in two steps:
+
+1. The bot: `docker compose -f deploy/compose.yml -p zecdrop stop discord`, and take `discord` out of `COMPOSE_PROFILES`. No new
+   Pay links. Those already handed out (they last 24 hours) can still be paid, and nobody posts in the chat for them.
+2. The links too: empty `DISCORD_REQUEST_PUBKEY` in `deploy/.env` and run `docker compose -f deploy/compose.yml -p zecdrop up -d
+   attestor`. A Pay page then says sending is off; one that already made its card links to it.
+
+Cards already sent keep opening either way: that needs neither the bot nor its key.
 
 ## Moving to another domain
 

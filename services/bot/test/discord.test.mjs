@@ -28,13 +28,16 @@ function command({ to = { id: BOB, username: 'bob.b' }, amount = '0.01', from = 
 const press = (custom_id, from = ANN) => ({ id: String(nextId++), token: `tok-${nextId}`, type: 3, member: { user: { id: from }, permissions: EXTERNAL }, data: { custom_id } });
 
 /** The bot on a stepped clock: each `sleep` advances it; `site` is what GET /requests answers. */
-function rig({ followFlags = 0, failFollow = null, state = new MemoryState() } = {}) {
+function rig({ followFlags = 0, failFollow = null, failRespond = null, state = new MemoryState() } = {}) {
   const clock = { t: Date.UTC(2026, 11, 24, 12) };
   const calls = [];
   const site = { answer: { status: 'open' }, reads: 0 };
   let release = null;
   const api = {
-    respond: async (i, type, data) => void calls.push({ op: 'respond', token: i.token, type, data }),
+    respond: async (i, type, data) => {
+      calls.push({ op: 'respond', token: i.token, type, data });
+      if (failRespond) throw failRespond;
+    },
     followUp: async (token, data) => {
       calls.push({ op: 'followUp', token, data });
       if (failFollow && !(data.flags & EPHEMERAL)) throw failFollow;
@@ -55,7 +58,7 @@ function rig({ followFlags = 0, failFollow = null, state = new MemoryState() } =
       for (let j = 0; j < 20; j++) await null;
     }
   };
-  return { bot, calls, site, clock, tick, state, publics: () => calls.filter((c) => c.op === 'followUp' && !(c.data.flags & EPHEMERAL)) };
+  return { api, bot, calls, site, clock, tick, state, publics: () => calls.filter((c) => c.op === 'followUp' && !(c.data.flags & EPHEMERAL)) };
 }
 
 test('/zec send: a private reply with a Pay link signed by this bot, and nothing in the chat', async () => {
@@ -158,6 +161,43 @@ test('Discord refuses the message: the sender hears it and the button may try ag
   assert.match(lost.calls.at(-1).data.content, new RegExp(`https://zec.example/d/${CARD}`));
   await lost.bot.onInteraction(press(lost.calls[0].data.components[0].components[1].custom_id));
   assert.equal(lost.publics().length, 1);
+  assert.match(lost.calls.at(-1).data.content, new RegExp(`posted already.*https://zec.example/d/${CARD}`), 'and the link, in case it is not there');
+});
+
+test('an answer Discord refused costs the sender nothing; one whose fate is unknown still counts', async () => {
+  const late = rig({ failRespond: Object.assign(new Error('Unknown interaction'), { status: 404 }) });
+  for (let k = 0; k < 12; k++) await late.bot.onInteraction(command());
+  assert.equal(late.calls.filter((c) => c.data.components.length).length, 12, 'never told of a limit');
+  assert.equal(late.bot.watching.size, 0);
+  const { requests, senderHits, senderZats, globalZats } = late.state.guard;
+  assert.deepEqual([Object.values(requests ?? {}).flat().length, Object.keys(senderHits).length, globalZats], [0, 0, '0']);
+  assert.ok(Object.values(senderZats).every((v) => v === '0'));
+  const unknown = rig({ failRespond: new Error('timeout') });
+  for (let k = 0; k < 4; k++) await unknown.bot.onInteraction(command());
+  assert.match(unknown.calls.at(-1).data.content, /3 sends/);
+});
+
+test('a stop waits for the message being posted and starts no other', async () => {
+  const r = rig();
+  const { followUp } = r.api;
+  let arrive;
+  r.api.followUp = (...a) => new Promise((res) => (arrive = () => res(followUp(...a))));
+  await r.bot.onInteraction(command());
+  const button = r.calls[0].data.components[0].components[1].custom_id;
+  await r.bot.onInteraction(command());
+  const other = r.calls[1].data.components[0].components[1].custom_id;
+  r.site.answer = { status: 'sent', card: CARD, paid: true };
+  const first = r.bot.onInteraction(press(button));
+  await r.tick(0);
+  for (let k = 0; k < 20; k++) await null;
+  let done = false;
+  const settled = r.bot.settle(5000).then(() => (done = true));
+  await r.bot.onInteraction(press(other));
+  assert.equal(done, false);
+  arrive();
+  await Promise.all([settled, first]);
+  assert.equal(r.publics().length, 1);
+  assert.equal(r.state.replied.size, 1, 'the other one can still be posted after the restart');
 });
 
 test('a chat that hid the message anyway: the sender gets the link to pass on', async () => {
@@ -247,4 +287,41 @@ test('gateway: identifies with no intents, resumes after a drop, stops for good 
   assert.deepEqual(got, ['one']);
   sockets[2].close(4004);
   await assert.rejects(run, /4004/);
+});
+
+test('gateway: a peer that went silent or never said hello is left at once for a new connection; a stop does not wait for it', async () => {
+  const sockets = [];
+  let hello = false;
+  // The other end is gone: close() starts, and its close event never comes.
+  class DeadSocket {
+    constructor() {
+      Object.assign(this, { readyState: 1, sent: [], closed: null });
+      sockets.push(this);
+      if (hello) setImmediate(() => this.onmessage({ data: JSON.stringify({ op: 10, d: { heartbeat_interval: 10 } }) }));
+    }
+    send(s) {
+      this.sent.push(JSON.parse(s));
+      if (this.sent.at(-1).op === 2) this.onmessage({ data: JSON.stringify({ t: 'READY', s: 1, op: 0, d: { session_id: 'S', resume_gateway_url: 'wss://r' } }) });
+    }
+    close(code) {
+      this.closed = code;
+    }
+  }
+  const until = async (f) => {
+    for (let k = 0; k < 500 && !f(); k++) await new Promise((r) => setTimeout(r, 2));
+    assert.ok(f());
+  };
+  const ac = new AbortController();
+  const got = [];
+  const run = runGateway({ token: 'T', WebSocket: DeadSocket, baseBackoffMs: 1, readyMs: 30, signal: ac.signal, onInteraction: (i) => got.push(i.id) });
+  await until(() => sockets.length === 2);
+  assert.equal(sockets[0].closed, 4000, 'no hello');
+  hello = true;
+  const ready = () => sockets.find((s) => s.sent[0]?.op === 2 && s.closed);
+  await until(ready);
+  assert.equal(ready().closed, 4000, 'no heartbeat answer');
+  ready().onmessage({ data: JSON.stringify({ t: 'INTERACTION_CREATE', s: 9, op: 0, d: { id: 'late' } }) });
+  assert.deepEqual(got, [], 'a left socket is not listened to');
+  ac.abort();
+  await run;
 });

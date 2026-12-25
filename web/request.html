@@ -87,6 +87,12 @@
     </details>
   </section>
 
+  <!-- Discord: the card's link for the sender to keep (offerLink), above the payment and on the faces after it. -->
+  <div id="keep-link" class="keep-link" hidden>
+    <p id="keep-link-text" class="line"></p>
+    <button id="copy-link" class="pill" type="button">Copy the card's link</button>
+  </div>
+
   <!-- Paying into the recipient's card from any wallet: the whole amount, or what the balance did not cover (design 3.2). -->
   <section id="pay" hidden>
     <div class="ticket pay">
@@ -120,7 +126,7 @@
       <summary>Details</summary>
       <div class="fold-body">
         <p data-discord="Pay in ZecDrop's reply now opens this page again.">The link in the bot's reply now opens this card.</p>
-        <p><button id="copy-card" class="textlink" type="button">Copy the card's link</button></p>
+        <p data-x-only><button id="copy-card" class="textlink" type="button">Copy the card's link</button></p>
         <p id="txid-line" hidden>Transaction id: <code id="txid" class="wrap"></code></p>
       </div>
     </details>

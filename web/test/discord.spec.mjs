@@ -108,6 +108,8 @@ test('paid from a wallet: the site hears "paid" once the money is in a block, no
   await expect(page.locator('main')).toHaveAttribute('data-face', 'pay', { timeout: 30_000 });
   await expect(page.locator('#sub')).toContainText('ZecDrop tells @bob.b in your chat');
   await expect(page.locator('#fund-status')).toHaveAttribute('data-state', 'waiting');
+  await expect(page.locator('#keep-link')).toContainText('Save this link before you pay');
+  await expect(page.locator('#copy-link')).toHaveAttribute('data-link', `${baseURL}${(await r.status()).path}`);
   expect((await r.status()).paid).toBeUndefined();
   await noX(page);
   await page.evaluate((s) => (window.__card = s), seen(1_010_000));
@@ -116,6 +118,7 @@ test('paid from a wallet: the site hears "paid" once the money is in a block, no
   await expect(page.locator('main')).toHaveAttribute('data-face', 'sent');
   await expect(page.locator('#title')).toHaveText('Paid. @bob.b hears about it in your chat.');
   await expect(page.locator('#tell')).toBeHidden();
+  await expect(page.locator('#copy-link')).toBeVisible();
   await noX(page);
   await page.reload();
   await expect(page.locator('main')).toHaveAttribute('data-face', 'sent');
@@ -166,14 +169,14 @@ test('paid from the balance: the chat is told only after the payment is in a blo
   await chain(k, { kept: funded(5_000_000) });
   await k.goto('/k');
   await k.locator('#signin-discord').click();
-  await k.locator('#mock-id').fill('1234');
+  await k.locator('#mock-id').fill('4320');
   await k.locator('#mock-go').click();
-  await expect(k.locator('#session-name')).toHaveText(/Discord.account.#1234/);
+  await expect(k.locator('#session-name')).toHaveText(/Discord.account.#4320/);
   await k.locator('#topup-btn').click();
   await expect(k.locator('#fund-status')).toHaveAttribute('data-state', 'funded', { timeout: 30_000 });
   await noX(k);
   await k.close();
-  const r = await signed(request);
+  const r = await signed(request, { from: 'd4320' });
   const problems = guard(page, baseURL);
   await chain(page, { kept: funded(5_000_000) });
   await page.goto(r.path);
@@ -196,6 +199,55 @@ test('paid from the balance: the chat is told only after the payment is in a blo
   await other.goto(r.path);
   await expect(other.locator('#title')).toHaveText('Paid. @bob.b hears about it in your chat.');
   expect(problems).toEqual([]);
+});
+
+test('signed out before the money came: the page stops asking, says so, and signing in again tells the chat', async ({ page, baseURL, request, browser }) => {
+  const r = await signed(request, { from: 'd4321' }); // its own account: signing out ends every session of it
+  const problems = guard(page, baseURL);
+  await chain(page);
+  await page.goto(r.path);
+  await signIn(page, '4321', 'ann.a');
+  await page.locator('#send').click();
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'pay', { timeout: 30_000 });
+  await page.evaluate(() => fetch('/api/attestor/session/end', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }));
+  let asked = 0;
+  await page.route('**/requests/*/paid', (route) => (asked++, route.continue()));
+  await page.evaluate((s) => (window.__card = s), seen(1_010_000));
+  await expect(page.locator('#title')).toHaveText('Paid. Sign in once more');
+  await expect(page.locator('#copy-link')).toBeVisible();
+  await noX(page);
+  await page.waitForTimeout(300);
+  expect(asked).toBe(1);
+  // The same link in a browser that knows nothing: it may be the sender's, so signing in is offered next to the card.
+  const ctx = await browser.newContext();
+  const other = await ctx.newPage();
+  await other.goto(`${baseURL}${r.path}`);
+  await expect(other.locator('#go-link')).toHaveText('Open the card');
+  await expect(other.locator('#signin-btn')).toBeVisible();
+  await noX(other);
+  await signIn(page, '4321', 'ann.a');
+  await expect.poll(async () => (await r.status()).paid).toBe(true);
+  await other.reload();
+  await expect(other.locator('#go-link')).toBeVisible();
+  await expect(other.locator('#signin-btn')).toBeHidden(); // told: nothing left for a sender to do
+  await ctx.close();
+  expect(problems).toEqual([]);
+});
+
+test('switched off after the card was made: the page leads to the card and does not say nothing was sent', async ({ page, request }) => {
+  const r = await signed(request, { from: 'd4322' });
+  await chain(page);
+  await page.goto(r.path);
+  await signIn(page, '4322', 'ann.a');
+  await page.locator('#send').click();
+  await expect(page.locator('main')).toHaveAttribute('data-face', 'pay', { timeout: 30_000 });
+  const { path } = await r.status();
+  await page.route(`**/api/attestor/requests/${r.p}?*`, (route) => route.fulfill({ status: 503, json: { error: 'requests_not_configured' } }));
+  await page.reload();
+  await expect(page.locator('#title')).toHaveText('Sending is off right now');
+  await expect(page.locator('#go-link')).toHaveAttribute('href', path);
+  await expect(page.locator('#sub')).not.toContainText('Nothing was sent');
+  await noX(page);
 });
 
 test('real mode: sign-in goes to Discord\'s start route; a forged or expired link points back to the command, never to the X send page', async ({ page, baseURL, request }) => {

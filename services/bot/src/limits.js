@@ -205,6 +205,19 @@ export class SpendGuard {
     this.requests.set(senderId, list);
   }
 
+  /** The sender never got this request's link: as if it had not been asked for. */
+  undoRequest(senderId, postId, amount) {
+    this.rollDay();
+    const { zats, cents } = SpendGuard.#value(amount);
+    const less = (a, b) => (a > b ? a - b : 0n);
+    this.senderHits.set(senderId, this.#hitsNow(senderId).slice(0, -1));
+    this.senderZats.set(senderId, less(this.senderZats.get(senderId) || 0n, zats));
+    this.senderCents.set(senderId, less(this.senderCents.get(senderId) || 0n, cents));
+    this.globalZats = less(this.globalZats, zats);
+    this.globalCents = less(this.globalCents, cents);
+    this.requests.set(senderId, (this.requests.get(senderId) || []).filter((r) => r.p !== postId));
+  }
+
   /** The site says this request was sent (or is gone): it no longer counts as open. */
   markRequestDone(senderId, postId) {
     for (const r of this.requests.get(senderId) || []) if (r.p === postId) r.sent = true;
